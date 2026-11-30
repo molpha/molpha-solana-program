@@ -1,5 +1,9 @@
 import { keccak_256 } from "@noble/hashes/sha3.js";
-import { deriveSignersBitmap, RegistryMemberLike } from "./signing/attestation";
+import {
+  attestationSelection,
+  nodeBitsOf,
+  RegistryMemberLike,
+} from "./signing/attestation";
 
 const DOMAIN_EQUIVOCATION = Buffer.from("MOLPHA_EQUIVOCATION_V1");
 const DOMAIN_COMMITMENT_REUSE = Buffer.from("MOLPHA_COMMITMENT_REUSE_V1");
@@ -351,33 +355,33 @@ export function remainingBitsFromOffence(
       pick(attestation, "signature"),
       "attestation.signature",
     );
-    const signers = bitmapBits(
-      bytesField(
-        pick(signature, "signersBitmap", "signers_bitmap"),
-        "signers bitmap",
-        32,
-      ),
+    const signersBitmap = bytesField(
+      pick(signature, "signersBitmap", "signers_bitmap"),
+      "signers bitmap",
+      32,
     );
     const selection = new Set(
       bitmapBits(
-        deriveSignersBitmap(
+        attestationSelection(
           bytesField(pick(payload, "sourceId", "source_id"), "source id", 32),
           numField(
             pick(payload, "registryVersion", "registry_version"),
             "registry version",
           ),
-          Number(registry.nodeCount),
+          registry,
           numField(
             pick(payload, "signaturesRequired", "signatures_required"),
             "signatures required",
           ),
-          Number(registry.redundancyBuffer),
           numField(pick(payload, "timestamp"), "timestamp"),
-          registry.members,
+          signersBitmap,
         ),
       ),
     );
-    return signers.filter((bit) => !selection.has(bit));
+    // A provider is not a committee member and has no Node account.
+    return bitmapBits(nodeBitsOf(signersBitmap)).filter(
+      (bit) => !selection.has(bit),
+    );
   }
   const a = asRecord(
     pick(variant, "attestationA", "attestation_a"),

@@ -226,3 +226,41 @@ test("slash accounts are the guilty nodes only", () => {
   );
   assert.deepEqual(guilty, [outsider]);
 });
+
+test("a provider round is policed by its node quorum, and the provider never accused", () => {
+  const registry = { nodeCount: 8, redundancyBuffer: 2 };
+  const duty = attestation(0);
+  const draw = (quorum) =>
+    bitmapBits(
+      deriveSignersBitmap(
+        Uint8Array.from(duty.payload.sourceId),
+        duty.payload.registryVersion,
+        registry.nodeCount,
+        quorum,
+        registry.redundancyBuffer,
+        duty.payload.timestamp,
+      ),
+    );
+  const nodeDraw = draw(duty.payload.signaturesRequired - 1);
+  // A node the wire threshold would have drawn and the node quorum does not.
+  const outsider = draw(duty.payload.signaturesRequired).find(
+    (bit) => !nodeDraw.includes(bit),
+  );
+  assert.notEqual(outsider, undefined);
+
+  const signed = bytes(32, 0);
+  signed[31] = (1 << outsider) | (1 << nodeDraw[0]);
+  signed[23] = 0b10; // bit 65, a provider
+  const guilty = remainingBitsFromOffence(
+    {
+      unsolicitedSigning: {
+        attestation: {
+          ...duty,
+          signature: { ...duty.signature, signersBitmap: signed },
+        },
+      },
+    },
+    registry,
+  );
+  assert.deepEqual(guilty, [outsider]);
+});
