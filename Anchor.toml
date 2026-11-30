@@ -1,0 +1,23 @@
+[toolchain]
+anchor_version = "1.2.1"
+solana_version = "4.1.1"
+package_manager = "yarn"
+
+[features]
+resolution = true
+skip-lint = false
+
+[programs.devnet]
+molpha = "MoLFzbM2hpKDGRmsbvB4vLdrNLHyZU8TkXQ1izbbtmB"
+
+[programs.localnet]
+molpha = "MoLFzbM2hpKDGRmsbvB4vLdrNLHyZU8TkXQ1izbbtmB"
+
+[provider]
+cluster = "devnet"
+wallet = "~/.config/solana/id.json"
+
+[scripts]
+test = "cargo test --workspace"
+
+[hooks]

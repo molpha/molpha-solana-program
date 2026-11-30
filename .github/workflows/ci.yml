@@ -1,0 +1,135 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+      - dev
+  pull_request:
+    types:
+      - opened
+      - synchronize
+      - reopened
+      - ready_for_review
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  NODE_VERSION: "22"
+  ANCHOR_VERSION: "1.2.1"
+  SOLANA_VERSION: "4.1.1"
+  RUST_VERSION: "1.97.1"
+
+jobs:
+  quality:
+    name: Formatting and Lints
+    if: github.event_name == 'push' || github.event.pull_request.draft == false
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@7e38f4b43b4db5c8dd498af069a4f6196df1d067 # master
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+          components: rustfmt, clippy
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+
+      - name: Setup Node
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: yarn
+
+      - name: Install JS dependencies
+        run: yarn install --frozen-lockfile
+
+      - name: Check Rust formatting
+        run: cargo fmt --all -- --check
+
+      - name: Check JS/TS formatting
+        run: yarn lint
+
+      - name: Run Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: Check security runner and coverage matrix
+        run: |
+          python3 -m unittest discover -s scripts/tests -p 'test_*.py'
+          python3 scripts/security-tests.py matrix
+
+  build-and-test:
+    name: Build and Test
+    if: github.event_name == 'push' || github.event.pull_request.draft == false
+    needs: quality
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@7e38f4b43b4db5c8dd498af069a4f6196df1d067 # master
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+
+      - name: Setup Node
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: yarn
+
+      - name: Install JS dependencies
+        run: yarn install --frozen-lockfile
+
+      - name: Install Anchor via AVM
+        run: |
+          # anchor-cli links libudev when built from source.
+          sudo apt-get update && sudo apt-get install -y libudev-dev
+          "$HOME/.cargo/bin/cargo" install --git https://github.com/coral-xyz/anchor --tag "v${ANCHOR_VERSION}" avm --locked --force
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          # The prebuilt binary is rejected here: Actions gets 403 from the
+          # unauthenticated attestations API, and avm will not install it.
+          avm install "${ANCHOR_VERSION}" --from-source
+          avm use "${ANCHOR_VERSION}"
+          echo "$HOME/.avm/bin" >> "$GITHUB_PATH"
+
+      - name: Install Solana CLI
+        run: |
+          sh -c "$(curl -sSfL https://release.anza.xyz/v${SOLANA_VERSION}/install)"
+          echo "$HOME/.local/share/solana/install/active_release/bin" >> "$GITHUB_PATH"
+
+      - name: Install SBF platform-tools
+        run: |
+          cargo-build-sbf --force-tools-install --install-only
+          cargo-build-sbf --version
+          command -v cargo-build-sbf
+
+      - name: Toolchain versions
+        run: |
+          rustc --version
+          cargo --version
+          command -v cargo
+          node --version
+          yarn --version
+          solana --version
+          anchor --version
+
+      - name: Build and run security regression campaign
+        # Fresh SBF + IDL, CLI/Rust suites and bounded stateful/property cases.
+        # Extended fuzzing, mutation checks and sensitive outputs stay opt-in and local.
+        run: python3 scripts/security-tests.py pr

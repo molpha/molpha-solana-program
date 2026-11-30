@@ -1,0 +1,23 @@
+# Dependencies and build output
+node_modules/
+target/
+cli/dist/
+.anchor/
+test-ledger/
+package-lock.json
+__pycache__/
+
+# Credentials and operator state. Never commit these; CI scans for them.
+.env
+.env.*
+!.env.example
+!.env.*.example
+keys/
+secrets/
+*keypair*.json
+generated-nodes*.json
+
+# Editor and OS files
+.vscode/
+.idea/
+.DS_Store
