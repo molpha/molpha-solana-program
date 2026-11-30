@@ -42,7 +42,7 @@
     "programs/molpha/src/instructions/subscriptions/extend_subscription.rs": "448bb06243408d83837e8157884a3752d1195bb47a2f7dce7f3c354691676927",
     "programs/molpha/src/instructions/subscriptions/mod.rs": "7be25b09b9a98109e418f4720bebcef8a60faa4d48f420cad2977fb1c0a566fa",
     "programs/molpha/src/instructions/subscriptions/subscribe.rs": "c40193f248318030c3742267a973569e7cd2f7937fb3d0a226d7533442c8ba5e",
-    "programs/molpha/src/lib.rs": "65412ba00298c812d58de76d40b6147909bacedd839c190a9a26f0fb739af8ec",
+    "programs/molpha/src/lib.rs": "1c11613e1e9511c82653f53a3f2676c337fe2c6400a6ee12e813309fd763f45a",
     "programs/molpha/src/state/delegate.rs": "59476ae4f790297b0ae94f2567fb70f9ec3bbb6c982b7cfaf940c5d053853f8e",
     "programs/molpha/src/state/epoch.rs": "ee208ae220a6d30df77b9ebd8d68289fe865e8b4d98fdc3961c454d02d22e54c",
     "programs/molpha/src/state/feed.rs": "192996de1fb72ceb2560c3826ccfe9ac46d46c27b3ed4dfdf1ec5ddd7656c08e",
@@ -6701,8 +6701,8 @@
     },
     {
       "topic": "Program identity",
-      "code_policy": "Use declare_id and Anchor.toml: dzemhcTeUnUEhDcyUssWP8GfcMCYwKezVg4U1hvdEJe.",
-      "documentation": "README program-ID table names a different deployment."
+      "code_policy": "Use declare_id and Anchor.toml: MoLFzbM2hpKDGRmsbvB4vLdrNLHyZU8TkXQ1izbbtmB.",
+      "documentation": "README program-ID table and API reference name the same ID."
     }
   ]
 }

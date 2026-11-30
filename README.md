@@ -108,7 +108,7 @@ The CLI reads the IDL from `target/idl/molpha.json`, so build the program first.
 
 | Cluster           | Program ID                                     |
 | ----------------- | ---------------------------------------------- |
-| Devnet, localnet  | `MoLF3pgVA9MENSuEujxNNSMaTo71aLyewaH5nrWfUZs`  |
+| Devnet, localnet  | `MoLFzbM2hpKDGRmsbvB4vLdrNLHyZU8TkXQ1izbbtmB`  |
 
 This is the ID declared in `programs/molpha/src/lib.rs` and `Anchor.toml`. There is no mainnet
 deployment.

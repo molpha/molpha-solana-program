@@ -8,10 +8,10 @@ resolution = true
 skip-lint = false
 
 [programs.devnet]
-molpha = "dzemhcTeUnUEhDcyUssWP8GfcMCYwKezVg4U1hvdEJe"
+molpha = "MoLFzbM2hpKDGRmsbvB4vLdrNLHyZU8TkXQ1izbbtmB"
 
 [programs.localnet]
-molpha = "dzemhcTeUnUEhDcyUssWP8GfcMCYwKezVg4U1hvdEJe"
+molpha = "MoLFzbM2hpKDGRmsbvB4vLdrNLHyZU8TkXQ1izbbtmB"
 
 [provider]
 cluster = "devnet"

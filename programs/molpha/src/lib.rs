@@ -13,7 +13,7 @@ use instructions::*;
 use molpha_verifier::{Attestation, CoalitionKey, KeyRotationProof};
 use state::{PlanConfig, PlanType};
 
-declare_id!("dzemhcTeUnUEhDcyUssWP8GfcMCYwKezVg4U1hvdEJe");
+declare_id!("MoLFzbM2hpKDGRmsbvB4vLdrNLHyZU8TkXQ1izbbtmB");
 
 #[program]
 pub mod molpha {
