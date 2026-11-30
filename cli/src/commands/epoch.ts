@@ -23,7 +23,7 @@ import {
 import {
   buildAttestation,
   computeMessageHash,
-  deriveSignersBitmap,
+  attestationSelection,
 } from "../lib/signing/attestation";
 import {
   creditableSlots,
@@ -437,14 +437,13 @@ export function registerEpochCommands(program: Command): void {
         throw new Error("Pass --dispatch-sig or --gateway-wallet");
       }
 
-      const selection = deriveSignersBitmap(
+      const selection = attestationSelection(
         sourceId,
         registryVersion,
-        Number(registry.nodeCount),
+        registry,
         signaturesRequired,
-        Number(registry.redundancyBuffer),
         timestamp,
-        registry.members,
+        schnorr.signersBitmap,
       );
       const slots = rosterSlots(state, registry, selection);
       const coalitionKey = coalitionKeyForSigners(

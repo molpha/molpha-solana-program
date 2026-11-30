@@ -27,6 +27,7 @@ const {
   nodeBitsOf,
   nodePopcountEvm,
   nodeQuorum,
+  attestationSelection,
   bitmapPopcountEvm,
 } = require("../dist/lib/signing/attestation");
 const {
@@ -231,6 +232,31 @@ test("a provider round is drawn by its node quorum, one less than the wire thres
   assert.equal(nodeQuorum(5, providerRound), 4);
   // t = 5 counts four nodes and the provider.
   assert.equal(bitmapPopcountEvm(providerRound), 5);
+});
+
+test("a ticket's committee is the one its signers' node quorum draws", () => {
+  const sourceId = new Uint8Array(32).fill(2);
+  const registry = { nodeCount: 20, redundancyBuffer: 2 };
+  const committee = new Uint8Array(32);
+  committee[31] = 0b0000_1111;
+  const providerRound = Uint8Array.from(committee);
+  providerRound[23] = 0b0000_0010; // bit 65, the provider
+  const drawn = (quorum) =>
+    hex(deriveSignersBitmap(sourceId, 3, 20, quorum, 2, 1_700_000_000_000));
+  const selected = (signers) =>
+    hex(
+      attestationSelection(
+        sourceId,
+        3,
+        registry,
+        5,
+        1_700_000_000_000,
+        signers,
+      ),
+    );
+  assert.notEqual(drawn(4), drawn(5));
+  assert.equal(selected(committee), drawn(5));
+  assert.equal(selected(providerRound), drawn(4));
 });
 
 test("a provider registration needs room for its slots, never padding to bit 64", () => {
