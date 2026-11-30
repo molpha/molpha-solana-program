@@ -110,7 +110,7 @@ fn ticket_hashes_match_golden_vectors() {
         "ticket_hash"
     );
     assert_eq!(
-        hex(&dispatch_message(&molpha::ID, &attestation.payload)),
+        hex(&dispatch_message(&GOLDEN_PROGRAM_ID, &attestation.payload)),
         DISPATCH_MESSAGE_GOLDEN,
         "dispatch_message"
     );
@@ -118,8 +118,11 @@ fn ticket_hashes_match_golden_vectors() {
 
 const TICKET_ID_GOLDEN: &str = "1e5b3087286e8207743d03b04ec310a96b8c5250c45442fa6cfd77070c9940d8";
 const TICKET_HASH_GOLDEN: &str = "a39fe3fd44902947ffc92501bf1019847a1ceda7c7e29157c8a1951676bce8d2";
-/// For program id `dzemhcTeUnUEhDcyUssWP8GfcMCYwKezVg4U1hvdEJe`: the message embeds the program id,
-/// so this moves with `declare_id!` (it still held the `chivc…` value after the id changed).
+/// The dispatch message embeds the program id, so its golden is taken under a fixed one: builds for
+/// other environments carry another `declare_id!`. That the message uses `molpha::ID` is checked in
+/// `ticket_hashes_match_their_documented_preimages`.
+const GOLDEN_PROGRAM_ID: Pubkey =
+    Pubkey::from_str_const("dzemhcTeUnUEhDcyUssWP8GfcMCYwKezVg4U1hvdEJe");
 const DISPATCH_MESSAGE_GOLDEN: &str =
     "4b4f0636798c15965abd3047c5a7bfc5c8c28df1982f907a2d0579a6950c97d3";
 
