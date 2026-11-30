@@ -395,6 +395,33 @@ export function deriveSignersBitmap(
   return out;
 }
 
+/**
+ * The committee a signed round is held to: drawn by its node quorum, so for one node less than
+ * `signaturesRequired` when a provider signed. Mirrors `molpha_verifier::attestation_selection`.
+ */
+export function attestationSelection(
+  sourceId: Uint8Array,
+  registryVersion: number,
+  registry: {
+    nodeCount: number;
+    redundancyBuffer: number;
+    members?: RegistryMemberLike[];
+  },
+  signaturesRequired: number,
+  timestamp: number,
+  signersBitmap: Uint8Array,
+): Uint8Array {
+  return deriveSignersBitmap(
+    sourceId,
+    registryVersion,
+    Number(registry.nodeCount),
+    nodeQuorum(signaturesRequired, signersBitmap),
+    Number(registry.redundancyBuffer),
+    timestamp,
+    registry.members,
+  );
+}
+
 export function generateE2eSignerMaterialFromSeed(
   seed: string,
   signerCount: number,
