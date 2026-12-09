@@ -195,7 +195,12 @@ export function registerKeeperCommand(program: Command): void {
         if (options.once || stopping) break;
         await new Promise((resolve) => setTimeout(resolve, intervalMs));
       } while (!stopping);
-      if (options.once && unhealthy) process.exitCode = 2;
+      if (options.once) {
+        // Exit explicitly: after a confirmed send something in the RPC client can keep the event
+        // loop alive, and a cron pass that never returns holds its job until the job times out.
+        const code = unhealthy ? 2 : 0;
+        process.stdout.write("", () => process.exit(code));
+      }
     });
 }
 

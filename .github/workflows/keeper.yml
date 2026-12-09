@@ -37,13 +37,14 @@ env:
   # One `--once` pass finalizes at most two epochs; after an outage the job repeats the pass
   # until the lifecycle is healthy, at most this many times.
   MAX_PASSES: "8"
+  PASS_TIMEOUT_SECONDS: "300"
 
 jobs:
   keeper:
     name: Keeper (${{ matrix.environment }})
     runs-on: ubuntu-latest
     environment: keeper-${{ matrix.environment }}
-    timeout-minutes: 15
+    timeout-minutes: 50
     concurrency:
       group: keeper-${{ matrix.environment }}
       cancel-in-progress: false
@@ -130,7 +131,8 @@ jobs:
           rc=0
           for pass in $(seq 1 "$MAX_PASSES"); do
             rc=0
-            node cli/dist/index.js \
+            # A pass that does not return (a hung RPC call) is killed: 124 below.
+            timeout --kill-after=10 "$PASS_TIMEOUT_SECONDS" node cli/dist/index.js \
               --cluster devnet \
               --rpc "$rpc" \
               --program-id "$PROGRAM_ID" \
@@ -140,8 +142,9 @@ jobs:
               --state-file "$RUNNER_TEMP/keeper-state.json" \
               "${fallback[@]}" | tee "$last" || rc=$?
             cat "$last" >> "$log"
-            # 0 healthy, 2 unhealthy (maybe still catching up); anything else is a crash.
-            if [ "$rc" -ne 2 ]; then break; fi
+            # 0 healthy, 2 unhealthy (maybe still catching up), 124 timed out; anything else is
+            # a crash.
+            if [ "$rc" -ne 2 ] && [ "$rc" -ne 124 ]; then break; fi
             # Stop early when the pass changed nothing: repeating it will not help.
             if ! grep -q -E '"event":"(finalize|credit|close)-done"' "$last"; then break; fi
             echo "pass $pass unhealthy after progress; running another"
