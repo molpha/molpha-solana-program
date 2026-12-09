@@ -53,9 +53,9 @@ jobs:
           - environment: dev
             program_id: dzemhcTeUnUEhDcyUssWP8GfcMCYwKezVg4U1hvdEJe
             secret_suffix: DEV
+    # The keypair and RPC secrets are given only to the steps that use them, never to the job:
+    # `yarn install` runs third-party install scripts and must not see them.
     env:
-      KEEPER_KEYPAIR: ${{ secrets[format('KEEPER_KEYPAIR_{0}', matrix.secret_suffix)] }}
-      KEEPER_RPC_URL: ${{ secrets[format('KEEPER_RPC_URL_{0}', matrix.secret_suffix)] }}
       PROGRAM_ID: ${{ matrix.program_id }}
       SELECTED: ${{ inputs.environment || 'both' }}
     defaults:
@@ -64,10 +64,12 @@ jobs:
     steps:
       - name: Check configuration
         id: config
+        env:
+          HAS_KEYPAIR: ${{ secrets[format('KEEPER_KEYPAIR_{0}', matrix.secret_suffix)] != '' }}
         run: |
           if [ "$SELECTED" != both ] && [ "$SELECTED" != "${{ matrix.environment }}" ]; then
             echo "enabled=false" >> "$GITHUB_OUTPUT"
-          elif [ -z "$KEEPER_KEYPAIR" ]; then
+          elif [ "$HAS_KEYPAIR" != true ]; then
             echo "::notice::KEEPER_KEYPAIR_${{ matrix.secret_suffix }} is not set; skipping ${{ matrix.environment }}"
             echo "enabled=false" >> "$GITHUB_OUTPUT"
           else
@@ -95,6 +97,9 @@ jobs:
 
       - name: Write keeper wallet and fetch the deployed IDL
         if: steps.config.outputs.enabled == 'true'
+        env:
+          KEEPER_KEYPAIR: ${{ secrets[format('KEEPER_KEYPAIR_{0}', matrix.secret_suffix)] }}
+          KEEPER_RPC_URL: ${{ secrets[format('KEEPER_RPC_URL_{0}', matrix.secret_suffix)] }}
         run: |
           umask 077
           printf '%s' "$KEEPER_KEYPAIR" > "$RUNNER_TEMP/keeper.json"
@@ -109,12 +114,17 @@ jobs:
 
       - name: Run keeper
         if: steps.config.outputs.enabled == 'true'
+        env:
+          KEEPER_RPC_URL: ${{ secrets[format('KEEPER_RPC_URL_{0}', matrix.secret_suffix)] }}
         run: |
           rpc="${KEEPER_RPC_URL:-$PUBLIC_RPC}"
           fallback=()
           if [ "$rpc" != "$PUBLIC_RPC" ]; then fallback=(--rpc-fallback "$PUBLIC_RPC"); fi
           log="$RUNNER_TEMP/keeper.log"
           last="$RUNNER_TEMP/keeper-pass.log"
+          # The state file lives only for this job: it keeps the passes of one run from sweeping
+          # twice, but each scheduled run sweeps once (every 30 min, not the CLI's hourly default).
+          # That is one cheap transaction or a NothingToSweep skip, so it is not persisted.
           rc=0
           for pass in $(seq 1 "$MAX_PASSES"); do
             rc=0
