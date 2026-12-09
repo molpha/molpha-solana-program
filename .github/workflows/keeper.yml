@@ -8,8 +8,10 @@ name: Epoch keeper
 # (`no-open-epoch`, `finalize-overdue`) or a transaction fails. An environment whose keypair
 # secret is not set is skipped, not failed.
 #
-# Secrets live in the GitHub environments `keeper-main` and `keeper-dev` (restrict each to the
-# `main` branch, with no required reviewers, which would hold every scheduled run):
+# The workflow must be on the default branch (`dev`): GitHub runs schedules and offers manual runs
+# only from there. Secrets live in the GitHub environments `keeper-main` and `keeper-dev`; allow
+# each to deploy from `dev` (scheduled runs use the default branch) and add no required
+# reviewers, which would hold every scheduled run:
 #   KEEPER_KEYPAIR  required: the keeper wallet as a JSON byte array (solana-keygen format).
 #                   It only pays fees and epoch-account rent (returned on close): fund it with SOL
 #                   and nothing else.
