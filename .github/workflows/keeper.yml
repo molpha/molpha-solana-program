@@ -8,11 +8,12 @@ name: Epoch keeper
 # (`no-open-epoch`, `finalize-overdue`) or a transaction fails. An environment whose keypair
 # secret is not set is skipped, not failed.
 #
-# Secrets, per environment (suffix MAIN or DEV):
-#   KEEPER_KEYPAIR_<ENV>  required: the keeper wallet as a JSON byte array (solana-keygen format).
-#                         It only pays fees and epoch-account rent (returned on close): fund it
-#                         with SOL and nothing else.
-#   KEEPER_RPC_URL_<ENV>  optional: primary RPC; the public endpoint is always the fallback.
+# Secrets live in the GitHub environments `keeper-main` and `keeper-dev` (restrict each to the
+# `main` branch, with no required reviewers, which would hold every scheduled run):
+#   KEEPER_KEYPAIR  required: the keeper wallet as a JSON byte array (solana-keygen format).
+#                   It only pays fees and epoch-account rent (returned on close): fund it with SOL
+#                   and nothing else.
+#   KEEPER_RPC_URL  optional: primary RPC; the public endpoint is always the fallback.
 
 on:
   schedule:
@@ -39,6 +40,7 @@ jobs:
   keeper:
     name: Keeper (${{ matrix.environment }})
     runs-on: ubuntu-latest
+    environment: keeper-${{ matrix.environment }}
     timeout-minutes: 15
     concurrency:
       group: keeper-${{ matrix.environment }}
@@ -49,10 +51,8 @@ jobs:
         include:
           - environment: main
             program_id: MoLFzbM2hpKDGRmsbvB4vLdrNLHyZU8TkXQ1izbbtmB
-            secret_suffix: MAIN
           - environment: dev
             program_id: dzemhcTeUnUEhDcyUssWP8GfcMCYwKezVg4U1hvdEJe
-            secret_suffix: DEV
     # The keypair and RPC secrets are given only to the steps that use them, never to the job:
     # `yarn install` runs third-party install scripts and must not see them.
     env:
@@ -65,12 +65,12 @@ jobs:
       - name: Check configuration
         id: config
         env:
-          HAS_KEYPAIR: ${{ secrets[format('KEEPER_KEYPAIR_{0}', matrix.secret_suffix)] != '' }}
+          HAS_KEYPAIR: ${{ secrets.KEEPER_KEYPAIR != '' }}
         run: |
           if [ "$SELECTED" != both ] && [ "$SELECTED" != "${{ matrix.environment }}" ]; then
             echo "enabled=false" >> "$GITHUB_OUTPUT"
           elif [ "$HAS_KEYPAIR" != true ]; then
-            echo "::notice::KEEPER_KEYPAIR_${{ matrix.secret_suffix }} is not set; skipping ${{ matrix.environment }}"
+            echo "::notice::KEEPER_KEYPAIR is not set in environment keeper-${{ matrix.environment }}; skipping"
             echo "enabled=false" >> "$GITHUB_OUTPUT"
           else
             echo "enabled=true" >> "$GITHUB_OUTPUT"
@@ -98,8 +98,8 @@ jobs:
       - name: Write keeper wallet and fetch the deployed IDL
         if: steps.config.outputs.enabled == 'true'
         env:
-          KEEPER_KEYPAIR: ${{ secrets[format('KEEPER_KEYPAIR_{0}', matrix.secret_suffix)] }}
-          KEEPER_RPC_URL: ${{ secrets[format('KEEPER_RPC_URL_{0}', matrix.secret_suffix)] }}
+          KEEPER_KEYPAIR: ${{ secrets.KEEPER_KEYPAIR }}
+          KEEPER_RPC_URL: ${{ secrets.KEEPER_RPC_URL }}
         run: |
           umask 077
           printf '%s' "$KEEPER_KEYPAIR" > "$RUNNER_TEMP/keeper.json"
@@ -115,7 +115,7 @@ jobs:
       - name: Run keeper
         if: steps.config.outputs.enabled == 'true'
         env:
-          KEEPER_RPC_URL: ${{ secrets[format('KEEPER_RPC_URL_{0}', matrix.secret_suffix)] }}
+          KEEPER_RPC_URL: ${{ secrets.KEEPER_RPC_URL }}
         run: |
           rpc="${KEEPER_RPC_URL:-$PUBLIC_RPC}"
           fallback=()
