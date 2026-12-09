@@ -1,0 +1,149 @@
+name: Epoch keeper
+
+# Runs the permissionless epoch keeper (`molpha keeper --once`: finalize, credit, close, sweep)
+# against each deployed program every 30 minutes. Epochs last a day and tickets have a 6 h grace,
+# so a late or skipped run costs nothing; GitHub's schedule delays are harmless.
+#
+# A run fails (and GitHub notifies) when the keeper reports an unhealthy epoch lifecycle
+# (`no-open-epoch`, `finalize-overdue`) or a transaction fails. An environment whose keypair
+# secret is not set is skipped, not failed.
+#
+# Secrets, per environment (suffix MAIN or DEV):
+#   KEEPER_KEYPAIR_<ENV>  required: the keeper wallet as a JSON byte array (solana-keygen format).
+#                         It only pays fees and epoch-account rent (returned on close): fund it
+#                         with SOL and nothing else.
+#   KEEPER_RPC_URL_<ENV>  optional: primary RPC; the public endpoint is always the fallback.
+
+on:
+  schedule:
+    - cron: "7,37 * * * *"
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: Which program to keep
+        type: choice
+        options: [both, main, dev]
+        default: both
+
+permissions:
+  contents: read
+
+env:
+  NODE_VERSION: "22"
+  PUBLIC_RPC: https://api.devnet.solana.com
+  # One `--once` pass finalizes at most two epochs; after an outage the job repeats the pass
+  # until the lifecycle is healthy, at most this many times.
+  MAX_PASSES: "8"
+
+jobs:
+  keeper:
+    name: Keeper (${{ matrix.environment }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    concurrency:
+      group: keeper-${{ matrix.environment }}
+      cancel-in-progress: false
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - environment: main
+            program_id: MoLFzbM2hpKDGRmsbvB4vLdrNLHyZU8TkXQ1izbbtmB
+            secret_suffix: MAIN
+          - environment: dev
+            program_id: dzemhcTeUnUEhDcyUssWP8GfcMCYwKezVg4U1hvdEJe
+            secret_suffix: DEV
+    env:
+      KEEPER_KEYPAIR: ${{ secrets[format('KEEPER_KEYPAIR_{0}', matrix.secret_suffix)] }}
+      KEEPER_RPC_URL: ${{ secrets[format('KEEPER_RPC_URL_{0}', matrix.secret_suffix)] }}
+      PROGRAM_ID: ${{ matrix.program_id }}
+      SELECTED: ${{ inputs.environment || 'both' }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check configuration
+        id: config
+        run: |
+          if [ "$SELECTED" != both ] && [ "$SELECTED" != "${{ matrix.environment }}" ]; then
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+          elif [ -z "$KEEPER_KEYPAIR" ]; then
+            echo "::notice::KEEPER_KEYPAIR_${{ matrix.secret_suffix }} is not set; skipping ${{ matrix.environment }}"
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Checkout
+        if: steps.config.outputs.enabled == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Node
+        if: steps.config.outputs.enabled == 'true'
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: yarn
+
+      - name: Install and build the CLI
+        if: steps.config.outputs.enabled == 'true'
+        run: |
+          yarn install --frozen-lockfile
+          yarn build:cli
+
+      - name: Write keeper wallet and fetch the deployed IDL
+        if: steps.config.outputs.enabled == 'true'
+        run: |
+          umask 077
+          printf '%s' "$KEEPER_KEYPAIR" > "$RUNNER_TEMP/keeper.json"
+          node scripts/keeper/fetch-onchain-idl.cjs \
+            --rpc "${KEEPER_RPC_URL:-$PUBLIC_RPC}" \
+            --program "$PROGRAM_ID" \
+            --out "$RUNNER_TEMP/molpha.json" \
+          || node scripts/keeper/fetch-onchain-idl.cjs \
+            --rpc "$PUBLIC_RPC" \
+            --program "$PROGRAM_ID" \
+            --out "$RUNNER_TEMP/molpha.json"
+
+      - name: Run keeper
+        if: steps.config.outputs.enabled == 'true'
+        run: |
+          rpc="${KEEPER_RPC_URL:-$PUBLIC_RPC}"
+          fallback=()
+          if [ "$rpc" != "$PUBLIC_RPC" ]; then fallback=(--rpc-fallback "$PUBLIC_RPC"); fi
+          log="$RUNNER_TEMP/keeper.log"
+          last="$RUNNER_TEMP/keeper-pass.log"
+          rc=0
+          for pass in $(seq 1 "$MAX_PASSES"); do
+            rc=0
+            node cli/dist/index.js \
+              --cluster devnet \
+              --rpc "$rpc" \
+              --program-id "$PROGRAM_ID" \
+              --idl "$RUNNER_TEMP/molpha.json" \
+              --wallet "$RUNNER_TEMP/keeper.json" \
+              keeper --once \
+              --state-file "$RUNNER_TEMP/keeper-state.json" \
+              "${fallback[@]}" | tee "$last" || rc=$?
+            cat "$last" >> "$log"
+            # 0 healthy, 2 unhealthy (maybe still catching up); anything else is a crash.
+            if [ "$rc" -ne 2 ]; then break; fi
+            # Stop early when the pass changed nothing: repeating it will not help.
+            if ! grep -q -E '"event":"(finalize|credit|close)-done"' "$last"; then break; fi
+            echo "pass $pass unhealthy after progress; running another"
+            sleep 5
+          done
+          {
+            echo "### Keeper: ${{ matrix.environment }} (\`$PROGRAM_ID\`)"
+            echo
+            echo '```'
+            grep -E '"level":"(warn|error)"|-done"|sweep-skipped' "$log" | tail -n 40 || echo "no actions, no alerts"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$rc"
+
+      - name: Remove keeper wallet
+        if: always() && steps.config.outputs.enabled == 'true'
+        run: rm -f "$RUNNER_TEMP/keeper.json"
