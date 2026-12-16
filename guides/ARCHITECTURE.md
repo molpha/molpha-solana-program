@@ -309,7 +309,8 @@ The program is in beta and assumes a permissioned operator set and a Molpha-oper
 - Admit nodes, provider signers and gateways: `register_node` (both kinds) and `register_gateway`
   require its signature. It cannot rotate a member's key: `rotate_node_key` needs the owner (or
   provider authority) and the member's own key.
-- Deactivate any node or gateway, and reinstate a frozen node early.
+- Deactivate any gateway, and reinstate a frozen node before its freeze window ends. It cannot
+  remove a node: a node leaves only by its owner's `deactivate_node` or by slashing evidence.
 - Withdraw the protocol reserve (fees and slashing proceeds). It cannot withdraw epoch pools,
   credited rewards or node deposits.
 

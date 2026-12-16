@@ -18,7 +18,7 @@ Entrypoints are declared in `programs/molpha/src/lib.rs`.
 | Nodes         | `register_node`                                                                                 | Node owner and authority, both signing            |
 | Nodes         | `rotate_node_key`                                                                               | Node owner, with the node's current signing key   |
 | Nodes         | `update_node_endpoint`                                                                          | Node owner or provider authority                  |
-| Nodes         | `deactivate_node`                                                                               | Node owner or authority                           |
+| Nodes         | `deactivate_node`                                                                               | Node owner, or the provider authority             |
 | Nodes         | `reinstate_node`                                                                                | Anyone after the freeze window; authority earlier |
 | Node funds    | `claim_node_rewards`, `withdraw_node_deposit`                                                   | Node owner                                        |
 | Plans         | `add_plan`, `update_plan`                                                                       | Authority                                         |
