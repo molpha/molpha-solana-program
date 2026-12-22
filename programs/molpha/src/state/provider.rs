@@ -6,7 +6,7 @@ use anchor_lang::prelude::*;
 /// attestation), so a provider round is `signatures_required - 1` nodes plus the provider.
 ///
 /// Admitted like a node: `register_node` with the `provider` account, co-signed by the protocol
-/// authority, puts it in the registry at once. It leaves through `deactivate_node` and rotates
+/// authority, puts it in the registry, after the admission delay if there is one. It leaves through `deactivate_node` and rotates
 /// its key through `rotate_node_key`. It locks no deposit: nothing slashes a provider.
 ///
 /// PDA `["molpha_provider", id.to_le_bytes()]`, which is also the `account` of the provider's
@@ -45,19 +45,26 @@ pub enum ProviderStatus {
     Active,
     /// Ejected by its authority. Terminal: the id is not reused.
     Removed,
+    /// Registered, waiting out the admission delay: in no registry version yet, and `slot` is
+    /// [`Provider::NO_SLOT`].
+    Pending,
 }
 
 impl Provider {
     pub const SEED_PREFIX: &'static [u8] = b"molpha_provider";
     pub const SPACE: usize = 8 + Self::INIT_SPACE;
+    /// The id of the Molpha signer, in provider slot 0. Every other id starts at 1.
+    pub const MOLPHA_SIGNER_ID: u32 = 0;
+    /// `slot` of a provider that does not have one yet. Slots end at 191.
+    pub const NO_SLOT: u8 = u8::MAX;
 
+    /// A new provider is `Pending` until a registry version holds it.
     pub fn init(
         &mut self,
         id: u32,
         authority: Pubkey,
         (x, y): ([u8; 32], [u8; 32]),
         p2p_key: [u8; 32],
-        slot: u8,
         bump: u8,
     ) {
         self.id = id;
@@ -65,10 +72,16 @@ impl Provider {
         self.x = x;
         self.y = y;
         self.p2p_key = p2p_key;
-        self.slot = slot;
-        self.status = ProviderStatus::Active;
+        self.slot = Self::NO_SLOT;
+        self.status = ProviderStatus::Pending;
         self.bump = bump;
         self.key_rotated_at = 0;
+    }
+
+    /// A registry version now holds the provider at `slot`.
+    pub fn activate(&mut self, slot: u8) {
+        self.slot = slot;
+        self.status = ProviderStatus::Active;
     }
 
     /// Switch to a new signing key. The caller publishes the registry version that names it.

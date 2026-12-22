@@ -39,6 +39,7 @@ impl Node {
         Ok(())
     }
 
+    /// A new node is `Pending` until a registry version holds it.
     #[allow(clippy::too_many_arguments)]
     pub fn init(
         &mut self,
@@ -54,7 +55,7 @@ impl Node {
         self.authority = authority;
         self.secp256k1_pubkey_x = secp256k1_pubkey_x;
         self.secp256k1_pubkey_y = secp256k1_pubkey_y;
-        self.status = NodeStatus::Active;
+        self.status = NodeStatus::Pending;
         self.ip = ip;
         self.port = port;
         self.locked_amount = locked_amount;
@@ -91,6 +92,8 @@ pub enum NodeStatus {
     Frozen,
     /// Evicted from the registry by a punishment with `MembershipAction::Tombstone`. Terminal.
     Tombstoned,
+    /// Registered, waiting out the admission delay: in no registry version yet.
+    Pending,
 }
 
 pub fn derive_node_id(

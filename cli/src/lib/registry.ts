@@ -4,7 +4,14 @@ import {
   SystemProgram,
   TransactionInstruction,
 } from "@solana/web3.js";
-import { findRegistryPda, findRegistryStatePda } from "./pdas";
+import {
+  findAdmissionPolicyPda,
+  findPendingAdditionPda,
+  findRegistryHeadPda,
+  findRegistryPda,
+  findRegistryRootPda,
+  findRegistryStatePda,
+} from "./pdas";
 import {
   RegistryLike,
   RegistryMemberLike,
@@ -164,4 +171,64 @@ export function providerRegistrationMembers(
 ): number {
   const providers = Number(registry.providerCount ?? 0);
   return registryRecords(registry) + Math.max(0, slot + 1 - providers);
+}
+
+/**
+ * The root-chain accounts of an instruction that publishes `newVersion`. Always required: the
+ * program reads from the head whether the chain has started.
+ */
+export function registryRootAccounts(programId: PublicKey, newVersion: number) {
+  return {
+    registryHead: findRegistryHeadPda(programId)[0],
+    newRegistryRoot: findRegistryRootPda(programId, newVersion)[0],
+  };
+}
+
+/** The admission delay in force at `nowSeconds`; 0 while no policy has been set. */
+export function admissionDelayAt(
+  policy: {
+    delaySeconds: number;
+    nextDelaySeconds: number;
+    nextEffectiveAt: { toString(): string };
+  } | null,
+  nowSeconds: number,
+): number {
+  if (!policy) return 0;
+  const effectiveAt = Number(policy.nextEffectiveAt.toString());
+  return effectiveAt !== 0 && nowSeconds >= effectiveAt
+    ? Number(policy.nextDelaySeconds)
+    : Number(policy.delaySeconds);
+}
+
+/**
+ * The admission accounts of a registration of the key with x coordinate `x`, and the delay in
+ * force. With a delay the member waits in a pending record; without one the record is omitted.
+ */
+export async function admissionAccounts(program: Program, x: Uint8Array) {
+  const [admissionPolicy] = findAdmissionPolicyPda(program.programId);
+  const policy = await (program.account as any).admissionPolicy.fetchNullable(
+    admissionPolicy,
+  );
+  const delaySeconds = admissionDelayAt(policy, Math.floor(Date.now() / 1000));
+  return {
+    delaySeconds,
+    accounts: {
+      admissionPolicy,
+      pendingAddition:
+        delaySeconds > 0
+          ? findPendingAdditionPda(program.programId, x)[0]
+          : null,
+    },
+  };
+}
+
+/** The live registry version, read again after a transaction that may or may not publish one. */
+export async function currentRegistryVersion(
+  program: Program,
+): Promise<number> {
+  const state = await (program.account as any).registryState.fetch(
+    findRegistryStatePda(program.programId)[0],
+    "confirmed",
+  );
+  return Number(state.currentVersion);
 }

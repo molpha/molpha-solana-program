@@ -7,19 +7,23 @@
 //! - A provider (the `provider` account, `MemberEndpoint::Provider`) locks nothing, since nothing
 //!   slashes a provider, takes the lowest free provider slot from 1 and gets the next provider id.
 //!   Its record joins the provider table; it signs at bit `64 + slot`.
+//!
+//! While an admission delay is in force the member waits in a `PendingAddition` instead, and
+//! `activate_addition` publishes the version.
 
 use crate::{
     error::MolphaError,
-    events::{NodeRegistered, ProviderRegistered},
+    events::{AdditionQueued, NodeRegistered, ProviderRegistered},
     state::{
-        compressed_key_x, derive_node_id, KeyXClaim, Node, ProtocolConfig, Provider, Registry,
+        compressed_key_x, derive_node_id, AdmissionPolicy, KeyXClaim, Node, NodeStatus,
+        PendingAddition, ProtocolConfig, Provider, Registry, RegistryHead, RegistryRoot,
         RegistryState, RegistryTransition,
     },
     utils::{pop_error, require_valid_p2p_key},
 };
 use anchor_lang::prelude::*;
 use anchor_spl::token::{self, Token, TokenAccount, Transfer};
-use molpha_verifier::validate_key_and_verify_pop;
+use molpha_verifier::{validate_key_and_verify_pop, SignerXy};
 
 /// Where the gateway reaches the member. Its variant names the kind being registered and must
 /// match the account passed.
@@ -55,41 +59,100 @@ pub fn register_node(ctx: Context<RegisterNode>, args: RegisterNodeArgs) -> Resu
         _ => return err!(MolphaError::ExactlyOneMember),
     }
 
+    let key = verify_member_pop(ctx.program_id, ctx.accounts.node_owner.key(), &args)?;
+    let now = Clock::get()?.unix_timestamp;
+    let accounts = ctx.accounts;
+
+    let member = match args.endpoint {
+        MemberEndpoint::Node { ip, port } => {
+            create_node(accounts, key, ip, port, now, ctx.bumps.node.unwrap())?
+        }
+        MemberEndpoint::Provider { p2p_key } => {
+            create_provider(accounts, key, p2p_key, ctx.bumps.provider.unwrap())?
+        }
+    };
+    accounts.key_x_claim.init(member, ctx.bumps.key_x_claim);
+
+    let delay = AdmissionPolicy::delay_at(&accounts.admission_policy, now)?;
+    require!(
+        accounts.pending_addition.is_some() == (delay > 0),
+        MolphaError::PendingAdditionMismatch
+    );
+    if let Some(pending) = &mut accounts.pending_addition {
+        let owner = accounts.node_owner.key();
+        let matures_at = now.saturating_add(i64::from(delay));
+        pending.set_inner(PendingAddition {
+            member,
+            key_x: key.0,
+            matures_at,
+            payer: owner,
+            bump: ctx.bumps.pending_addition.unwrap(),
+        });
+        emit!(AdditionQueued {
+            member,
+            authority: owner,
+            pubkey_x: key.0,
+            pubkey_y: key.1,
+            matures_at,
+            queued_at: now,
+        });
+        return Ok(());
+    }
+
+    let transition = RegistryTransition {
+        current: &accounts.current_registry,
+        next: &accounts.new_registry,
+        head: &accounts.registry_head,
+        root: &accounts.new_registry_root,
+        payer: &accounts.node_owner,
+        system_program: &accounts.system_program,
+        grace_active_until: accounts.protocol_config.get_grace_active_until(now)?,
+        min_signatures: accounts.protocol_config.min_signers,
+        now,
+        bump: ctx.bumps.new_registry,
+        root_bump: ctx.bumps.new_registry_root,
+    };
+    match (&mut accounts.node, &mut accounts.provider) {
+        (Some(node), _) => admit_node(node, &mut accounts.registry_state, &transition),
+        (_, Some(provider)) => admit_provider(provider, &mut accounts.registry_state, &transition),
+        _ => err!(MolphaError::ExactlyOneMember),
+    }
+}
+
+/// Check the salt and the proof of possession of the key being registered. Returns the key.
+pub(crate) fn verify_member_pop(
+    program_id: &Pubkey,
+    owner: Pubkey,
+    args: &RegisterNodeArgs,
+) -> Result<SignerXy> {
     require!(
         args.registration_salt != [0u8; 32],
         MolphaError::InvalidRegistrationSalt
     );
-    let owner = ctx.accounts.node_owner.key();
     let node_id = derive_node_id(
         owner,
         &args.secp256k1_pubkey_compressed,
         &args.registration_salt,
     );
-    let key = validate_key_and_verify_pop(
-        &ctx.program_id.to_bytes(),
+    validate_key_and_verify_pop(
+        &program_id.to_bytes(),
         &node_id,
         &args.secp256k1_pubkey_compressed,
         &args.pop_sig_r,
         &args.pop_sig_s,
     )
-    .map_err(pop_error)?;
-
-    let now = Clock::get()?.unix_timestamp;
-    match args.endpoint {
-        MemberEndpoint::Node { ip, port } => register_node_member(ctx, key, ip, port, now),
-        MemberEndpoint::Provider { p2p_key } => register_provider_member(ctx, key, p2p_key, now),
-    }
+    .map_err(pop_error)
 }
 
-fn register_node_member(
-    ctx: Context<RegisterNode>,
-    key: ([u8; 32], [u8; 32]),
+/// Lock the deposit and write the `Node` account. Returns its address.
+fn create_node(
+    accounts: &mut RegisterNode<'_>,
+    key: SignerXy,
     ip: [u8; 4],
     port: u16,
     now: i64,
-) -> Result<()> {
-    let accounts = ctx.accounts;
-    let owner = accounts.node_owner.key();
+    bump: u8,
+) -> Result<Pubkey> {
     let (Some(owner_usdc), Some(node_deposit_vault)) =
         (&accounts.owner_usdc, &accounts.node_deposit_vault)
     else {
@@ -111,99 +174,71 @@ fn register_node_member(
         deposit,
     )?;
 
+    let owner = accounts.node_owner.key();
     let node = accounts.node.as_mut().unwrap();
-    node.init(
-        owner,
-        key.0,
-        key.1,
-        ip,
-        port,
-        deposit,
-        now,
-        ctx.bumps.node.unwrap(),
-    );
-    let node_key = node.key();
-    accounts.key_x_claim.init(node_key, ctx.bumps.key_x_claim);
+    node.init(owner, key.0, key.1, ip, port, deposit, now, bump);
+    Ok(node.key())
+}
 
-    let grace_active_until = accounts.protocol_config.get_grace_active_until(now)?;
-    let index = accounts.registry_state.insert_node(
-        &RegistryTransition {
-            current: &accounts.current_registry,
-            next: &accounts.new_registry,
-            payer: &accounts.node_owner,
-            system_program: &accounts.system_program,
-            grace_active_until,
-            now,
-            bump: ctx.bumps.new_registry,
-        },
-        node_key,
-        key,
-    )?;
+/// Take the next provider id and write the `Provider` account. Returns its address.
+fn create_provider(
+    accounts: &mut RegisterNode<'_>,
+    key: SignerXy,
+    p2p_key: [u8; 32],
+    bump: u8,
+) -> Result<Pubkey> {
+    // The `provider` PDA was derived from `next_provider_id` before this runs; take it now.
+    let id = accounts.registry_state.take_provider_id()?;
+    let authority = accounts.node_owner.key();
+    let provider = accounts.provider.as_mut().unwrap();
+    provider.init(id, authority, key, p2p_key, bump);
+    Ok(provider.key())
+}
+
+/// Publish a registry version with a pending node added.
+pub(crate) fn admit_node(
+    node: &mut Account<'_, Node>,
+    registry_state: &mut RegistryState,
+    transition: &RegistryTransition<'_, '_>,
+) -> Result<()> {
+    let key = (node.secp256k1_pubkey_x, node.secp256k1_pubkey_y);
+    let index = registry_state.insert_node(transition, node.key(), key)?;
+    node.status = NodeStatus::Active;
 
     emit!(NodeRegistered {
-        node: node_key,
+        node: node.key(),
         index,
-        registry_version: accounts.registry_state.current_version,
-        owner,
-        ip,
-        port,
-        security_deposit: deposit,
-        registered_at: now,
+        registry_version: registry_state.current_version,
+        owner: node.authority,
+        ip: node.ip,
+        port: node.port,
+        security_deposit: node.locked_amount,
+        registered_at: transition.now,
     });
     Ok(())
 }
 
-fn register_provider_member(
-    ctx: Context<RegisterNode>,
-    key: ([u8; 32], [u8; 32]),
-    p2p_key: [u8; 32],
-    now: i64,
+/// Publish a registry version with a pending provider added.
+pub(crate) fn admit_provider(
+    provider: &mut Account<'_, Provider>,
+    registry_state: &mut RegistryState,
+    transition: &RegistryTransition<'_, '_>,
 ) -> Result<()> {
-    let accounts = ctx.accounts;
-    let authority = accounts.node_owner.key();
-    let provider_key = accounts.provider.as_ref().unwrap().key();
-
-    // The `provider` PDA was derived from `next_provider_id` before this runs; take it now.
-    let id = accounts.registry_state.take_provider_id()?;
-    accounts
-        .key_x_claim
-        .init(provider_key, ctx.bumps.key_x_claim);
-
-    let grace_active_until = accounts.protocol_config.get_grace_active_until(now)?;
-    let slot = accounts.registry_state.insert_provider(
-        &RegistryTransition {
-            current: &accounts.current_registry,
-            next: &accounts.new_registry,
-            payer: &accounts.node_owner,
-            system_program: &accounts.system_program,
-            grace_active_until,
-            now,
-            bump: ctx.bumps.new_registry,
-        },
-        provider_key,
-        key,
-    )?;
+    let key = provider.xy();
+    let slot = registry_state.insert_provider(transition, provider.key(), key)?;
     let slot = u8::try_from(slot).map_err(|_| error!(MolphaError::ProviderSlotsFull))?;
-
-    accounts.provider.as_mut().unwrap().init(
-        id,
-        authority,
-        key,
-        p2p_key,
-        slot,
-        ctx.bumps.provider.unwrap(),
-    );
+    provider.activate(slot);
 
     emit!(ProviderRegistered {
-        provider: provider_key,
-        id,
-        authority,
+        provider: provider.key(),
+        id: provider.id,
+        authority: provider.authority,
         slot,
-        registry_version: accounts.registry_state.current_version,
+        registry_version: registry_state.current_version,
         pubkey_x: key.0,
         pubkey_y: key.1,
-        p2p_key,
-        registered_at: now,
+        p2p_key: provider.p2p_key,
+        registered_at: transition.now,
     });
     Ok(())
 }
@@ -249,6 +284,23 @@ pub struct RegisterNode<'info> {
     )]
     pub new_registry: UncheckedAccount<'info>,
 
+    /// CHECK: the root chain's head; the handler checks its owner and type.
+    #[account(mut, seeds = [RegistryHead::SEED_PREFIX], bump)]
+    pub registry_head: UncheckedAccount<'info>,
+
+    /// CHECK: the next version's root, which the handler creates once the chain has started.
+    #[account(
+        mut,
+        seeds = [RegistryRoot::SEED_PREFIX, registry_state.next_version.to_le_bytes().as_ref()],
+        bump,
+    )]
+    pub new_registry_root: UncheckedAccount<'info>,
+
+    /// CHECK: the admission policy; the handler checks its owner and type. Required even while it
+    /// does not exist, so a caller cannot skip the delay by leaving it out.
+    #[account(seeds = [AdmissionPolicy::SEED_PREFIX], bump)]
+    pub admission_policy: UncheckedAccount<'info>,
+
     /// The node being registered; omit it for a provider.
     #[account(
         init,
@@ -279,6 +331,19 @@ pub struct RegisterNode<'info> {
         bump,
     )]
     pub key_x_claim: Box<Account<'info, KeyXClaim>>,
+
+    /// Holds the member back while an admission delay is in force; omit it when there is none.
+    #[account(
+        init,
+        payer = node_owner,
+        space = PendingAddition::SPACE,
+        seeds = [
+            PendingAddition::SEED_PREFIX,
+            compressed_key_x(&args.secp256k1_pubkey_compressed),
+        ],
+        bump,
+    )]
+    pub pending_addition: Option<Box<Account<'info, PendingAddition>>>,
 
     /// The node owner's USDC, which pays the deposit; omit it for a provider.
     #[account(

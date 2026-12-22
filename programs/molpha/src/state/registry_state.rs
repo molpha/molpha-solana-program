@@ -4,7 +4,10 @@ use molpha_verifier::SignerXy;
 use crate::utils::registry_account::RegistryAllocation;
 use crate::{
     error::MolphaError,
-    state::{Registry, RegistryBuilder, RegistryMut, RegistryRef, MAX_REGISTRY_NODES},
+    state::{
+        Registry, RegistryBuilder, RegistryHead, RegistryMut, RegistryRef, RootAccounts,
+        MAX_REGISTRY_NODES,
+    },
 };
 
 /// Mutable pointer to the current immutable registry snapshot.
@@ -23,13 +26,20 @@ pub struct RegistryTransition<'a, 'info> {
     pub current: &'a AccountLoader<'info, Registry>,
     /// The next version's PDA. Not created yet, or allocated by `extend_registry`.
     pub next: &'a AccountInfo<'info>,
+    /// The root chain's head and the next version's root. Always required: whether the chain has
+    /// started is read from the head, not chosen by the caller.
+    pub head: &'a AccountInfo<'info>,
+    pub root: &'a AccountInfo<'info>,
     /// Funds the next version's rent.
     pub payer: &'a AccountInfo<'info>,
     pub system_program: &'a AccountInfo<'info>,
     pub grace_active_until: i64,
+    /// `ProtocolConfig.min_signers` as of this version, which its root commits to.
+    pub min_signatures: u8,
     /// Cluster time of the transition: the next version's `active_from`.
     pub now: i64,
     pub bump: u8,
+    pub root_bump: u8,
 }
 
 impl RegistryState {
@@ -52,7 +62,8 @@ impl RegistryState {
     }
 
     /// Publish the next registry version: copy the current snapshot into the next account, run
-    /// `apply` on the copy, and size the account to the members it ends up with.
+    /// `apply` on the copy, and size the account to the members it ends up with. Once the root
+    /// chain has started, extend it by the version.
     ///
     /// `added` is how many members `apply` may add; one that takes a hole adds no slot.
     fn publish<F, R>(
@@ -78,22 +89,47 @@ impl RegistryState {
         let slots = transition.current.load()?.records() + added;
         allocation.resize_to(Registry::space(slots.min(MAX_REGISTRY_NODES)))?;
 
+        // `settle` moves lamports back to the payer directly, and the runtime refuses a later CPI
+        // that names only one of the two accounts. So the root's account is created before it.
+        let root_accounts = RootAccounts {
+            head: transition.head,
+            root: transition.root,
+            root_bump: transition.root_bump,
+            payer: transition.payer,
+            system_program: transition.system_program,
+        };
+        let head = RegistryHead::load(transition.head)?;
+        if head.is_some() {
+            root_accounts.create_root(self.next_version)?;
+        }
         let (result, slot_count) = {
             let mut current = RegistryMut::load(transition.current.as_ref())?;
             let mut next = RegistryMut::load_init(transition.next)?;
             let (previous, previous_members) = current.parts();
+            // Mirrors refuse a version published before its predecessor.
+            let active_from = transition.now.max(previous.active_from);
             let mut builder = next.builder();
             builder.copy_from_previous(
                 previous,
                 previous_members,
                 transition.grace_active_until,
-                transition.now,
+                active_from,
                 transition.bump,
             )?;
+            if let Some(buffer) = head.as_ref().and_then(RegistryHead::staged_buffer) {
+                builder.header.redundancy_buffer = buffer;
+            }
             let result = apply(&mut builder)?;
             (result, builder.header.records())
         };
         allocation.settle(Registry::space(slot_count))?;
+        if let Some(head) = head {
+            head.advance(
+                &RegistryRef::load(transition.next)?,
+                transition.min_signatures,
+                &root_accounts,
+            )?;
+        }
 
         self.current_version = self.next_version;
         self.next_version = self.next_version.checked_add(1).unwrap();
@@ -140,6 +176,19 @@ impl RegistryState {
         })
     }
 
+    /// Publish a version with the Molpha signer in the reserved provider slot 0.
+    pub fn insert_molpha_signer(
+        &mut self,
+        transition: &RegistryTransition<'_, '_>,
+        provider: Pubkey,
+        key: SignerXy,
+    ) -> Result<()> {
+        let added = usize::from(transition.current.load()?.provider_count == 0);
+        self.publish(transition, added, |next| {
+            next.insert_molpha_signer(provider, key)
+        })
+    }
+
     /// Publish a version without `provider`. Its record becomes a hole; every other member keeps
     /// its slot. Returns the provider slot it held.
     pub fn remove_provider(
@@ -176,15 +225,31 @@ impl RegistryState {
     }
 
     /// Publish a version without `nodes`. Returns the node slot count of the new version.
+    ///
+    /// `None`, and no version, when none of them is in the current one: a node can be punished
+    /// after it left. A version that changes nothing has no valid preimage, so publishing one
+    /// would stop every mirror for good.
     pub fn remove_nodes(
         &mut self,
         transition: &RegistryTransition<'_, '_>,
         nodes: &[Pubkey],
-    ) -> Result<u8> {
+    ) -> Result<Option<u8>> {
+        {
+            let current = RegistryRef::load(transition.current.as_ref())?;
+            if !nodes.iter().any(|node| current.is_node_in_registry(*node)) {
+                return Ok(None);
+            }
+        }
         self.publish(transition, 0, |next| {
             next.remove_nodes(nodes)?;
-            Ok(next.header.node_count)
+            Ok(Some(next.header.node_count))
         })
+    }
+
+    /// Publish a version with the same members, for a new `min_signers`. Returns its redundancy
+    /// buffer.
+    pub fn republish(&mut self, transition: &RegistryTransition<'_, '_>) -> Result<u8> {
+        self.publish(transition, 0, |next| Ok(next.header.redundancy_buffer))
     }
 
     pub fn set_redundancy_buffer(

@@ -309,12 +309,23 @@ pub fn initialize_ix(
     }
 }
 
-pub fn update_config_ix(authority: &Pubkey, args: &UpdateConfigArgs) -> Instruction {
+/// `current_version` is the live registry version: a new `min_signers` publishes the next one.
+pub fn update_config_ix(
+    authority: &Pubkey,
+    args: &UpdateConfigArgs,
+    current_version: u32,
+) -> Instruction {
     Instruction {
         program_id: molpha::ID,
         accounts: molpha::accounts::UpdateConfig {
             authority: *authority,
             protocol_config: pda::protocol_config(),
+            registry_state: pda::registry_state(),
+            current_registry: pda::registry(current_version),
+            new_registry: pda::registry(current_version + 1),
+            registry_head: pda::registry_head(),
+            new_registry_root: pda::registry_root(current_version + 1),
+            system_program: anchor_lang::solana_program::system_program::ID,
         }
         .to_account_metas(None),
         data: molpha::instruction::UpdateConfig { args: args.clone() }.data(),
@@ -666,9 +677,13 @@ impl Protocol {
                 registry_state: pda::registry_state(),
                 current_registry: pda::registry(current_version),
                 new_registry: pda::registry(new_registry_version),
+                registry_head: pda::registry_head(),
+                new_registry_root: pda::registry_root(new_registry_version),
                 node: Some(pda::node(owner)),
                 provider: None,
                 key_x_claim: pda::key_x_claim_for(&args.secp256k1_pubkey_compressed),
+                admission_policy: pda::admission_policy(),
+                pending_addition: None,
                 owner_usdc: Some(pda::ata(owner, &self.usdc_mint)),
                 node_deposit_vault: Some(self.node_deposit_vault()),
                 system_program: anchor_lang::solana_program::system_program::ID,
@@ -765,6 +780,8 @@ impl Protocol {
                 registry_state: pda::registry_state(),
                 current_registry: pda::registry(current_version),
                 new_registry: pda::registry(current_version + 1),
+                registry_head: pda::registry_head(),
+                new_registry_root: pda::registry_root(current_version + 1),
                 node: Some(pda::node(node_owner)),
                 provider: None,
                 system_program: anchor_lang::solana_program::system_program::ID,
@@ -863,6 +880,8 @@ impl Protocol {
                 registry_state: pda::registry_state(),
                 current_registry: pda::registry(current_version),
                 new_registry: pda::registry(new_registry_version),
+                registry_head: pda::registry_head(),
+                new_registry_root: pda::registry_root(new_registry_version),
                 node: Some(pda::node(owner)),
                 provider: None,
                 key_x_claim: pda::key_x_claim_for(&proof.new_public_key_compressed),
@@ -1323,6 +1342,8 @@ impl Protocol {
                 registry_state: pda::registry_state(),
                 current_registry: pda::registry(current_version),
                 new_registry: pda::registry(new_registry_version),
+                registry_head: pda::registry_head(),
+                new_registry_root: pda::registry_root(new_registry_version),
                 system_program: anchor_lang::solana_program::system_program::ID,
             }
             .to_account_metas(None),
@@ -1350,6 +1371,8 @@ impl Protocol {
                 registry_state: pda::registry_state(),
                 current_registry: pda::registry(current_version),
                 new_registry: pda::registry(new_registry_version),
+                registry_head: pda::registry_head(),
+                new_registry_root: pda::registry_root(new_registry_version),
                 node: pda::node(node_owner),
                 system_program: anchor_lang::solana_program::system_program::ID,
             }
@@ -1404,6 +1427,8 @@ impl Protocol {
             evidence_registry: pda::registry(offence.registry_version()),
             current_registry: pda::registry(self.current_version()),
             new_registry: pda::registry(new_registry_version),
+            registry_head: pda::registry_head(),
+            new_registry_root: pda::registry_root(new_registry_version),
             punishment_case: pda::punishment_case(&offence.hash()),
             node_deposit_vault: self.node_deposit_vault(),
             treasury: self.treasury(),
@@ -2036,6 +2061,162 @@ impl Protocol {
 // ---------------------------------------------------------------------------
 
 impl Protocol {
+    pub fn register_molpha_signer_ix(
+        &self,
+        authority: &Pubkey,
+        signer_authority: &Pubkey,
+        args: &RegisterNodeArgs,
+    ) -> Instruction {
+        let current_version = self.current_version();
+        Instruction {
+            program_id: molpha::ID,
+            accounts: molpha::accounts::RegisterMolphaSigner {
+                authority: *authority,
+                signer_authority: *signer_authority,
+                protocol_config: pda::protocol_config(),
+                registry_state: pda::registry_state(),
+                current_registry: pda::registry(current_version),
+                new_registry: pda::registry(current_version + 1),
+                registry_head: pda::registry_head(),
+                new_registry_root: pda::registry_root(current_version + 1),
+                provider: pda::provider(Provider::MOLPHA_SIGNER_ID),
+                key_x_claim: pda::key_x_claim_for(&args.secp256k1_pubkey_compressed),
+                system_program: anchor_lang::solana_program::system_program::ID,
+            }
+            .to_account_metas(None),
+            data: molpha::instruction::RegisterMolphaSigner { args: args.clone() }.data(),
+        }
+    }
+
+    /// Register the Molpha signer holding `key`. Returns its index in `providers`.
+    pub fn register_molpha_signer(&mut self, key: NodeKey) -> usize {
+        let signer = self.env.keypair();
+        let p2p_key = self.p2p_key();
+        let args = self.register_provider_args(&signer.pubkey(), &key, p2p_key);
+        let authority = self.authority.insecure_clone();
+        let ix = self.register_molpha_signer_ix(&authority.pubkey(), &signer.pubkey(), &args);
+        self.env.send_ok(&[ix], &[&authority, &signer]);
+        let id = Provider::MOLPHA_SIGNER_ID;
+        self.record_provider(PendingProvider {
+            ix: self.register_provider_ix(&signer.pubkey(), &args),
+            authority: signer,
+            key,
+            p2p_key,
+            id,
+        })
+    }
+
+    pub fn init_registry_head_ix(&self, authority: &Pubkey) -> Instruction {
+        let current_version = self.current_version();
+        Instruction {
+            program_id: molpha::ID,
+            accounts: molpha::accounts::InitRegistryHead {
+                authority: *authority,
+                protocol_config: pda::protocol_config(),
+                registry_state: pda::registry_state(),
+                current_registry: pda::registry(current_version),
+                registry_head: pda::registry_head(),
+                registry_root: pda::registry_root(current_version),
+                system_program: anchor_lang::solana_program::system_program::ID,
+            }
+            .to_account_metas(None),
+            data: molpha::instruction::InitRegistryHead {}.data(),
+        }
+    }
+
+    /// Start the root chain at the current version.
+    pub fn init_registry_head(&mut self) -> TransactionMetadata {
+        let authority = self.authority.insecure_clone();
+        let ix = self.init_registry_head_ix(&authority.pubkey());
+        self.env.send_ok(&[ix], &[&authority])
+    }
+
+    pub fn set_admission_delay_ix(&self, authority: &Pubkey, delay_seconds: u32) -> Instruction {
+        Instruction {
+            program_id: molpha::ID,
+            accounts: molpha::accounts::SetAdmissionDelay {
+                authority: *authority,
+                protocol_config: pda::protocol_config(),
+                admission_policy: pda::admission_policy(),
+                system_program: anchor_lang::solana_program::system_program::ID,
+            }
+            .to_account_metas(None),
+            data: molpha::instruction::SetAdmissionDelay { delay_seconds }.data(),
+        }
+    }
+
+    pub fn set_admission_delay(&mut self, delay_seconds: u32) -> TransactionMetadata {
+        let authority = self.authority.insecure_clone();
+        let ix = self.set_admission_delay_ix(&authority.pubkey(), delay_seconds);
+        self.env.send_ok(&[ix], &[&authority])
+    }
+
+    /// Add the pending record a registration needs while an admission delay is in force.
+    pub fn with_pending_addition(mut ix: Instruction, x: &[u8; 32]) -> Instruction {
+        // `pending_addition` in `RegisterNode`'s account order.
+        let slot = &mut ix.accounts[12];
+        assert_eq!(slot.pubkey, molpha::ID, "the pending record was omitted");
+        *slot = anchor_lang::solana_program::instruction::AccountMeta::new(
+            pda::pending_addition(x),
+            false,
+        );
+        ix
+    }
+
+    /// `member` is the waiting node's or provider's account, and `is_node` says which.
+    pub fn activate_addition_ix(
+        &self,
+        caller: &Pubkey,
+        x: &[u8; 32],
+        rent_payer: &Pubkey,
+        member: Pubkey,
+        is_node: bool,
+    ) -> Instruction {
+        let current_version = self.current_version();
+        Instruction {
+            program_id: molpha::ID,
+            accounts: molpha::accounts::ActivateAddition {
+                caller: *caller,
+                protocol_config: pda::protocol_config(),
+                registry_state: pda::registry_state(),
+                current_registry: pda::registry(current_version),
+                new_registry: pda::registry(current_version + 1),
+                registry_head: pda::registry_head(),
+                new_registry_root: pda::registry_root(current_version + 1),
+                pending_addition: pda::pending_addition(x),
+                rent_payer: *rent_payer,
+                node: is_node.then_some(member),
+                provider: (!is_node).then_some(member),
+                system_program: anchor_lang::solana_program::system_program::ID,
+            }
+            .to_account_metas(None),
+            data: molpha::instruction::ActivateAddition {}.data(),
+        }
+    }
+
+    pub fn cancel_addition_ix(
+        &self,
+        caller: &Pubkey,
+        x: &[u8; 32],
+        rent_payer: &Pubkey,
+        member: Pubkey,
+        is_node: bool,
+    ) -> Instruction {
+        Instruction {
+            program_id: molpha::ID,
+            accounts: molpha::accounts::CancelAddition {
+                caller: *caller,
+                protocol_config: pda::protocol_config(),
+                pending_addition: pda::pending_addition(x),
+                rent_payer: *rent_payer,
+                node: is_node.then_some(member),
+                provider: (!is_node).then_some(member),
+            }
+            .to_account_metas(None),
+            data: molpha::instruction::CancelAddition {}.data(),
+        }
+    }
+
     pub fn provider_account(&self, id: u32) -> Provider {
         self.env.get::<Provider>(&pda::provider(id))
     }
@@ -2083,9 +2264,13 @@ impl Protocol {
                 registry_state: pda::registry_state(),
                 current_registry: pda::registry(current_version),
                 new_registry: pda::registry(current_version + 1),
+                registry_head: pda::registry_head(),
+                new_registry_root: pda::registry_root(current_version + 1),
                 node: None,
                 provider: Some(pda::provider(id)),
                 key_x_claim: pda::key_x_claim_for(&args.secp256k1_pubkey_compressed),
+                admission_policy: pda::admission_policy(),
+                pending_addition: None,
                 owner_usdc: None,
                 node_deposit_vault: None,
                 system_program: anchor_lang::solana_program::system_program::ID,
@@ -2113,6 +2298,8 @@ impl Protocol {
                 registry_state: pda::registry_state(),
                 current_registry: pda::registry(current_version),
                 new_registry: pda::registry(current_version + 1),
+                registry_head: pda::registry_head(),
+                new_registry_root: pda::registry_root(current_version + 1),
                 node: None,
                 provider: Some(pda::provider(id)),
                 system_program: anchor_lang::solana_program::system_program::ID,
@@ -2156,6 +2343,8 @@ impl Protocol {
                 registry_state: pda::registry_state(),
                 current_registry: pda::registry(current_version),
                 new_registry: pda::registry(current_version + 1),
+                registry_head: pda::registry_head(),
+                new_registry_root: pda::registry_root(current_version + 1),
                 node: None,
                 provider: Some(pda::provider(id)),
                 key_x_claim: pda::key_x_claim_for(&proof.new_public_key_compressed),

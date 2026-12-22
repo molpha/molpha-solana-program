@@ -5,7 +5,10 @@ use anchor_lang::prelude::*;
 use crate::{
     error::MolphaError,
     events::NodeReinstated,
-    state::{Node, NodeStatus, ProtocolConfig, Registry, RegistryState, RegistryTransition},
+    state::{
+        Node, NodeStatus, ProtocolConfig, Registry, RegistryHead, RegistryRoot, RegistryState,
+        RegistryTransition,
+    },
 };
 
 pub fn reinstate_node(ctx: Context<ReinstateNode>) -> Result<()> {
@@ -30,11 +33,15 @@ pub fn reinstate_node(ctx: Context<ReinstateNode>) -> Result<()> {
         &RegistryTransition {
             current: &ctx.accounts.current_registry,
             next: &ctx.accounts.new_registry,
+            head: &ctx.accounts.registry_head,
+            root: &ctx.accounts.new_registry_root,
             payer: &ctx.accounts.caller,
             system_program: &ctx.accounts.system_program,
             grace_active_until,
+            min_signatures: ctx.accounts.protocol_config.min_signers,
             now,
             bump: ctx.bumps.new_registry,
+            root_bump: ctx.bumps.new_registry_root,
         },
         node_key,
         key,
@@ -88,6 +95,18 @@ pub struct ReinstateNode<'info> {
         bump,
     )]
     pub new_registry: UncheckedAccount<'info>,
+
+    /// CHECK: the root chain's head; the handler checks its owner and type.
+    #[account(mut, seeds = [RegistryHead::SEED_PREFIX], bump)]
+    pub registry_head: UncheckedAccount<'info>,
+
+    /// CHECK: the next version's root, which the handler creates once the chain has started.
+    #[account(
+        mut,
+        seeds = [RegistryRoot::SEED_PREFIX, registry_state.next_version.to_le_bytes().as_ref()],
+        bump,
+    )]
+    pub new_registry_root: UncheckedAccount<'info>,
 
     #[account(
         mut,

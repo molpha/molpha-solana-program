@@ -254,7 +254,11 @@ fn a_quorum_floor_update_does_not_invalidate_an_existing_epochs_tickets() {
     };
     let authority = p.authority.insecure_clone();
     p.env.send_ok(
-        &[update_config_ix(&authority.pubkey(), &args)],
+        &[update_config_ix(
+            &authority.pubkey(),
+            &args,
+            p.current_version(),
+        )],
         &[&authority],
     );
     p.submit_ticket(&submitter, &gateway, &signed);

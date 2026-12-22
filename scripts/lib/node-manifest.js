@@ -69,6 +69,24 @@ function findRegistryPda(programId, version) {
   )[0];
 }
 
+/** The root-chain accounts every publishing instruction takes. */
+function registryRootAccounts(programId, newVersion) {
+  const versionBytes = Buffer.alloc(4);
+  versionBytes.writeUInt32LE(newVersion);
+  const find = (seeds) => PublicKey.findProgramAddressSync(seeds, programId)[0];
+  return {
+    registryHead: find([Buffer.from("molpha_registry_head")]),
+    newRegistryRoot: find([Buffer.from("molpha_registry_root"), versionBytes]),
+  };
+}
+
+function findAdmissionPolicyPda(programId) {
+  return PublicKey.findProgramAddressSync(
+    [Buffer.from("molpha_admission")],
+    programId,
+  )[0];
+}
+
 function findNodeDepositVault(usdcMint, registryStatePda) {
   return getAssociatedTokenAddressSync(usdcMint, registryStatePda, true);
 }
@@ -380,6 +398,8 @@ module.exports = {
   findNodePda,
   findRegistryStatePda,
   findRegistryPda,
+  registryRootAccounts,
+  findAdmissionPolicyPda,
   findNodeDepositVault,
   writeOutput,
   loadManifestFromFile,

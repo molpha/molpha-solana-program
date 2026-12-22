@@ -115,6 +115,53 @@ pub enum RegistryVersionReason {
     ProviderEjected,
 }
 
+/// The root chain started. Every later version has a root.
+#[event]
+pub struct RegistryAnchored {
+    pub version: u32,
+    pub previous_root: [u8; 32],
+    pub root: [u8; 32],
+    pub published_at: u64,
+    pub min_signatures: u8,
+}
+
+/// The next registry version, whatever publishes it, takes this redundancy buffer. Equal to the
+/// buffer in force when a waiting change was dropped.
+#[event]
+pub struct RedundancyBufferStaged {
+    pub redundancy_buffer: u8,
+    pub current_version: u32,
+    pub staged_at: i64,
+}
+
+#[event]
+pub struct AdmissionDelaySet {
+    pub delay_seconds: u32,
+    /// The lower delay that applies from `next_effective_at`, when that is not 0.
+    pub next_delay_seconds: u32,
+    pub next_effective_at: i64,
+    pub set_at: i64,
+}
+
+/// A member registered and is waiting out the admission delay. `NodeRegistered` or
+/// `ProviderRegistered` follows when it is activated.
+#[event]
+pub struct AdditionQueued {
+    pub member: Pubkey,
+    pub authority: Pubkey,
+    pub pubkey_x: [u8; 32],
+    pub pubkey_y: [u8; 32],
+    pub matures_at: i64,
+    pub queued_at: i64,
+}
+
+#[event]
+pub struct AdditionCancelled {
+    pub member: Pubkey,
+    pub cancelled_by: Pubkey,
+    pub cancelled_at: i64,
+}
+
 #[event]
 pub struct PlanAdded {
     pub plan_type: u8,

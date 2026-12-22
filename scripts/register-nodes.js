@@ -42,6 +42,8 @@ const {
   findProtocolConfigPda,
   findRegistryStatePda,
   findRegistryPda,
+  registryRootAccounts,
+  findAdmissionPolicyPda,
   findNodePda,
   findNodeDepositVault,
   loadManifestFromFile,
@@ -220,6 +222,21 @@ async function main() {
     return;
   }
 
+  // This script registers a set of our own nodes in one go, which needs a delay of 0.
+  const admissionPolicyPda = findAdmissionPolicyPda(programId);
+  const admission =
+    await program.account.admissionPolicy.fetchNullable(admissionPolicyPda);
+  const effectiveAt = Number(admission?.nextEffectiveAt ?? 0);
+  const delaySeconds =
+    effectiveAt !== 0 && Date.now() / 1000 >= effectiveAt
+      ? admission.nextDelaySeconds
+      : (admission?.delaySeconds ?? 0);
+  if (delaySeconds !== 0) {
+    throw new Error(
+      "An admission delay is set. Register each node with `molpha registry register`, then `molpha registry activate` it once the delay has passed.",
+    );
+  }
+
   let registeredThisRun = 0;
   for (const item of pending) {
     const nodeRecord = item.record;
@@ -278,6 +295,9 @@ async function main() {
         registryState: registryStatePda,
         currentRegistry: currentRegistryPda,
         newRegistry: newRegistryPda,
+        ...registryRootAccounts(programId, newRegistryVersion),
+        admissionPolicy: admissionPolicyPda,
+        pendingAddition: null,
         node: nodePda,
         provider: null,
         keyXClaim: keyClaimPda,

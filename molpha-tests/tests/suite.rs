@@ -32,6 +32,7 @@ mod punish_nonce_reuse;
 mod punish_unsolicited_signing;
 mod registry_allocation;
 mod registry_snapshot;
+mod registry_sync;
 mod reinstate_node;
 mod revenue;
 mod rotate_node_key;

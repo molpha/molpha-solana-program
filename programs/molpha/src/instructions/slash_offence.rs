@@ -5,8 +5,8 @@ use crate::{
     error::MolphaError,
     events::{OffenceProven, RegistryUpdated, RegistryVersionReason},
     state::{
-        bps_of, EvidenceAccounts, Offence, ProtocolConfig, PunishmentCase, Registry, RegistryState,
-        RegistryTransition,
+        bps_of, EvidenceAccounts, Offence, ProtocolConfig, PunishmentCase, Registry, RegistryHead,
+        RegistryRef, RegistryRoot, RegistryState, RegistryTransition,
     },
     utils::slash::{slash_guilty_nodes, SlashInput},
 };
@@ -52,35 +52,35 @@ pub fn slash_offence<'info>(
 
     let slashed_total = batch.slashed_total();
     let grace_active_until = config.get_grace_active_until(clock.unix_timestamp)?;
-    // Read policy from the current snapshot before the transition bumps
-    // `registry_state.next_version`, which would break exit validation on
-    // `new_registry`'s version seed if we loaded it afterwards.
-    // Providers are never punished, so the provider count carries over unchanged.
-    let (redundancy_buffer, provider_count) = {
-        let current = ctx.accounts.current_registry.load()?;
-        (current.redundancy_buffer, current.provider_count)
-    };
-    let node_count = ctx.accounts.registry_state.remove_nodes(
+    // No version when every guilty node had already left the registry.
+    let published = ctx.accounts.registry_state.remove_nodes(
         &RegistryTransition {
             current: &ctx.accounts.current_registry,
             next: &ctx.accounts.new_registry,
+            head: &ctx.accounts.registry_head,
+            root: &ctx.accounts.new_registry_root,
             payer: &ctx.accounts.reporter,
             system_program: &ctx.accounts.system_program,
             grace_active_until,
+            min_signatures: config.min_signers,
             now: clock.unix_timestamp,
             bump: ctx.bumps.new_registry,
+            root_bump: ctx.bumps.new_registry_root,
         },
         &batch.victims,
     )?;
 
-    emit!(RegistryUpdated {
-        new_version: ctx.accounts.registry_state.current_version,
-        node_count: u16::from(node_count),
-        redundancy_buffer,
-        reason: RegistryVersionReason::NodePunished,
-        updated_at: clock.unix_timestamp,
-        provider_count: u16::from(provider_count),
-    });
+    if let Some(node_count) = published {
+        let registry = RegistryRef::load(&ctx.accounts.new_registry)?;
+        emit!(RegistryUpdated {
+            new_version: ctx.accounts.registry_state.current_version,
+            node_count: u16::from(node_count),
+            redundancy_buffer: registry.redundancy_buffer,
+            reason: RegistryVersionReason::NodePunished,
+            updated_at: clock.unix_timestamp,
+            provider_count: u16::from(registry.provider_count),
+        });
+    }
 
     // Cancelled reward credits stop being a claim on the treasury.
     config.reward_liability = config
@@ -219,6 +219,18 @@ pub struct SlashOffence<'info> {
         bump,
     )]
     pub new_registry: UncheckedAccount<'info>,
+
+    /// CHECK: the root chain's head; the handler checks its owner and type.
+    #[account(mut, seeds = [RegistryHead::SEED_PREFIX], bump)]
+    pub registry_head: UncheckedAccount<'info>,
+
+    /// CHECK: the next version's root, which the handler creates once the chain has started.
+    #[account(
+        mut,
+        seeds = [RegistryRoot::SEED_PREFIX, registry_state.next_version.to_le_bytes().as_ref()],
+        bump,
+    )]
+    pub new_registry_root: UncheckedAccount<'info>,
 
     #[account(
         init,

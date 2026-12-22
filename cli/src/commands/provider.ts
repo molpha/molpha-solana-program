@@ -17,9 +17,11 @@ import {
   findRegistryStatePda,
 } from "../lib/pdas";
 import {
+  admissionAccounts,
   fetchRegistry,
   providerRegistrationMembers,
   registryExtendInstructions,
+  registryRootAccounts,
 } from "../lib/registry";
 import {
   PROVIDER_BIT_BASE,
@@ -85,9 +87,10 @@ function formatProvider(address: PublicKey, provider: any) {
     id: Number(provider.id),
     authority: provider.authority.toBase58(),
     status: statusName(provider.status),
-    // The bit it signs with while active; a removed provider keeps the slot it last held.
-    slot,
-    bit: PROVIDER_BIT_BASE + slot,
+    // The bit it signs with while active; a removed provider keeps the slot it last held, and one
+    // still waiting to be admitted has none (255).
+    slot: slot === 255 ? null : slot,
+    bit: slot === 255 ? null : PROVIDER_BIT_BASE + slot,
     signingKey: {
       x: Buffer.from(provider.x).toString("hex"),
       y: Buffer.from(provider.y).toString("hex"),
@@ -134,6 +137,7 @@ async function loadRegistryContext(ctx: CliContext) {
     currentVersion,
     currentRegistry,
     newRegistry,
+    rootAccounts: registryRootAccounts(ctx.programId, currentVersion + 1),
     current,
   };
 }
@@ -193,7 +197,7 @@ export function registerProviderCommands(program: Command): void {
   provider
     .command("register")
     .description(
-      "Register a provider signer through register_node, co-signed by the protocol authority (the wallet). It is in the registry at once, at 64 + the lowest free provider slot. No deposit.",
+      "Register a provider signer through register_node, co-signed by the protocol authority (the wallet). It enters the registry at once, or after the admission delay if one is set, at 64 + the lowest free provider slot. No deposit.",
     )
     .requiredOption(
       "--secp-pubkey <hex>",
@@ -207,11 +211,16 @@ export function registerProviderCommands(program: Command): void {
     .requiredOption("--pop-sig-r <hex>", "32-byte even-Y Schnorr nonce x")
     .requiredOption("--pop-sig-s <hex>", "32-byte Schnorr response scalar")
     .option("--authority-wallet <path>", "separate provider authority keypair")
+    .option(
+      "--molpha-signer",
+      "register the Molpha signer in the reserved provider slot 0 instead; once, before `registry init-head`",
+    )
     .action(async (options, command: Command) => {
       const ctx = await getCliContext(command);
       const r = await loadRegistryContext(ctx);
-      const id = Number(r.state.nextProviderId);
-      const slot = nextProviderSlot(r.current);
+      const molphaSigner = Boolean(options.molphaSigner);
+      const id = molphaSigner ? 0 : Number(r.state.nextProviderId);
+      const slot = molphaSigner ? 0 : nextProviderSlot(r.current);
       if (slot < 0) throw new Error("All provider slots are taken");
       const authority = options.authorityWallet
         ? loadKeypair(options.authorityWallet)
@@ -219,57 +228,77 @@ export function registerProviderCommands(program: Command): void {
       const secpPubkey = hexToBytes(options.secpPubkey, 33, "secp pubkey");
       const [providerAddress] = findProviderPda(ctx.programId, id);
       const [keyXClaim] = findKeyXClaimPda(ctx.programId, secpPubkey);
-      const builder = (ctx.program.methods as any)
-        .registerNode(
-          registerProviderArgs({
-            registrationSalt: hexToBytes(
-              options.registrationSalt,
-              32,
-              "registration salt",
-            ),
-            p2pKey: parseP2pKey(options.p2pKey),
-            secpPubkey,
-            popSigR: hexToBytes(options.popSigR, 32, "PoP r"),
-            popSigS: hexToBytes(options.popSigS, 32, "PoP s"),
-          }),
-        )
-        .accountsPartial({
-          authority: ctx.wallet.publicKey,
-          nodeOwner: authority.publicKey,
-          protocolConfig: r.protocolConfig,
-          registryState: r.registryState,
-          currentRegistry: r.currentRegistry,
-          newRegistry: r.newRegistry,
-          node: null,
-          provider: providerAddress,
-          keyXClaim,
-          ownerUsdc: null,
-          nodeDepositVault: null,
-          systemProgram: SystemProgram.programId,
-          tokenProgram: TOKEN_PROGRAM_ID,
-        })
-        .preInstructions([
-          // The proof of possession is a Schnorr verification: more than the default 200k units.
-          ComputeBudgetProgram.setComputeUnitLimit({ units: 600_000 }),
-          // The provider table grows by the slots up to this one (slot 0 too, the first time).
-          ...(await registryExtendInstructions(
-            ctx.program,
-            ctx.wallet.publicKey,
-            r.currentVersion,
-            providerRegistrationMembers(r.current, slot),
-          )),
-        ]);
+      const args = registerProviderArgs({
+        registrationSalt: hexToBytes(
+          options.registrationSalt,
+          32,
+          "registration salt",
+        ),
+        p2pKey: parseP2pKey(options.p2pKey),
+        secpPubkey,
+        popSigR: hexToBytes(options.popSigR, 32, "PoP r"),
+        popSigS: hexToBytes(options.popSigS, 32, "PoP s"),
+      });
+      const accounts = {
+        authority: ctx.wallet.publicKey,
+        protocolConfig: r.protocolConfig,
+        registryState: r.registryState,
+        currentRegistry: r.currentRegistry,
+        newRegistry: r.newRegistry,
+        ...r.rootAccounts,
+        provider: providerAddress,
+        keyXClaim,
+        systemProgram: SystemProgram.programId,
+      };
+      // The Molpha signer never waits: it registers before any mirror can follow the registry.
+      const admission = molphaSigner
+        ? null
+        : await admissionAccounts(ctx.program, secpPubkey.subarray(1));
+      const delaySeconds = admission?.delaySeconds ?? 0;
+      const builder = (
+        admission
+          ? (ctx.program.methods as any).registerNode(args).accountsPartial({
+              ...accounts,
+              nodeOwner: authority.publicKey,
+              node: null,
+              ...admission.accounts,
+              ownerUsdc: null,
+              nodeDepositVault: null,
+              tokenProgram: TOKEN_PROGRAM_ID,
+            })
+          : (ctx.program.methods as any)
+              .registerMolphaSigner(args)
+              .accountsPartial({
+                ...accounts,
+                signerAuthority: authority.publicKey,
+              })
+      ).preInstructions([
+        // The proof of possession is a Schnorr verification: more than the default 200k units.
+        ComputeBudgetProgram.setComputeUnitLimit({ units: 600_000 }),
+        // The provider table grows by the slots up to this one (slot 0 too, the first time).
+        ...(await registryExtendInstructions(
+          ctx.program,
+          ctx.wallet.publicKey,
+          r.currentVersion,
+          providerRegistrationMembers(r.current, slot),
+        )),
+      ]);
       if (!authority.publicKey.equals(ctx.wallet.publicKey))
         builder.signers([authority]);
       const signature = await builder.rpc();
       writeJson({
         signature,
         id,
-        slot,
-        bit: PROVIDER_BIT_BASE + slot,
         provider: providerAddress.toBase58(),
         authority: authority.publicKey.toBase58(),
-        registryVersion: r.currentVersion + 1,
+        ...(delaySeconds > 0
+          ? // `registry activate` publishes the version once the delay has passed.
+            { admissionDelaySeconds: delaySeconds }
+          : {
+              slot,
+              bit: PROVIDER_BIT_BASE + slot,
+              registryVersion: r.currentVersion + 1,
+            }),
       });
     });
 
@@ -293,6 +322,7 @@ export function registerProviderCommands(program: Command): void {
           registryState: r.registryState,
           currentRegistry: r.currentRegistry,
           newRegistry: r.newRegistry,
+          ...r.rootAccounts,
           node: null,
           provider: address,
           systemProgram: SystemProgram.programId,
@@ -397,6 +427,7 @@ export function registerProviderCommands(program: Command): void {
           registryState: r.registryState,
           currentRegistry: r.currentRegistry,
           newRegistry: r.newRegistry,
+          ...r.rootAccounts,
           node: null,
           provider: address,
           keyXClaim,

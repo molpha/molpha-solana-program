@@ -120,7 +120,11 @@ fn config_changes_only_reach_epochs_not_yet_created() {
     args.min_signers = 4;
     let authority = p.authority.insecure_clone();
     p.env.send_ok(
-        &[update_config_ix(&authority.pubkey(), &args)],
+        &[update_config_ix(
+            &authority.pubkey(),
+            &args,
+            p.current_version(),
+        )],
         &[&authority],
     );
 
@@ -154,7 +158,11 @@ fn a_shorter_epoch_length_never_leaves_a_gap_without_an_open_epoch() {
     args.ticket_grace_seconds = 1_800;
     let authority = p.authority.insecure_clone();
     p.env.send_ok(
-        &[update_config_ix(&authority.pubkey(), &args)],
+        &[update_config_ix(
+            &authority.pubkey(),
+            &args,
+            p.current_version(),
+        )],
         &[&authority],
     );
 

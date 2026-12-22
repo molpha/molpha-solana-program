@@ -12,7 +12,13 @@ import { Command } from "commander";
 import { fetchAccountOrNull } from "../lib/accounts";
 import { CliContext, getCliContext } from "../lib/client";
 import { deriveNodeId } from "../lib/ids";
-import { fetchRegistry, registryExtendInstructions } from "../lib/registry";
+import {
+  admissionAccounts,
+  currentRegistryVersion,
+  fetchRegistry,
+  registryExtendInstructions,
+  registryRootAccounts,
+} from "../lib/registry";
 import {
   liveProviderSlots,
   liveSlots,
@@ -28,10 +34,14 @@ import {
   deriveKeyRotationDigest,
 } from "../lib/signing/key-rotation";
 import {
+  findAdmissionPolicyPda,
   findNodeDepositVault,
   findNodePda,
+  findPendingAdditionPda,
   findProtocolConfigPda,
+  findRegistryHeadPda,
   findRegistryPda,
+  findRegistryRootPda,
   findRegistryStatePda,
   findKeyXClaimPda,
 } from "../lib/pdas";
@@ -228,6 +238,10 @@ export function registerRegistryCommands(program: Command): void {
         }),
       };
 
+      const admission = await admissionAccounts(
+        ctx.program,
+        secpPubkey.subarray(1),
+      );
       const builder = (ctx.program.methods as any)
         .registerNode(args)
         .accountsPartial({
@@ -237,8 +251,10 @@ export function registerRegistryCommands(program: Command): void {
           registryState,
           currentRegistry,
           newRegistry,
+          ...registryRootAccounts(ctx.programId, newRegistryVersion),
           node,
           provider: null,
+          ...admission.accounts,
           keyXClaim,
           usdcMint: config.usdcMint,
           ownerUsdc,
@@ -263,11 +279,19 @@ export function registerRegistryCommands(program: Command): void {
         signature,
         nodeOwner: nodeOwner.publicKey.toBase58(),
         nodeId: `0x${Buffer.from(nodeId).toString("hex")}`,
-        // The lowest hole, else the slot after the last.
-        nodeIndex: nextRegistrySlot(current),
         node: node.toBase58(),
-        registryVersion: newRegistryVersion,
-        registry: newRegistry.toBase58(),
+        ...(admission.delaySeconds > 0
+          ? {
+              // `registry activate` publishes the version once the delay has passed.
+              pendingAddition: admission.accounts.pendingAddition!.toBase58(),
+              admissionDelaySeconds: admission.delaySeconds,
+            }
+          : {
+              // The lowest hole, else the slot after the last.
+              nodeIndex: nextRegistrySlot(current),
+              registryVersion: newRegistryVersion,
+              registry: newRegistry.toBase58(),
+            }),
       });
     });
 
@@ -367,6 +391,7 @@ export function registerRegistryCommands(program: Command): void {
           registryState,
           currentRegistry,
           newRegistry,
+          ...registryRootAccounts(ctx.programId, newRegistryVersion),
           node,
           provider: null,
           keyXClaim,
@@ -465,6 +490,7 @@ export function registerRegistryCommands(program: Command): void {
           registryState,
           currentRegistry,
           newRegistry,
+          ...registryRootAccounts(ctx.programId, newRegistryVersion),
           node,
           provider: null,
           systemProgram: SystemProgram.programId,
@@ -577,6 +603,7 @@ export function registerRegistryCommands(program: Command): void {
           registryState,
           currentRegistry,
           newRegistry,
+          ...registryRootAccounts(ctx.programId, newRegistryVersion),
           systemProgram: SystemProgram.programId,
         })
         .preInstructions(
@@ -590,8 +617,9 @@ export function registerRegistryCommands(program: Command): void {
         .rpc();
       writeJson({
         signature,
-        registryVersion: newRegistryVersion,
-        registry: newRegistry.toBase58(),
+        // Once the root chain has started this publishes nothing: the change waits for the next
+        // version.
+        staged: (await currentRegistryVersion(ctx.program)) === currentVersion,
         redundancyBuffer: value,
       });
     });
@@ -635,6 +663,7 @@ export function registerRegistryCommands(program: Command): void {
           registryState,
           currentRegistry,
           newRegistry,
+          ...registryRootAccounts(ctx.programId, newRegistryVersion),
           node,
           systemProgram: SystemProgram.programId,
         })
@@ -655,6 +684,170 @@ export function registerRegistryCommands(program: Command): void {
         registryVersion: newRegistryVersion,
       });
     });
+
+  registry
+    .command("init-head")
+    .description(
+      "Start the registry's root chain at the current version. Runs once, after the Molpha signer is registered; every later version extends the chain",
+    )
+    .action(async (_options, command: Command) => {
+      const ctx = await getCliContext(command);
+      const loaded = await loadRegistryState(ctx);
+      const version = Number(loaded.state.currentVersion);
+      const [registryHead] = findRegistryHeadPda(ctx.programId);
+      const [registryRoot] = findRegistryRootPda(ctx.programId, version);
+      const signature = await (ctx.program.methods as any)
+        .initRegistryHead()
+        .accountsPartial({
+          authority: ctx.wallet.publicKey,
+          protocolConfig: findProtocolConfigPda(ctx.programId)[0],
+          registryState: loaded.address,
+          currentRegistry: findRegistryPda(ctx.programId, version)[0],
+          registryHead,
+          registryRoot,
+          systemProgram: SystemProgram.programId,
+        })
+        .rpc();
+      const root = await (ctx.program.account as any).registryRoot.fetch(
+        registryRoot,
+        "confirmed",
+      );
+      writeJson({
+        signature,
+        anchorVersion: version,
+        registryHead: registryHead.toBase58(),
+        root: `0x${Buffer.from(root.root).toString("hex")}`,
+      });
+    });
+
+  registry
+    .command("set-admission-delay")
+    .description(
+      "Set how long a registration waits before it enters the registry. Raising it applies at once, lowering it after the delay in force has passed",
+    )
+    .requiredOption("--seconds <count>", "0 to 604800; 0 publishes at once")
+    .action(async (options, command: Command) => {
+      const ctx = await getCliContext(command);
+      const seconds = parseInteger(options.seconds, "admission delay");
+      const [admissionPolicy] = findAdmissionPolicyPda(ctx.programId);
+      const signature = await (ctx.program.methods as any)
+        .setAdmissionDelay(seconds)
+        .accountsPartial({
+          authority: ctx.wallet.publicKey,
+          protocolConfig: findProtocolConfigPda(ctx.programId)[0],
+          admissionPolicy,
+          systemProgram: SystemProgram.programId,
+        })
+        .rpc();
+      const policy = await (ctx.program.account as any).admissionPolicy.fetch(
+        admissionPolicy,
+        "confirmed",
+      );
+      writeJson({
+        signature,
+        delaySeconds: Number(policy.delaySeconds),
+        nextDelaySeconds: Number(policy.nextDelaySeconds),
+        nextEffectiveAt: Number(policy.nextEffectiveAt),
+      });
+    });
+
+  registry
+    .command("activate")
+    .description(
+      "Put a node or provider whose admission delay has passed into the registry. Anyone may call it",
+    )
+    .requiredOption(
+      "--secp-pubkey <hex>",
+      "33-byte compressed secp256k1 signing key it registered",
+    )
+    .action(async (options, command: Command) => {
+      const ctx = await getCliContext(command);
+      const pending = await loadPendingAddition(ctx, options.secpPubkey);
+      const loaded = await loadRegistryState(ctx);
+      const currentVersion = Number(loaded.state.currentVersion);
+      const newRegistryVersion = currentVersion + 1;
+      const [currentRegistry] = findRegistryPda(ctx.programId, currentVersion);
+      const [newRegistry] = findRegistryPda(ctx.programId, newRegistryVersion);
+      const current = await fetchRegistry(ctx.program, currentRegistry);
+      if (!current)
+        throw new Error(`Current registry ${currentVersion} is missing`);
+      const signature = await (ctx.program.methods as any)
+        .activateAddition()
+        .accountsPartial({
+          caller: ctx.wallet.publicKey,
+          protocolConfig: findProtocolConfigPda(ctx.programId)[0],
+          registryState: loaded.address,
+          currentRegistry,
+          newRegistry,
+          ...registryRootAccounts(ctx.programId, newRegistryVersion),
+          ...pending.accounts,
+          systemProgram: SystemProgram.programId,
+        })
+        .preInstructions(
+          await registryExtendInstructions(
+            ctx.program,
+            ctx.wallet.publicKey,
+            currentVersion,
+            // The first provider brings the reserved provider slot 0 with it.
+            registryRecords(current) + 2,
+          ),
+        )
+        .rpc();
+      writeJson({
+        signature,
+        member: pending.member.toBase58(),
+        registryVersion: newRegistryVersion,
+        registry: newRegistry.toBase58(),
+      });
+    });
+
+  registry
+    .command("cancel")
+    .description(
+      "Withdraw a node or provider that is still waiting out the admission delay, as its owner or the protocol authority",
+    )
+    .requiredOption(
+      "--secp-pubkey <hex>",
+      "33-byte compressed secp256k1 signing key it registered",
+    )
+    .action(async (options, command: Command) => {
+      const ctx = await getCliContext(command);
+      const pending = await loadPendingAddition(ctx, options.secpPubkey);
+      const signature = await (ctx.program.methods as any)
+        .cancelAddition()
+        .accountsPartial({
+          caller: ctx.wallet.publicKey,
+          protocolConfig: findProtocolConfigPda(ctx.programId)[0],
+          ...pending.accounts,
+        })
+        .rpc();
+      writeJson({ signature, member: pending.member.toBase58() });
+    });
+}
+
+/** The pending record of the member that registered `secpPubkey`, and the accounts that name it. */
+async function loadPendingAddition(ctx: CliContext, secpPubkey: string) {
+  const key = hexToBytes(secpPubkey, 33, "secp pubkey");
+  const [address] = findPendingAdditionPda(ctx.programId, key.subarray(1));
+  const pending = await fetchAccountOrNull<any>(
+    ctx.program,
+    "pendingAddition",
+    address,
+  );
+  if (!pending) throw new Error("No member with that key is waiting");
+  const member: PublicKey = pending.member;
+  // The record does not say which kind it holds; the member account's discriminator does.
+  const isNode =
+    (await fetchAccountOrNull<any>(ctx.program, "node", member)) !== null;
+  return {
+    member,
+    accounts: {
+      pendingAddition: address,
+      rentPayer: pending.payer as PublicKey,
+      node: isNode ? member : null,
+      provider: isNode ? null : member,
+    },
+  };
 }
 
 async function loadRegistryState(ctx: CliContext): Promise<{

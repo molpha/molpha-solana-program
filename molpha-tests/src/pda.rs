@@ -6,8 +6,9 @@
 use anchor_lang::prelude::Pubkey;
 use anchor_lang::solana_program::bpf_loader_upgradeable;
 use molpha::state::{
-    Delegate, EpochState, Feed, Gateway, KeyXClaim, Node, Plan, PlanType, ProtocolConfig, Provider,
-    PunishmentCase, Registry, RegistryState, Subscription, TicketMarker,
+    AdmissionPolicy, Delegate, EpochState, Feed, Gateway, KeyXClaim, Node, PendingAddition, Plan,
+    PlanType, ProtocolConfig, Provider, PunishmentCase, Registry, RegistryHead, RegistryRoot,
+    RegistryState, Subscription, TicketMarker,
 };
 
 pub const ASSOCIATED_TOKEN_PROGRAM_ID: Pubkey =
@@ -38,6 +39,23 @@ pub fn registry_state() -> Pubkey {
 
 pub fn registry(version: u32) -> Pubkey {
     pda(&[Registry::SEED_PREFIX, &version.to_le_bytes()])
+}
+
+pub fn registry_head() -> Pubkey {
+    pda(&[RegistryHead::SEED_PREFIX])
+}
+
+pub fn registry_root(version: u32) -> Pubkey {
+    pda(&[RegistryRoot::SEED_PREFIX, &version.to_le_bytes()])
+}
+
+pub fn admission_policy() -> Pubkey {
+    pda(&[AdmissionPolicy::SEED_PREFIX])
+}
+
+/// The pending record of a member waiting out the admission delay, by its key's x coordinate.
+pub fn pending_addition(x: &[u8; 32]) -> Pubkey {
+    pda(&[PendingAddition::SEED_PREFIX, x])
 }
 
 pub fn node(owner: &Pubkey) -> Pubkey {
