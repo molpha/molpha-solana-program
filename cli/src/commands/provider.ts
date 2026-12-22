@@ -21,7 +21,6 @@ import {
   fetchRegistry,
   providerRegistrationMembers,
   registryExtendInstructions,
-  registryRootAccounts,
 } from "../lib/registry";
 import {
   PROVIDER_BIT_BASE,
@@ -137,7 +136,6 @@ async function loadRegistryContext(ctx: CliContext) {
     currentVersion,
     currentRegistry,
     newRegistry,
-    rootAccounts: registryRootAccounts(ctx.programId, currentVersion + 1),
     current,
   };
 }
@@ -213,7 +211,7 @@ export function registerProviderCommands(program: Command): void {
     .option("--authority-wallet <path>", "separate provider authority keypair")
     .option(
       "--molpha-signer",
-      "register the Molpha signer in the reserved provider slot 0 instead; once, before `registry init-head`",
+      "register the Molpha signer in the reserved provider slot 0 instead; once, before `registry start-root-chain`",
     )
     .action(async (options, command: Command) => {
       const ctx = await getCliContext(command);
@@ -245,7 +243,6 @@ export function registerProviderCommands(program: Command): void {
         registryState: r.registryState,
         currentRegistry: r.currentRegistry,
         newRegistry: r.newRegistry,
-        ...r.rootAccounts,
         provider: providerAddress,
         keyXClaim,
         systemProgram: SystemProgram.programId,
@@ -322,7 +319,6 @@ export function registerProviderCommands(program: Command): void {
           registryState: r.registryState,
           currentRegistry: r.currentRegistry,
           newRegistry: r.newRegistry,
-          ...r.rootAccounts,
           node: null,
           provider: address,
           systemProgram: SystemProgram.programId,
@@ -427,7 +423,6 @@ export function registerProviderCommands(program: Command): void {
           registryState: r.registryState,
           currentRegistry: r.currentRegistry,
           newRegistry: r.newRegistry,
-          ...r.rootAccounts,
           node: null,
           provider: address,
           keyXClaim,

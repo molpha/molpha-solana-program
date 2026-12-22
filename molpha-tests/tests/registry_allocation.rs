@@ -4,7 +4,7 @@
 //! in the middle keeps its record), so the only limit on its size is the width of a signer bitmap:
 //! 256 records, which are 64 node slots and up to 192 provider slots (a provider sits at record
 //! `64 + slot`, so the first provider makes the table 66 records long). One instruction can create
-//! or grow an account by at most 10 KiB, which is a snapshot of 106 records; past that,
+//! or grow an account by at most 10 KiB, which is a snapshot of 105 records; past that,
 //! `extend_registry` allocates the next version ahead of the instruction that publishes it.
 #![allow(clippy::result_large_err)] // see the note in `molpha_tests`
 
@@ -26,7 +26,7 @@ use solana_keypair::Keypair;
 use solana_signer::Signer;
 
 /// The largest snapshot one instruction can create.
-const SINGLE_INSTRUCTION_MEMBERS: usize = 106;
+const SINGLE_INSTRUCTION_MEMBERS: usize = 105;
 const MAX_COMPUTE_UNITS: u64 = 1_400_000;
 
 fn protocol(domain: &str, count: usize) -> Protocol {
@@ -84,7 +84,7 @@ fn register(
 fn every_version_is_sized_and_funded_for_exactly_its_members() {
     let mut p = Protocol::start();
     assert_eq!(p.env.registry(0).data_len, Registry::space(0));
-    assert_eq!(assert_exact_fit(&p), 32);
+    assert_eq!(assert_exact_fit(&p), 72);
 
     for count in 1..=4 {
         p.register_nodes(&format!("exact-fit-{count}"), 1);
@@ -302,12 +302,12 @@ fn lamports_sent_to_the_next_version_ahead_of_time_do_not_block_it() {
 // past one instruction's reach
 // ---------------------------------------------------------------------------
 
-/// A registry of 64 nodes and enough providers to make 106 records, the most one instruction can
+/// A registry of 64 nodes and enough providers to make 105 records, the most one instruction can
 /// create.
-fn registry_of_106_records(domain: &str) -> Protocol {
+fn registry_of_105_records(domain: &str) -> Protocol {
     let mut p = Protocol::start();
     p.register_nodes(domain, NODE_SLOTS);
-    // A full node table (no padding to skip), then provider slots 0 (reserved) and 1..=41.
+    // A full node table (no padding to skip), then provider slots 0 (reserved) and 1..=40.
     p.add_active_providers(
         &format!("{domain}-providers"),
         SINGLE_INSTRUCTION_MEMBERS - 65,
@@ -317,16 +317,16 @@ fn registry_of_106_records(domain: &str) -> Protocol {
 }
 
 #[test]
-fn a_snapshot_past_106_records_needs_the_next_version_extended_first() {
-    let mut p = registry_of_106_records("past-106");
-    assert_eq!(assert_exact_fit(&p), 10_208);
+fn a_snapshot_past_105_records_needs_the_next_version_extended_first() {
+    let mut p = registry_of_105_records("past-105");
+    assert_eq!(assert_exact_fit(&p), 10_152);
     assert!(Registry::space(SINGLE_INSTRUCTION_MEMBERS) <= MAX_GROWTH_PER_INSTRUCTION);
     assert!(Registry::space(SINGLE_INSTRUCTION_MEMBERS + 1) > MAX_GROWTH_PER_INSTRUCTION);
     assert_eq!(p.registry_extends_needed(SINGLE_INSTRUCTION_MEMBERS), 0);
     assert_eq!(p.registry_extends_needed(SINGLE_INSTRUCTION_MEMBERS + 1), 1);
 
-    // The 107th record (provider slot 42) does not fit an account one instruction can create.
-    let pending = p.prepare_provider(fresh_key("past-106-provider"));
+    // The 106th record (provider slot 41) does not fit an account one instruction can create.
+    let pending = p.prepare_provider(fresh_key("past-105-provider"));
     let protocol_authority = p.authority.insecure_clone();
     let signers = [&protocol_authority, &pending.authority];
     let failed = p.env.send_err(std::slice::from_ref(&pending.ix), &signers);
@@ -339,30 +339,30 @@ fn a_snapshot_past_106_records_needs_the_next_version_extended_first() {
     p.env.send_ok(&[extend, pending.ix.clone()], &signers);
     let index = p.record_provider(pending);
     let id = p.providers[index].id;
-    assert_eq!(assert_exact_fit(&p), Registry::space(107));
-    assert_eq!(p.env.registry(p.current_version()).records(), 107);
+    assert_eq!(assert_exact_fit(&p), Registry::space(106));
+    assert_eq!(p.env.registry(p.current_version()).records(), 106);
 
     // Every later version of this size needs the same: a rotation…
     let rotating = p.nodes[3].owner.insecure_clone();
-    let proof = p.key_rotation_proof(3, &fresh_key("past-106-rotated"));
+    let proof = p.key_rotation_proof(3, &fresh_key("past-105-rotated"));
     let rotate = p.rotate_node_key_ix(3, proof);
     let failed = p.env.send_err(std::slice::from_ref(&rotate), &[&rotating]);
     assert_molpha_error(&failed, MolphaError::RegistryNotAllocated);
     let extend = p.extend_registry_ix(&rotating.pubkey());
     p.env.send_ok(&[extend, rotate], &[&rotating]);
-    assert_eq!(assert_exact_fit(&p), Registry::space(107));
+    assert_eq!(assert_exact_fit(&p), Registry::space(106));
 
-    // …and a provider ejecting itself, which copies all 107 before it drops one. Ejecting the
+    // …and a provider ejecting itself, which copies all 106 before it drops one. Ejecting the
     // last record ends at a size one instruction could have created, so the version after it
-    // needs no extending again; ejecting one in the middle would leave a hole and keep all 107.
+    // needs no extending again; ejecting one in the middle would leave a hole and keep all 106.
     let leaving = p.providers[index].authority.insecure_clone();
     let eject = p.eject_provider_ix(&leaving.pubkey(), id);
     let failed = p.env.send_err(std::slice::from_ref(&eject), &[&leaving]);
     assert_molpha_error(&failed, MolphaError::RegistryNotAllocated);
     let extend = p.extend_registry_ix(&leaving.pubkey());
     p.env.send_ok(&[extend, eject], &[&leaving]);
-    assert_eq!(assert_exact_fit(&p), Registry::space(106));
-    assert_eq!(p.registry_extends_needed(106), 0);
+    assert_eq!(assert_exact_fit(&p), Registry::space(105));
+    assert_eq!(p.registry_extends_needed(105), 0);
 }
 
 /// An activation at a high provider slot needs more room than "one more than the current
@@ -370,7 +370,7 @@ fn a_snapshot_past_106_records_needs_the_next_version_extended_first() {
 /// the record count it needs.
 #[test]
 fn extend_registry_can_be_told_how_many_records_a_provider_activation_needs() {
-    let mut p = registry_of_106_records("extend-for-provider");
+    let mut p = registry_of_105_records("extend-for-provider");
     let payer = p.env.keypair();
     let extend = p.extend_registry_for_ix(&payer.pubkey(), 190);
     p.env.send_ok(&[extend], &[&payer]);
@@ -392,16 +392,16 @@ fn full_registry(domain: &str) -> Protocol {
     let mut p = Protocol::start();
     p.register_nodes(&format!("{domain}-a"), NODE_SLOTS);
     // The table is 64 records until the first provider makes it 66 (slot 0 stays a hole), and
-    // then grows a record per provider. Up to 106 records the publishing instruction needs no
-    // extension; up to 213 one; from 214 two. `add_active_providers` adds them.
-    p.add_active_providers(&format!("{domain}-b"), 41);
-    assert_eq!(p.current_members(), 106);
-    assert_eq!(p.registry_extends_needed(107), 1);
-    p.add_active_providers(&format!("{domain}-c"), 213 - 106);
-    assert_eq!(p.current_members(), 213);
-    assert_eq!(p.registry_extends_needed(213), 1);
-    assert_eq!(p.registry_extends_needed(214), 2);
-    p.add_active_providers(&format!("{domain}-d"), MAX_REGISTRY_NODES - 213);
+    // then grows a record per provider. Up to 105 records the publishing instruction needs no
+    // extension; up to 212 one; from 213 two. `add_active_providers` adds them.
+    p.add_active_providers(&format!("{domain}-b"), 40);
+    assert_eq!(p.current_members(), 105);
+    assert_eq!(p.registry_extends_needed(106), 1);
+    p.add_active_providers(&format!("{domain}-c"), 212 - 105);
+    assert_eq!(p.current_members(), 212);
+    assert_eq!(p.registry_extends_needed(212), 1);
+    assert_eq!(p.registry_extends_needed(213), 2);
+    p.add_active_providers(&format!("{domain}-d"), MAX_REGISTRY_NODES - 212);
     assert_eq!(p.registry_extends_needed(MAX_REGISTRY_NODES), 2);
     assert_eq!(p.current_members(), MAX_REGISTRY_NODES);
     p
@@ -410,7 +410,7 @@ fn full_registry(domain: &str) -> Protocol {
 #[test]
 fn a_registry_fills_to_256_records_and_every_transition_still_works() {
     let mut p = full_registry("full");
-    assert_eq!(assert_exact_fit(&p), 24_608);
+    assert_eq!(assert_exact_fit(&p), 24_648);
     assert_eq!(p.providers.len(), MAX_PROVIDER_SLOTS - 1);
     let version = p.current_version();
 
@@ -442,7 +442,7 @@ fn a_registry_fills_to_256_records_and_every_transition_still_works() {
         "FULL_REGISTRY rotate_node_key cu={}",
         meta.compute_units_consumed
     );
-    assert_eq!(assert_exact_fit(&p), 24_608);
+    assert_eq!(assert_exact_fit(&p), 24_648);
     assert_eq!(
         p.env.registry(p.current_version()).keys[last],
         (new_key.x, new_key.y)
@@ -501,7 +501,7 @@ fn a_registry_fills_to_256_records_and_every_transition_still_works() {
     p.register_nodes("full-refill", 2);
     let refilled = p.env.registry(p.current_version());
     assert_eq!(refilled.live_slots().len(), MAX_REGISTRY_NODES - 1);
-    assert_eq!(assert_exact_fit(&p), 24_608);
+    assert_eq!(assert_exact_fit(&p), 24_648);
     for provider in &p.providers {
         assert_eq!(
             p.env.get::<Provider>(&provider.pda).status,

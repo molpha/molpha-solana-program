@@ -118,10 +118,11 @@ fn the_state_layouts_the_decoders_read() {
     assert_eq!(config[165], p.config().bump);
 
     let state = p.env.account_data(&pda::registry_state());
-    assert_eq!(state.len(), 21);
+    assert_eq!(state.len(), 118);
     assert_eq!(u32_at(&state, 8), 0, "current_version");
-    assert_eq!(u32_at(&state, 12), 1, "next_version");
-    assert_eq!(u32_at(&state, 17), 1, "next_provider_id starts at 1");
+    assert_eq!(state[12..44], [0; 32], "root, before the chain starts");
+    assert_eq!(u32_at(&state, 44), 1, "next_version");
+    assert_eq!(u32_at(&state, 49), 1, "next_provider_id starts at 1");
 }
 
 #[test]
@@ -135,13 +136,13 @@ fn the_provider_table_follows_the_node_table() {
     // Two node records, then the provider table: the empty reserved slot 0, then slots 1 and 2.
     // Five records, no padding up to bit 64.
     assert_eq!((data[28], data[29]), (2, 3), "node_count, provider_count");
-    assert_eq!(data.len(), 32 + 96 * 5);
+    assert_eq!(data.len(), 72 + 96 * 5);
     for (index, record) in [(first, 3usize), (second, 4usize)] {
         let provider = &p.providers[index];
         // Provider slot `p` is record `node_count + p`, and signs at bit `64 + p`.
         assert_eq!(2 + provider.slot.unwrap(), record);
         assert_eq!(provider.bit(), 64 + provider.slot.unwrap());
-        let at = 32 + 96 * record;
+        let at = 72 + 96 * record;
         assert_eq!(
             &data[at..at + 32],
             provider.pda.as_ref(),
@@ -151,6 +152,6 @@ fn the_provider_table_follows_the_node_table() {
         assert_eq!(&data[at + 64..at + 96], provider.key.y.as_ref());
     }
     // Slot 0 (record 2) is vacant: an all-zero record.
-    let at = 32 + 96 * 2;
+    let at = 72 + 96 * 2;
     assert!(data[at..at + 96].iter().all(|byte| *byte == 0));
 }

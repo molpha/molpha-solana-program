@@ -267,6 +267,8 @@ pub enum MolphaError {
     AdditionNotMature,
     #[msg("the member is not waiting to be admitted")]
     AdditionNotPending,
+    #[msg("the root chain has already started")]
+    RootChainAlreadyStarted,
 }
 
 pub(crate) fn map_attestation_err(error: AttestationError) -> anchor_lang::error::Error {

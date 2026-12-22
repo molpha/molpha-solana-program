@@ -1,35 +1,51 @@
 use anchor_lang::prelude::*;
+use molpha_verifier::registry_sync::{
+    node_keys_hash, provider_keys_hash, registry_anchor, registry_root, MOLPHA_SIGNER_SLOT,
+};
 use molpha_verifier::SignerXy;
 
 use crate::utils::registry_account::RegistryAllocation;
 use crate::{
     error::MolphaError,
     state::{
-        Registry, RegistryBuilder, RegistryHead, RegistryMut, RegistryRef, RootAccounts,
+        Registry, RegistryBuilder, RegistryMut, RegistryRef, MAX_REDUNDANCY_BUFFER,
         MAX_REGISTRY_NODES,
     },
 };
 
-/// Mutable pointer to the current immutable registry snapshot.
+/// Mutable pointer to the current immutable registry snapshot, and the head of the root chain the
+/// EVM and Starknet mirrors follow.
+///
+/// Encoding of the chain: `docs/registry-sync.md` in `molpha-verifier`, frozen. Once it has started
+/// ([`RegistryState::start_root_chain`]) every published version extends it, and
+/// [`RegistryState::publish`] is the only writer.
+///
+/// `REGISTRY_SOURCE` reads `root` straight from the account bytes (offset 12, length 32), so the
+/// first two fields never move. New fields go at the end.
 #[account]
 #[derive(InitSpace)]
 pub struct RegistryState {
     pub current_version: u32,
+    /// The current version's root, all zero until the chain starts.
+    pub root: [u8; 32],
     pub next_version: u32,
     pub bump: u8,
     /// The id of the next provider to register. Starts at 1 and only grows: ids are never reused.
     pub next_provider_id: u32,
+    /// The key-table hashes in `root`, which a new version is compared with.
+    pub node_keys_hash: [u8; 32],
+    pub provider_keys_hash: [u8; 32],
+    /// Redundancy buffer the next published version takes; `0` when no change is staged.
+    pub staged_redundancy_buffer: u8,
 }
+
+const _: () = assert!(RegistryState::SPACE == 8 + 4 + 32 + 4 + 1 + 4 + 64 + 1);
 
 /// The accounts a registry transition reads and writes.
 pub struct RegistryTransition<'a, 'info> {
     pub current: &'a AccountLoader<'info, Registry>,
     /// The next version's PDA. Not created yet, or allocated by `extend_registry`.
     pub next: &'a AccountInfo<'info>,
-    /// The root chain's head and the next version's root. Always required: whether the chain has
-    /// started is read from the head, not chosen by the caller.
-    pub head: &'a AccountInfo<'info>,
-    pub root: &'a AccountInfo<'info>,
     /// Funds the next version's rent.
     pub payer: &'a AccountInfo<'info>,
     pub system_program: &'a AccountInfo<'info>,
@@ -39,7 +55,6 @@ pub struct RegistryTransition<'a, 'info> {
     /// Cluster time of the transition: the next version's `active_from`.
     pub now: i64,
     pub bump: u8,
-    pub root_bump: u8,
 }
 
 impl RegistryState {
@@ -59,6 +74,100 @@ impl RegistryState {
             .checked_add(1)
             .ok_or(error!(crate::error::MolphaError::ProviderIdExhausted))?;
         Ok(id)
+    }
+
+    /// Whether versions have roots. A caller has no say in it, so no publish can skip the chain.
+    pub fn root_chain_started(&self) -> bool {
+        self.root != [0; 32]
+    }
+
+    /// Start the root chain at the current version, `registry`. Its previous root is the anchor
+    /// value of this program, which is returned.
+    pub fn start_root_chain(
+        &mut self,
+        registry: &mut RegistryMut<'_>,
+        min_signatures: u8,
+    ) -> Result<[u8; 32]> {
+        require!(
+            !self.root_chain_started(),
+            MolphaError::RootChainAlreadyStarted
+        );
+        let anchor = registry_anchor(&crate::ID.to_bytes());
+        self.set_root(registry, anchor, min_signatures)?;
+        Ok(anchor)
+    }
+
+    /// Extend the chain by `next`, the version after the current one. A version that changes none
+    /// of the keys and not `min_signatures` has no valid preimage, and would stop every mirror for
+    /// good, so it is refused.
+    fn extend_root_chain(
+        &mut self,
+        next: &mut RegistryMut<'_>,
+        previous_min_signatures: u8,
+        min_signatures: u8,
+    ) -> Result<()> {
+        let before = (self.node_keys_hash, self.provider_keys_hash);
+        self.set_root(next, self.root, min_signatures)?;
+        require!(
+            before != (self.node_keys_hash, self.provider_keys_hash)
+                || previous_min_signatures != min_signatures,
+            MolphaError::EmptyRegistryVersion
+        );
+        Ok(())
+    }
+
+    fn set_root(
+        &mut self,
+        registry: &mut RegistryMut<'_>,
+        previous_root: [u8; 32],
+        min_signatures: u8,
+    ) -> Result<()> {
+        let (version, active_from) = {
+            let (header, _) = registry.parts();
+            (header.version, header.active_from)
+        };
+        let published_at =
+            u64::try_from(active_from).map_err(|_| error!(ErrorCode::AccountDidNotDeserialize))?;
+        let (nodes, providers) = registry.tables();
+        // Bit 64 has to sign every sync, so a version without it could never be left again.
+        require!(
+            providers
+                .get(MOLPHA_SIGNER_SLOT)
+                .is_some_and(|signer| !signer.is_vacant()),
+            MolphaError::MolphaSignerMissing
+        );
+        self.node_keys_hash = node_keys_hash(nodes);
+        self.provider_keys_hash = provider_keys_hash(providers);
+        self.root = registry_root(
+            &previous_root,
+            version,
+            published_at,
+            min_signatures,
+            &self.node_keys_hash,
+            &self.provider_keys_hash,
+        );
+        registry.set_root(self.root, min_signatures);
+        Ok(())
+    }
+
+    /// The redundancy buffer waiting for the next version, if any.
+    pub fn staged_buffer(&self) -> Option<u8> {
+        (self.staged_redundancy_buffer != 0).then_some(self.staged_redundancy_buffer)
+    }
+
+    /// Stage `buffer` for the next published version. Staging the buffer already in force drops a
+    /// change that is still waiting.
+    pub fn stage_buffer(&mut self, buffer: u8, in_force: u8) -> Result<()> {
+        require!(
+            (1..=MAX_REDUNDANCY_BUFFER).contains(&buffer),
+            MolphaError::InvalidRedundancyBuffer
+        );
+        require!(
+            buffer != self.staged_buffer().unwrap_or(in_force),
+            MolphaError::RegistryPolicyUnchanged
+        );
+        self.staged_redundancy_buffer = if buffer == in_force { 0 } else { buffer };
+        Ok(())
     }
 
     /// Publish the next registry version: copy the current snapshot into the next account, run
@@ -89,25 +198,13 @@ impl RegistryState {
         let slots = transition.current.load()?.records() + added;
         allocation.resize_to(Registry::space(slots.min(MAX_REGISTRY_NODES)))?;
 
-        // `settle` moves lamports back to the payer directly, and the runtime refuses a later CPI
-        // that names only one of the two accounts. So the root's account is created before it.
-        let root_accounts = RootAccounts {
-            head: transition.head,
-            root: transition.root,
-            root_bump: transition.root_bump,
-            payer: transition.payer,
-            system_program: transition.system_program,
-        };
-        let head = RegistryHead::load(transition.head)?;
-        if head.is_some() {
-            root_accounts.create_root(self.next_version)?;
-        }
         let (result, slot_count) = {
             let mut current = RegistryMut::load(transition.current.as_ref())?;
             let mut next = RegistryMut::load_init(transition.next)?;
             let (previous, previous_members) = current.parts();
             // Mirrors refuse a version published before its predecessor.
             let active_from = transition.now.max(previous.active_from);
+            let previous_min_signatures = previous.min_signatures;
             let mut builder = next.builder();
             builder.copy_from_previous(
                 previous,
@@ -116,20 +213,22 @@ impl RegistryState {
                 active_from,
                 transition.bump,
             )?;
-            if let Some(buffer) = head.as_ref().and_then(RegistryHead::staged_buffer) {
+            if let Some(buffer) = self.staged_buffer() {
                 builder.header.redundancy_buffer = buffer;
+                self.staged_redundancy_buffer = 0;
             }
             let result = apply(&mut builder)?;
-            (result, builder.header.records())
+            let slot_count = builder.header.records();
+            if self.root_chain_started() {
+                self.extend_root_chain(
+                    &mut next,
+                    previous_min_signatures,
+                    transition.min_signatures,
+                )?;
+            }
+            (result, slot_count)
         };
         allocation.settle(Registry::space(slot_count))?;
-        if let Some(head) = head {
-            head.advance(
-                &RegistryRef::load(transition.next)?,
-                transition.min_signatures,
-                &root_accounts,
-            )?;
-        }
 
         self.current_version = self.next_version;
         self.next_version = self.next_version.checked_add(1).unwrap();

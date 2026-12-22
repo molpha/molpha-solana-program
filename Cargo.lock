@@ -2006,7 +2006,7 @@ dependencies = [
 [[package]]
 name = "molpha-verifier"
 version = "0.4.0"
-source = "git+https://github.com/Molpha/molpha-verifier?rev=96473f8e5ccf25f32f36394ad2c55ce029e85d07#96473f8e5ccf25f32f36394ad2c55ce029e85d07"
+source = "git+https://github.com/Molpha/molpha-verifier?rev=f7da7c9b000a244845b196ac864fa2c7fbacf0cf#f7da7c9b000a244845b196ac864fa2c7fbacf0cf"
 dependencies = [
  "anchor-lang",
  "borsh",

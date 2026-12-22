@@ -15,7 +15,7 @@ use molpha::events::{
 use molpha::instructions::{MemberEndpoint, UpdateConfigArgs};
 use molpha::state::{
     AdmissionPolicy, EquivocationEvidence, Node, NodeStatus, OffenceKind, PendingAddition,
-    Provider, ProviderStatus, RegistryHead, RegistryRoot, MAX_ADMISSION_DELAY_SECONDS,
+    Provider, ProviderStatus, RegistryState, MAX_ADMISSION_DELAY_SECONDS,
 };
 use molpha_tests::crypto::{self, NodeKey};
 use molpha_tests::env::{
@@ -62,28 +62,31 @@ fn writes(before: &[NodeEntry], after: &[NodeEntry]) -> Vec<SlotWrite> {
         .collect()
 }
 
-fn root_of(p: &Protocol, version: u32) -> RegistryRoot {
-    p.env.get(&pda::registry_root(version))
+fn state_of(p: &Protocol) -> RegistryState {
+    p.env.get(&pda::registry_state())
 }
 
-fn head_of(p: &Protocol) -> RegistryHead {
-    p.env.get(&pda::registry_head())
+/// The root `version` extends: the previous snapshot's, or this program's anchor value.
+fn previous_root(p: &Protocol, version: u32) -> [u8; 32] {
+    match p.env.registry(version - 1).root {
+        root if root == [0; 32] => registry_anchor(&molpha::ID.to_bytes()),
+        root => root,
+    }
 }
 
 /// A mirror deployed from `version`, which must have a root.
 fn mirror_at(p: &Protocol, version: u32) -> MirrorState {
-    let root = root_of(p, version);
     let snapshot = p.env.registry(version);
     let mirror = MirrorState::new(
-        &root.previous_root,
+        &previous_root(p, version),
         version,
-        root.published_at,
-        root.min_signatures,
+        snapshot.active_from as u64,
+        snapshot.min_signatures,
         &slot_keys(&snapshot.node_entries),
         &slot_keys(&snapshot.provider_entries),
     )
     .expect("a mirror can be deployed from any version with a root");
-    assert_eq!(mirror.root(), root.root);
+    assert_eq!(mirror.root(), snapshot.root);
     mirror
 }
 
@@ -91,25 +94,23 @@ fn mirror_at(p: &Protocol, version: u32) -> MirrorState {
 fn follow(p: &Protocol, mut mirror: MirrorState) -> MirrorState {
     for version in mirror.version() + 1..=p.current_version() {
         let (before, after) = (p.env.registry(version - 1), p.env.registry(version));
-        let root = root_of(p, version);
-        assert_eq!(root.version, version);
-        assert_eq!(root.published_at, after.active_from as u64);
-        assert_eq!(root.previous_root, mirror.root());
+        assert_eq!(after.version, version);
+        assert_eq!(before.root, mirror.root());
         let preimage = RegistryPreimage {
             version,
-            published_at: root.published_at,
-            min_signatures: root.min_signatures,
+            published_at: after.active_from as u64,
+            min_signatures: after.min_signatures,
             node_writes: writes(&before.node_entries, &after.node_entries),
             provider_writes: writes(&before.provider_entries, &after.provider_entries),
         };
         mirror = mirror
             .apply(&RegistryPreimage::decode(&preimage.encode()).unwrap())
             .unwrap_or_else(|e| panic!("a mirror refuses version {version}: {e:?}"));
-        assert_eq!(mirror.root(), root.root, "root of version {version}");
+        assert_eq!(mirror.root(), after.root, "root of version {version}");
     }
-    let head = head_of(p);
-    assert_eq!(head.head_version, p.current_version());
-    assert_eq!(head.head_root, mirror.root());
+    let state = state_of(p);
+    assert_eq!(state.current_version, mirror.version());
+    assert_eq!(state.root, mirror.root());
     mirror
 }
 
@@ -122,7 +123,7 @@ fn with_signer() -> Protocol {
 
 fn anchored() -> Protocol {
     let mut p = with_signer();
-    p.init_registry_head();
+    p.start_root_chain();
     p
 }
 
@@ -232,37 +233,36 @@ impl Registration {
 // the anchor
 // ---------------------------------------------------------------------------
 
-/// Nodes read `head_version` and `head_root` from these offsets, on a deployed `REGISTRY_SOURCE`
+/// Nodes read `current_version` and `root` from these offsets, on a deployed `REGISTRY_SOURCE`
 /// that cannot change.
 #[test]
-fn the_head_keeps_its_frozen_byte_layout() {
+fn the_head_root_keeps_its_byte_layout() {
     let p = anchored();
-    let data = p.env.account_data(&pda::registry_head());
-    let root = root_of(&p, p.current_version());
+    let data = p.env.account_data(&pda::registry_state());
+    let root = p.env.registry(p.current_version()).root;
     assert_eq!(
-        pda::registry_head(),
-        anchor_lang::prelude::Pubkey::find_program_address(&[b"molpha_registry_head"], &molpha::ID)
-            .0
+        pda::registry_state(),
+        anchor_lang::prelude::Pubkey::find_program_address(&[b"molpha_registry"], &molpha::ID).0
     );
+    assert_ne!(root, [0; 32]);
     assert_eq!(data[8..12], p.current_version().to_le_bytes());
-    assert_eq!(data[12..44], root.root);
+    assert_eq!(data[12..44], root);
 }
 
 #[test]
 fn the_chain_starts_at_the_current_version_from_the_programs_anchor_value() {
     let mut p = with_signer();
-    let meta = p.init_registry_head();
+    let meta = p.start_root_chain();
     let version = p.current_version();
     let mirror = mirror_at(&p, version);
     follow(&p, mirror.clone());
 
-    let root = root_of(&p, version);
-    assert_eq!(root.previous_root, registry_anchor(&molpha::ID.to_bytes()));
+    let snapshot = p.env.registry(version);
     let event: RegistryAnchored = only_event(&meta);
     assert_eq!((event.version, event.root), (version, mirror.root()));
-    assert_eq!(event.previous_root, root.previous_root);
+    assert_eq!(event.previous_root, registry_anchor(&molpha::ID.to_bytes()));
     assert_eq!(event.min_signatures, p.config().min_signers);
-    assert_eq!(event.published_at, root.published_at);
+    assert_eq!(event.published_at, snapshot.active_from as u64);
 }
 
 #[test]
@@ -272,24 +272,24 @@ fn the_chain_needs_the_molpha_signer_first_and_starts_once() {
     // An ordinary provider leaves the reserved slot 0 empty.
     p.register_provider(key("ordinary-provider"));
     let authority = p.authority.insecure_clone();
-    let ix = p.init_registry_head_ix(&authority.pubkey());
+    let ix = p.start_root_chain_ix(&authority.pubkey());
     let err = p.env.send_err(&[ix], &[&authority]);
     assert_molpha_error(&err, MolphaError::MolphaSignerMissing);
 
     p.register_molpha_signer(key("molpha-signer"));
     let stranger = p.env.keypair();
-    let ix = p.init_registry_head_ix(&stranger.pubkey());
+    let ix = p.start_root_chain_ix(&stranger.pubkey());
     let err = p.env.send_err(&[ix], &[&stranger]);
     assert_anchor_error(&err, anchor_lang::error::ErrorCode::ConstraintHasOne);
 
-    p.init_registry_head();
-    let before = p.env.account_data(&pda::registry_head());
-    let ix = p.init_registry_head_ix(&authority.pubkey());
-    p.env.send_err(&[ix], &[&authority]);
+    p.start_root_chain();
+    let ix = p.start_root_chain_ix(&authority.pubkey());
+    let err = p.env.send_err(&[ix], &[&authority]);
+    assert_molpha_error(&err, MolphaError::RootChainAlreadyStarted);
     p.register_nodes("registry-sync-anchor-later", 1);
-    let ix = p.init_registry_head_ix(&authority.pubkey());
-    p.env.send_err(&[ix], &[&authority]);
-    assert_ne!(before, p.env.account_data(&pda::registry_head()));
+    let ix = p.start_root_chain_ix(&authority.pubkey());
+    let err = p.env.send_err(&[ix], &[&authority]);
+    assert_molpha_error(&err, MolphaError::RootChainAlreadyStarted);
     follow(&p, mirror_at(&p, p.current_version() - 1));
 }
 
@@ -297,9 +297,10 @@ fn the_chain_needs_the_molpha_signer_first_and_starts_once() {
 fn versions_before_the_anchor_have_no_root() {
     let p = with_signer();
     for version in 0..=p.current_version() {
-        assert!(!p.env.account_exists(&pda::registry_root(version)));
+        let snapshot = p.env.registry(version);
+        assert_eq!((snapshot.root, snapshot.min_signatures), ([0; 32], 0));
     }
-    assert!(!p.env.account_exists(&pda::registry_head()));
+    assert_eq!(state_of(&p).root, [0; 32]);
 }
 
 // ---------------------------------------------------------------------------
@@ -422,17 +423,24 @@ fn a_mirror_follows_every_way_a_version_is_published() {
     assert_eq!(end.root(), follow(&p, mirror_at(&p, start + 5)).root());
 }
 
-/// The caller cannot publish off the chain: every publishing instruction pins the head, the new
-/// root and, for a registration, the admission policy to their own addresses.
+/// The caller cannot publish off the chain: every publishing instruction pins the registry state,
+/// which holds the head root, the snapshots and, for a registration, the admission policy.
 #[test]
 fn a_version_cannot_be_published_around_the_chain() {
     let refuse = |p: &mut Protocol, name: &str, ix: &Instruction, signers: &[&Keypair]| {
         let next = p.current_version() + 1;
-        let mut pinned = vec![pda::registry_head(), pda::registry_root(next)];
+        // A foreign account is refused by its owner, before its address is compared.
+        let seeds = anchor_lang::error::ErrorCode::ConstraintSeeds;
+        let foreign = anchor_lang::error::ErrorCode::AccountOwnedByWrongProgram;
+        let mut pinned = vec![
+            (pda::registry_state(), foreign),
+            (pda::registry(next - 1), foreign),
+            (pda::registry(next), seeds),
+        ];
         if name.starts_with("register_node") {
-            pinned.push(pda::admission_policy());
+            pinned.push((pda::admission_policy(), seeds));
         }
-        for account in pinned {
+        for (account, expected) in pinned {
             let slot = ix
                 .accounts
                 .iter()
@@ -443,8 +451,8 @@ fn a_version_cannot_be_published_around_the_chain() {
             let err = p.env.send_err(&[ix], signers);
             assert_eq!(
                 custom_error_code(&err),
-                u32::from(anchor_lang::error::ErrorCode::ConstraintSeeds),
-                "{name}"
+                u32::from(expected),
+                "{name}: {account}"
             );
         }
         assert_eq!(p.current_version() + 1, next, "{name}");
@@ -465,7 +473,7 @@ fn a_version_cannot_be_published_around_the_chain() {
     );
 
     p.register_molpha_signer(key("molpha-signer"));
-    p.init_registry_head();
+    p.start_root_chain();
     let owner = p.nodes[0].owner.insecure_clone();
     let ix = p.deactivate_node_ix(0, &owner.pubkey());
     refuse(&mut p, "deactivate_node", &ix, &[&owner]);
@@ -525,28 +533,6 @@ fn a_version_cannot_be_published_around_the_chain() {
     refuse(&mut p, "activate_addition", &ix, &[&caller]);
 }
 
-/// Lamports sent to the next root's address must not block the registry.
-#[test]
-fn a_prefunded_root_address_does_not_block_publishing() {
-    let mut p = anchored();
-    let mirror = mirror_at(&p, p.current_version());
-    let rent = p.env.rent_minimum(RegistryRoot::SPACE);
-    for lamports in [1_000_000, rent, rent * 3] {
-        let griefer = p.env.keypair();
-        let address = pda::registry_root(p.current_version() + 1);
-        let ix = anchor_lang::solana_program::system_instruction::transfer(
-            &griefer.pubkey(),
-            &address,
-            lamports.max(p.env.rent_minimum(0)),
-        );
-        p.env.send_ok(&[ix], &[&griefer]);
-        p.register_nodes(&format!("prefunded-{lamports}"), 1);
-        assert!(p.env.lamports(&address) >= rent);
-        assert_eq!(p.env.account_data(&address).len(), RegistryRoot::SPACE);
-    }
-    follow(&p, mirror);
-}
-
 /// `publishedAt` never goes back, even if the cluster clock does: a mirror would refuse it.
 #[test]
 fn published_at_does_not_follow_the_clock_backwards() {
@@ -572,7 +558,7 @@ fn punishing_nodes_that_already_left_publishes_nothing() {
     let mut p = Protocol::start();
     p.register_nodes("departed", 8);
     p.register_molpha_signer(key("molpha-signer"));
-    p.init_registry_head();
+    p.start_root_chain();
     let mirror = mirror_at(&p, p.current_version());
 
     let duty = Duty::new(p.current_version(), 4);
@@ -679,7 +665,7 @@ fn a_redundancy_buffer_change_waits_for_the_next_version() {
 
     // Back to the value in force: nothing waits any more.
     stage(&mut p, in_force).unwrap();
-    assert_eq!(head_of(&p).staged_redundancy_buffer, 0);
+    assert_eq!(state_of(&p).staged_redundancy_buffer, 0);
     p.register_nodes("buffer-unstaged", 1);
     assert_eq!(
         p.env.registry(p.current_version()).redundancy_buffer,
@@ -700,7 +686,7 @@ fn a_redundancy_buffer_change_waits_for_the_next_version() {
         p.env.registry(p.current_version()).redundancy_buffer,
         in_force + 2
     );
-    assert_eq!(head_of(&p).staged_redundancy_buffer, 0);
+    assert_eq!(state_of(&p).staged_redundancy_buffer, 0);
     p.register_nodes("buffer-kept", 1);
     assert_eq!(
         p.env.registry(p.current_version()).redundancy_buffer,
@@ -1025,7 +1011,7 @@ fn the_root_chain_costs_a_bounded_amount_of_compute() {
     let measure = |anchor: bool| {
         let mut p = with_signer();
         if anchor {
-            p.init_registry_head();
+            p.start_root_chain();
         }
         let owner = p.nodes[0].owner.insecure_clone();
         let ix = p.deactivate_node_ix(0, &owner.pubkey());
@@ -1042,7 +1028,7 @@ fn a_full_registry_still_publishes_with_a_root() {
     let mut p = Protocol::start();
     p.register_nodes("full-sync", 64);
     p.register_molpha_signer(key("molpha-signer"));
-    p.init_registry_head();
+    p.start_root_chain();
     let mirror = mirror_at(&p, p.current_version());
     p.add_active_providers("full-sync-providers", 191);
     assert_eq!(p.env.registry(p.current_version()).live_slots().len(), 256);

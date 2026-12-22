@@ -2,9 +2,7 @@ use anchor_lang::prelude::*;
 
 use crate::{
     events::{RedundancyBufferStaged, RegistryUpdated, RegistryVersionReason},
-    state::{
-        ProtocolConfig, Registry, RegistryHead, RegistryRoot, RegistryState, RegistryTransition,
-    },
+    state::{ProtocolConfig, Registry, RegistryState, RegistryTransition},
 };
 
 /// Change the redundancy buffer.
@@ -18,10 +16,11 @@ pub fn update_registry_policy(
     redundancy_buffer: u8,
 ) -> Result<()> {
     let now = Clock::get()?.unix_timestamp;
-    if let Some(mut head) = RegistryHead::load(&ctx.accounts.registry_head)? {
+    if ctx.accounts.registry_state.root_chain_started() {
         let in_force = ctx.accounts.current_registry.load()?.redundancy_buffer;
-        head.stage_buffer(redundancy_buffer, in_force)?;
-        head.save(&ctx.accounts.registry_head)?;
+        ctx.accounts
+            .registry_state
+            .stage_buffer(redundancy_buffer, in_force)?;
         emit!(RedundancyBufferStaged {
             redundancy_buffer,
             current_version: ctx.accounts.registry_state.current_version,
@@ -41,15 +40,12 @@ pub fn update_registry_policy(
         &RegistryTransition {
             current: &ctx.accounts.current_registry,
             next: &ctx.accounts.new_registry,
-            head: &ctx.accounts.registry_head,
-            root: &ctx.accounts.new_registry_root,
             payer: &ctx.accounts.authority,
             system_program: &ctx.accounts.system_program,
             grace_active_until,
             min_signatures: ctx.accounts.protocol_config.min_signers,
             now,
             bump: ctx.bumps.new_registry,
-            root_bump: ctx.bumps.new_registry_root,
         },
         redundancy_buffer,
     )?;
@@ -99,18 +95,6 @@ pub struct UpdateRegistryPolicy<'info> {
         bump,
     )]
     pub new_registry: UncheckedAccount<'info>,
-
-    /// CHECK: the root chain's head; the handler checks its owner and type.
-    #[account(mut, seeds = [RegistryHead::SEED_PREFIX], bump)]
-    pub registry_head: UncheckedAccount<'info>,
-
-    /// CHECK: the next version's root, which the handler creates once the chain has started.
-    #[account(
-        mut,
-        seeds = [RegistryRoot::SEED_PREFIX, registry_state.next_version.to_le_bytes().as_ref()],
-        bump,
-    )]
-    pub new_registry_root: UncheckedAccount<'info>,
 
     pub system_program: Program<'info, System>,
 }

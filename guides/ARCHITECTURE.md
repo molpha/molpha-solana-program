@@ -11,8 +11,6 @@ from the same commit.
 | Protocol config | `molpha_config`       | none                                                      |
 | Registry state  | `molpha_registry`     | none                                                      |
 | Registry        | `molpha_registry`     | version (`u32` LE)                                        |
-| Registry head   | `molpha_registry_head` | none                                                     |
-| Registry root   | `molpha_registry_root` | version (`u32` LE)                                       |
 | Admission policy | `molpha_admission`   | none                                                      |
 | Pending addition | `molpha_pending`     | x coordinate of the member's key (32 bytes)               |
 | Node            | `molpha_node`         | node owner                                                |
@@ -45,7 +43,7 @@ their addresses:
 - A `Registry` version stores, for each member in order, the node account and the node's secp256k1
   signing key `(x, y)`, 96 bytes per member. Verification reads signer keys from the version a
   round names, so `submit_attestation` and `submit_ticket` take no per-signer accounts.
-- A version's account is a 32-byte header followed by exactly its members, so it costs what its
+- A version's account is a 72-byte header followed by exactly its members, so it costs what its
   membership needs, and a registry holds up to 256 members: one per bit of a signer bitmap. See
   [Registry snapshots](#registry-snapshots) for how the larger ones are allocated.
 - `Node` accounts are keyed by owner and are permanent, so historical rounds and rewards can
@@ -107,13 +105,13 @@ follow it through a chain of roots: each version's root commits to the previous 
 its publication time, `min_signers` and every node and provider key. The encoding is frozen and
 specified in `docs/registry-sync.md` of `molpha-verifier`; this program calls that crate for it.
 
-- `RegistryHead` holds the current version and root. `head_version` (offset 8, `u32` LE) and
-  `head_root` (offset 12, 32 bytes) never move: nodes read them straight from the account.
-- `RegistryRoot` keeps one version's root, previous root, publication time and `min_signers`, so a
-  relayer can rebuild that version for a mirror that is behind. The keys come from the `Registry`
-  snapshots. Like the snapshots, roots are never closed.
-- Every instruction that publishes a version takes both accounts and extends the chain. The program
-  derives their addresses, so a caller cannot publish around the chain.
+- `RegistryState` holds the current version and its root. `current_version` (offset 8, `u32` LE)
+  and `root` (offset 12, 32 bytes) never move: nodes read them straight from the account.
+- Each `Registry` snapshot keeps its own `root` and `min_signatures`, next to its publication time
+  (`active_from`) and keys. The previous root is in the previous snapshot. Snapshots are never
+  closed, so a relayer can rebuild any version for a mirror that is behind.
+- Once the chain has started, every published version extends it. The program reads that from
+  `RegistryState`, so a caller cannot publish around the chain.
 - A version that changes no key and not `min_signers` has no valid encoding and would stop every
   mirror for good. That is why a buffer change is staged, and why the program refuses one with
   `EmptyRegistryVersion`.
@@ -124,9 +122,9 @@ specified in `docs/registry-sync.md` of `molpha-verifier`; this program calls th
 2. `register_molpha_signer` puts the Molpha signer in the reserved provider slot 0 (bit 64). Every
    mirror requires its signature on a sync. It is the provider with id 0: its key rotates through
    `rotate_node_key`, and it cannot be removed.
-3. `init_registry_head` starts the chain at the current version. It runs once.
+3. `start_root_chain` starts the chain at the current version. It runs once.
 
-Before step 3 versions are published without a root, and a mirror cannot be built on them.
+Before step 3 versions are published with an all-zero root, and a mirror cannot be built on them.
 
 ### What mirrors need from the registry
 
@@ -318,8 +316,8 @@ the sampled rate.
 
 ### `rotate_node_key`
 
-About 390K CU, against about 360K for `register_node` and 24K for `deactivate_node`; the root chain
-adds about 15K to each instruction that publishes a version: the proof of
+About 390K CU, against about 360K for `register_node` and 20K for `deactivate_node`; the root chain
+adds about 12K to each instruction that publishes a version: the proof of
 possession is almost all of the cost, and the snapshot copy is not. In a full 256-member registry
 the whole transaction, with its two `extend_registry` instructions, measures ~419K. Set the
 compute unit limit to at least 500,000. The node owner pays the new version's rent.
@@ -327,24 +325,24 @@ compute unit limit to at least 500,000. The node owner pays the new version's re
 ### Registry snapshots
 
 Every instruction that changes the registry publishes a new version, in an account sized to its
-records: `32 + 96 × members` bytes, where `members` counts the node table and the provider table
+records: `72 + 96 × members` bytes, where `members` counts the node table and the provider table
 together (each segment's slots, holes included). Node and provider records are stored as two
 compact tables, so a provider costs one record, never padding up to bit 64.
 
 | Members | Account bytes | Rent    | `extend_registry` calls before the publishing instruction |
 | ------- | ------------- | ------- | --------------------------------------------------------- |
-| 12      | 1,184         | ~0.009  | none                                                      |
-| 30      | 2,912         | ~0.021  | none                                                      |
-| 106     | 10,208        | ~0.072  | none                                                      |
-| 107     | 10,304        | ~0.073  | one                                                       |
-| 213     | 20,480        | ~0.143  | one                                                       |
-| 214     | 20,576        | ~0.144  | two                                                       |
-| 256     | 24,608        | ~0.172  | two                                                       |
+| 12      | 1,224         | ~0.009  | none                                                      |
+| 30      | 2,952         | ~0.021  | none                                                      |
+| 105     | 10,152        | ~0.072  | none                                                      |
+| 106     | 10,248        | ~0.072  | one                                                       |
+| 212     | 20,424        | ~0.143  | one                                                       |
+| 213     | 20,520        | ~0.144  | two                                                       |
+| 256     | 24,648        | ~0.172  | two                                                       |
 
 Rent is in SOL and is not returned: versions are never closed.
 
 The runtime lets one instruction create or grow an account by at most 10 KiB, which is a snapshot
-of 106 members. Up to that size the publishing instruction creates the account itself. Past it,
+of 105 members. Up to that size the publishing instruction creates the account itself. Past it,
 `extend_registry` allocates the next version first, 10 KiB per call, and the publishing instruction
 adds the last 10 KiB. All of it fits one transaction.
 

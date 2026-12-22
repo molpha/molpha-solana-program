@@ -41,6 +41,9 @@ impl Snapshot {
                 provider_count: 0,
                 redundancy_buffer: 0,
                 bump: 0,
+                root: [0; 32],
+                min_signatures: 0,
+                _padding: [0; 7],
             },
             members: vec![NO_MEMBER; room],
         }

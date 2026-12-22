@@ -7,9 +7,7 @@ import {
 import {
   findAdmissionPolicyPda,
   findPendingAdditionPda,
-  findRegistryHeadPda,
   findRegistryPda,
-  findRegistryRootPda,
   findRegistryStatePda,
 } from "./pdas";
 import {
@@ -19,7 +17,7 @@ import {
 } from "./signing/attestation";
 
 /** Bytes before a registry's member table: the Anchor discriminator and the header. */
-export const REGISTRY_HEADER_LEN = 32;
+export const REGISTRY_HEADER_LEN = 72;
 /** One member record: node account, then the signing key's `x` and `y`. */
 export const REGISTRY_MEMBER_LEN = 96;
 /**
@@ -112,8 +110,8 @@ export async function fetchRegistry(
  * How many `extend_registry` instructions must precede one that publishes a registry version with
  * room for `members` members, given how much of that version's account is already allocated.
  *
- * The publishing instruction adds up to 10 KiB itself, so a snapshot of up to 106 members needs
- * none; up to 213 needs one, and up to 256 two.
+ * The publishing instruction adds up to 10 KiB itself, so a snapshot of up to 105 members needs
+ * none; up to 212 needs one, and up to 256 two.
  */
 export function registryExtendsNeeded(
   members: number,
@@ -125,7 +123,7 @@ export function registryExtendsNeeded(
 
 /**
  * The `extend_registry` instructions to put in front of an instruction that publishes the version
- * after `currentVersion` with room for `members` members. Empty for a registry of up to 106.
+ * after `currentVersion` with room for `members` members. Empty for a registry of up to 105.
  *
  * `members` is the largest table, in records (node and provider slots together), the instruction
  * works in: the current count for a rotation, a policy change or a removal, one more for a node
@@ -171,17 +169,6 @@ export function providerRegistrationMembers(
 ): number {
   const providers = Number(registry.providerCount ?? 0);
   return registryRecords(registry) + Math.max(0, slot + 1 - providers);
-}
-
-/**
- * The root-chain accounts of an instruction that publishes `newVersion`. Always required: the
- * program reads from the head whether the chain has started.
- */
-export function registryRootAccounts(programId: PublicKey, newVersion: number) {
-  return {
-    registryHead: findRegistryHeadPda(programId)[0],
-    newRegistryRoot: findRegistryRootPda(programId, newVersion)[0],
-  };
 }
 
 /** The admission delay in force at `nowSeconds`; 0 while no policy has been set. */

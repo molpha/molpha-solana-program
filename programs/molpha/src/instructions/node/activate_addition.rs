@@ -7,7 +7,7 @@ use crate::{
     error::MolphaError,
     state::{
         Node, NodeStatus, PendingAddition, ProtocolConfig, Provider, ProviderStatus, Registry,
-        RegistryHead, RegistryRoot, RegistryState, RegistryTransition,
+        RegistryState, RegistryTransition,
     },
 };
 
@@ -23,15 +23,12 @@ pub fn activate_addition(ctx: Context<ActivateAddition>) -> Result<()> {
     let transition = RegistryTransition {
         current: &accounts.current_registry,
         next: &accounts.new_registry,
-        head: &accounts.registry_head,
-        root: &accounts.new_registry_root,
         payer: &accounts.caller,
         system_program: &accounts.system_program,
         grace_active_until: accounts.protocol_config.get_grace_active_until(now)?,
         min_signatures: accounts.protocol_config.min_signers,
         now,
         bump: ctx.bumps.new_registry,
-        root_bump: ctx.bumps.new_registry_root,
     };
     match (&mut accounts.node, &mut accounts.provider) {
         (Some(node), None) => admit_node(node, &mut accounts.registry_state, &transition),
@@ -76,18 +73,6 @@ pub struct ActivateAddition<'info> {
         bump,
     )]
     pub new_registry: UncheckedAccount<'info>,
-
-    /// CHECK: the root chain's head; the handler checks its owner and type.
-    #[account(mut, seeds = [RegistryHead::SEED_PREFIX], bump)]
-    pub registry_head: UncheckedAccount<'info>,
-
-    /// CHECK: the next version's root, which the handler creates once the chain has started.
-    #[account(
-        mut,
-        seeds = [RegistryRoot::SEED_PREFIX, registry_state.next_version.to_le_bytes().as_ref()],
-        bump,
-    )]
-    pub new_registry_root: UncheckedAccount<'info>,
 
     #[account(
         mut,

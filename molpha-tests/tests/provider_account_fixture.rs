@@ -61,25 +61,25 @@ fn export_provider_account_bytes() {
     assert_eq!((registry_with_both[28], registry_with_both[29]), (3, 3));
     assert_eq!(
         registry_with_both.len(),
-        32 + 96 * 6,
+        72 + 96 * 6,
         "three nodes and three provider slots"
     );
     assert_eq!(u32_at(&state, 8), version_with_c, "current_version");
     assert_eq!(
-        u32_at(&state, 17),
+        u32_at(&state, 49),
         4,
         "next_provider_id after three registrations"
     );
     let slot_a = p.providers[a].slot.unwrap();
     let slot_b = p.providers[b].slot.unwrap();
     assert_eq!((slot_a, slot_b), (1, 2));
-    let at_b = 32 + 96 * (3 + slot_b);
+    let at_b = 72 + 96 * (3 + slot_b);
     assert!(registry_with_both[at_b..at_b + 32] == *p.providers[b].pda.as_ref());
     // B held the last provider slot, so ejecting it trims the provider table to A's slot.
     assert_eq!((registry_after[28], registry_after[29]), (3, 2));
     assert_eq!(
         registry_after.len(),
-        32 + 96 * 5,
+        72 + 96 * 5,
         "the trailing hole is trimmed"
     );
     // C takes the lowest free provider slot, the one B left.
@@ -139,8 +139,8 @@ MOLPHA_WRITE_FIXTURES=1 cargo test -p molpha-tests --test suite provider_account
         pda::registry_state(),
         hex(&state),
         u32_at(&state, 8),
-        u32_at(&state, 12),
-        u32_at(&state, 17),
+        u32_at(&state, 44),
+        u32_at(&state, 49),
         version_with_both,
         pda::registry(version_with_both),
         hex(&registry_with_both),
