@@ -251,6 +251,22 @@ pub enum MolphaError {
     MemberKindMismatch,
     #[msg("a node registration needs the owner's USDC account and the node deposit vault")]
     NodeDepositAccountsMissing,
+    #[msg("the registry version changes nothing a mirror can follow")]
+    EmptyRegistryVersion,
+    #[msg("the Molpha signer is not registered; call register_molpha_signer first")]
+    MolphaSignerMissing,
+    #[msg("the Molpha signer is already registered; rotate its key instead")]
+    MolphaSignerAlreadyRegistered,
+    #[msg("the Molpha signer cannot leave the registry; rotate its key instead")]
+    MolphaSignerNotRemovable,
+    #[msg("the admission delay is above its ceiling")]
+    InvalidAdmissionDelay,
+    #[msg("pass pending_addition exactly when an admission delay is in force")]
+    PendingAdditionMismatch,
+    #[msg("the admission delay has not passed yet")]
+    AdditionNotMature,
+    #[msg("the member is not waiting to be admitted")]
+    AdditionNotPending,
 }
 
 pub(crate) fn map_attestation_err(error: AttestationError) -> anchor_lang::error::Error {

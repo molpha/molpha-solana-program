@@ -11,6 +11,10 @@ from the same commit.
 | Protocol config | `molpha_config`       | none                                                      |
 | Registry state  | `molpha_registry`     | none                                                      |
 | Registry        | `molpha_registry`     | version (`u32` LE)                                        |
+| Registry head   | `molpha_registry_head` | none                                                     |
+| Registry root   | `molpha_registry_root` | version (`u32` LE)                                       |
+| Admission policy | `molpha_admission`   | none                                                      |
+| Pending addition | `molpha_pending`     | x coordinate of the member's key (32 bytes)               |
 | Node            | `molpha_node`         | node owner                                                |
 | Key claim       | `molpha_key_x`        | x coordinate of the node or provider key (32 bytes)       |
 | Provider        | `molpha_provider`     | provider id (`u32` LE)                                    |
@@ -33,9 +37,11 @@ their addresses:
 
 ## Node registry
 
-- `register_node`, `deactivate_node`, `reinstate_node`, `rotate_node_key` and a punishment each
-  create an immutable `Registry` version `N+1`. `update_registry_policy` snapshots a
-  redundancy-policy change without changing membership.
+- `register_node`, `deactivate_node`, `reinstate_node`, `rotate_node_key`, a new `min_signers` in
+  `update_config` and a punishment each create an immutable `Registry` version `N+1`. A punishment
+  whose guilty nodes have all left the registry already creates none.
+- `update_registry_policy` changes the redundancy buffer. Once the [root chain](#registry-root-chain)
+  has started, the change waits for the next version instead of publishing one.
 - A `Registry` version stores, for each member in order, the node account and the node's secp256k1
   signing key `(x, y)`, 96 bytes per member. Verification reads signer keys from the version a
   round names, so `submit_attestation` and `submit_ticket` take no per-signer accounts.
@@ -93,6 +99,58 @@ rotation digest is bound to the member's account address, and a provider emits `
 
 A frozen node cannot rotate: rotation is for active members. `reinstate_node` brings it back with
 the key it was frozen with, and the owner can rotate once it is active again.
+
+## Registry root chain
+
+Solana is the only place the registry changes. Verifiers on EVM chains and Starknet mirror it, and
+follow it through a chain of roots: each version's root commits to the previous root, the version,
+its publication time, `min_signers` and every node and provider key. The encoding is frozen and
+specified in `docs/registry-sync.md` of `molpha-verifier`; this program calls that crate for it.
+
+- `RegistryHead` holds the current version and root. `head_version` (offset 8, `u32` LE) and
+  `head_root` (offset 12, 32 bytes) never move: nodes read them straight from the account.
+- `RegistryRoot` keeps one version's root, previous root, publication time and `min_signers`, so a
+  relayer can rebuild that version for a mirror that is behind. The keys come from the `Registry`
+  snapshots. Like the snapshots, roots are never closed.
+- Every instruction that publishes a version takes both accounts and extends the chain. The program
+  derives their addresses, so a caller cannot publish around the chain.
+- A version that changes no key and not `min_signers` has no valid encoding and would stop every
+  mirror for good. That is why a buffer change is staged, and why the program refuses one with
+  `EmptyRegistryVersion`.
+
+### Starting the chain
+
+1. Register the nodes.
+2. `register_molpha_signer` puts the Molpha signer in the reserved provider slot 0 (bit 64). Every
+   mirror requires its signature on a sync. It is the provider with id 0: its key rotates through
+   `rotate_node_key`, and it cannot be removed.
+3. `init_registry_head` starts the chain at the current version. It runs once.
+
+Before step 3 versions are published without a root, and a mirror cannot be built on them.
+
+### What mirrors need from the registry
+
+A mirror accepts a sync only from nodes that hold the same live key in its own version and in the
+new one, and it needs about two thirds of the live nodes of its own version, never fewer than 3.
+Nodes that leave or rotate do not count. So sync the mirrors before the next group of nodes leaves,
+and keep at least 3 live nodes: a mirror that falls behind too many departures has to be deployed
+again. The program does not check this.
+
+## Admission delay
+
+`set_admission_delay` sets how long a registration waits before it enters the registry, from 0 (the
+default) to 7 days. It limits what a stolen authority key can do, because a waiting member can be
+seen and cancelled before it signs anything.
+
+- With a delay of 0, `register_node` publishes the version at once.
+- With a delay, `register_node` writes a `PendingAddition` and publishes nothing. The deposit is
+  locked and the key claimed already. Once the delay has passed, anyone can call
+  `activate_addition`. Until then the member's owner or the authority can call `cancel_addition`;
+  a cancelled node can withdraw its deposit at once.
+- Raising the delay applies at once. Lowering it applies after the delay in force has passed, so a
+  stolen key cannot switch it off. Members already waiting keep the time they were given.
+- The delay covers new members only. Key rotations need the member's own keys, and a reinstated
+  node was admitted before.
 
 ## Plans, subscriptions and delegates
 
@@ -260,7 +318,8 @@ the sampled rate.
 
 ### `rotate_node_key`
 
-About 390K CU, against about 360K for `register_node` and 18K for `deactivate_node`: the proof of
+About 390K CU, against about 360K for `register_node` and 24K for `deactivate_node`; the root chain
+adds about 15K to each instruction that publishes a version: the proof of
 possession is almost all of the cost, and the snapshot copy is not. In a full 256-member registry
 the whole transaction, with its two `extend_registry` instructions, measures ~419K. Set the
 compute unit limit to at least 500,000. The node owner pays the new version's rent.
@@ -307,7 +366,8 @@ The program is in beta and assumes a permissioned operator set and a Molpha-oper
 
 - Change protocol configuration, plans and the registry redundancy policy.
 - Admit nodes, provider signers and gateways: `register_node` (both kinds) and `register_gateway`
-  require its signature. It cannot rotate a member's key: `rotate_node_key` needs the owner (or
+  require its signature. New members wait out the [admission delay](#admission-delay), which starts
+  at 0. It cannot rotate a member's key: `rotate_node_key` needs the owner (or
   provider authority) and the member's own key.
 - Deactivate any gateway, and reinstate a frozen node before its freeze window ends. It cannot
   remove a node: a node leaves only by its owner's `deactivate_node` or by slashing evidence.

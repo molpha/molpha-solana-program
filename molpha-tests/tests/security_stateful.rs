@@ -464,6 +464,7 @@ fn sequence(seed: u64, actions: &[u8]) -> [u32; 22] {
                     &[molpha_tests::scenario::update_config_ix(
                         &authority.pubkey(),
                         &args,
+                        p.current_version(),
                     )],
                     &[&authority],
                 );

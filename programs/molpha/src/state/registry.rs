@@ -12,9 +12,12 @@ use crate::error::MolphaError;
 /// `[0, NODE_SLOTS)` and the provider slots `[NODE_SLOTS, 256)` together.
 pub const MAX_REGISTRY_NODES: usize = 256;
 
-/// Provider slot 0 (bit 64) is reserved for the Molpha signer and stays empty in this build, so
+/// Provider slot 0 (bit 64) is reserved for the Molpha signer (`register_molpha_signer`), so
 /// registration takes the lowest free provider slot from here.
 pub const FIRST_PROVIDER_SLOT: usize = 1;
+
+/// Ceiling on the redundancy buffer.
+pub const MAX_REDUNDANCY_BUFFER: u8 = 8;
 
 /// The node bits of a signers bitmap: `[0, NODE_SLOTS)`. Selection, credit, tickets, epoch rosters
 /// and slashing see only these; a provider bit counts toward the quorum and proves provenance.
@@ -172,7 +175,7 @@ impl Registry {
     /// Update the redundancy buffer on a snapshot that was already copied from the previous registry.
     pub fn set_redundancy_buffer(&mut self, redundancy_buffer: u8) -> Result<()> {
         require!(
-            redundancy_buffer > 0 && redundancy_buffer <= 8,
+            (1..=MAX_REDUNDANCY_BUFFER).contains(&redundancy_buffer),
             MolphaError::InvalidRedundancyBuffer
         );
         require!(
@@ -513,6 +516,21 @@ impl RegistryBuilder<'_> {
         Ok(slot)
     }
 
+    /// Put the Molpha signer in the reserved provider slot 0.
+    pub fn insert_molpha_signer(&mut self, provider: Pubkey, key: SignerXy) -> Result<()> {
+        let base = self.node_count();
+        if self.provider_count() == 0 {
+            require!(base < self.members.len(), MolphaError::NodeCapExceeded);
+            self.header.provider_count = 1;
+        }
+        require!(
+            self.members[base].is_vacant(),
+            MolphaError::MolphaSignerAlreadyRegistered
+        );
+        self.members[base] = RegistryMember::new(provider, key);
+        Ok(())
+    }
+
     /// Replace a member's key. The member keeps its slot. Returns its signer bit.
     pub fn replace_key(&mut self, account: Pubkey, key: SignerXy) -> Result<usize> {
         let index = self.record_index(account)?;
@@ -534,6 +552,11 @@ impl RegistryBuilder<'_> {
         let base = self.node_count();
         require!(index >= base, MolphaError::ProviderNotInRegistry);
         let slot = index - base;
+        // Every mirror needs its signature to sync. Its key can rotate.
+        require!(
+            slot >= FIRST_PROVIDER_SLOT,
+            MolphaError::MolphaSignerNotRemovable
+        );
         self.members[index] = RegistryMember::VACANT;
         let mut count = self.provider_count();
         while count > 0 && self.members[base + count - 1].is_vacant() {

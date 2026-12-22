@@ -269,7 +269,7 @@ fn the_endpoint_kind_must_match_the_account_registered() {
     let provider_ix = p.register_provider_ix(&authority.pubkey(), &args);
     let node_ix = p.register_node_ix(&authority.pubkey(), &args, &p.authority.pubkey());
     // `node` and `provider` in `RegisterNode`'s account order.
-    let (node_slot, provider_slot) = (6, 7);
+    let (node_slot, provider_slot) = (9, 10);
     assert_eq!(
         node_ix.accounts[node_slot].pubkey,
         pda::node(&authority.pubkey())
@@ -780,6 +780,8 @@ fn a_provider_and_a_node_cannot_use_each_others_account_slot() {
         registry_state: pda::registry_state(),
         current_registry: pda::registry(version),
         new_registry: pda::registry(version + 1),
+        registry_head: pda::registry_head(),
+        new_registry_root: pda::registry_root(version + 1),
         node: None,
         provider: Some(p.providers[index].pda),
         key_x_claim: pda::key_x_claim_for(&proof.new_public_key_compressed),

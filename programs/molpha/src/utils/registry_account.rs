@@ -6,9 +6,9 @@
 //! as many instructions as it needs, and the publishing instruction brings it to its final size.
 
 use anchor_lang::prelude::*;
-use anchor_lang::system_program::{self, Allocate, Assign, CreateAccount, Transfer};
+use anchor_lang::system_program::{self, Transfer};
 
-use crate::{error::MolphaError, state::Registry};
+use crate::{error::MolphaError, state::Registry, utils::pda_account::create_pda};
 
 /// Bytes an account may grow by within one top-level instruction, CPIs included.
 pub const MAX_GROWTH_PER_INSTRUCTION: usize = 10_240;
@@ -97,47 +97,16 @@ impl RegistryAllocation<'_, '_> {
     }
 
     fn create(&self, space: usize) -> Result<()> {
-        let version = self.version.to_le_bytes();
-        let seeds: &[&[u8]] = &[Registry::SEED_PREFIX, version.as_ref(), &[self.bump]];
-        let signer = &[seeds];
-        let program = self.system_program.key();
-
-        if self.account.lamports() == 0 {
-            return system_program::create_account(
-                CpiContext::new_with_signer(
-                    program,
-                    CreateAccount {
-                        from: self.payer.clone(),
-                        to: self.account.clone(),
-                    },
-                    signer,
-                ),
-                Rent::get()?.minimum_balance(space),
-                space as u64,
-                &crate::ID,
-            );
-        }
-        // Anyone can send lamports to the address ahead of time, and `create_account` refuses an
-        // account that holds any. Allocate and assign it instead; `fund_rent` tops it up.
-        system_program::allocate(
-            CpiContext::new_with_signer(
-                program,
-                Allocate {
-                    account_to_allocate: self.account.clone(),
-                },
-                signer,
-            ),
-            space as u64,
-        )?;
-        system_program::assign(
-            CpiContext::new_with_signer(
-                program,
-                Assign {
-                    account_to_assign: self.account.clone(),
-                },
-                signer,
-            ),
-            &crate::ID,
+        create_pda(
+            self.account,
+            self.payer,
+            self.system_program,
+            space,
+            &[
+                Registry::SEED_PREFIX,
+                &self.version.to_le_bytes(),
+                &[self.bump],
+            ],
         )
     }
 

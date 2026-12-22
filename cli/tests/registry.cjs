@@ -104,3 +104,37 @@ test("whatever is already allocated for the next version counts", () => {
   // An account already larger than needed is shrunk by the publishing instruction.
   assert.equal(registryExtendsNeeded(100, registrySpace(256)), 0);
 });
+
+test("the admission delay in force follows the program: a lower one applies only once due", () => {
+  const { admissionDelayAt } = require("../dist/lib/registry");
+  assert.equal(admissionDelayAt(null, 100), 0);
+  const policy = (delaySeconds, nextDelaySeconds, nextEffectiveAt) => ({
+    delaySeconds,
+    nextDelaySeconds,
+    nextEffectiveAt,
+  });
+  assert.equal(admissionDelayAt(policy(60, 0, 0), 1e9), 60);
+  assert.equal(admissionDelayAt(policy(60, 5, 200), 199), 60);
+  assert.equal(admissionDelayAt(policy(60, 5, 200), 200), 5);
+  assert.equal(admissionDelayAt(policy(60, 0, 200), 200), 0);
+});
+
+test("the registry head and root addresses are the ones the program derives", () => {
+  const { PublicKey } = require("@solana/web3.js");
+  const { registryRootAccounts } = require("../dist/lib/registry");
+  const programId = new PublicKey(Buffer.alloc(32, 7));
+  const find = (...seeds) =>
+    PublicKey.findProgramAddressSync(
+      seeds.map((s) => Buffer.from(s)),
+      programId,
+    )[0].toBase58();
+  const { registryHead, newRegistryRoot } = registryRootAccounts(
+    programId,
+    0x01020304,
+  );
+  assert.equal(registryHead.toBase58(), find("molpha_registry_head"));
+  assert.equal(
+    newRegistryRoot.toBase58(),
+    find("molpha_registry_root", [4, 3, 2, 1]),
+  );
+});

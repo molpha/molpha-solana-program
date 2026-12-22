@@ -5,6 +5,13 @@ import { u32Le, u64Le } from "./utils";
 export const PROTOCOL_CONFIG_SEED = Buffer.from("molpha_config");
 export const REGISTRY_STATE_SEED = Buffer.from("molpha_registry");
 export const REGISTRY_SEED = Buffer.from("molpha_registry");
+/** The root chain's head. Mirrors and nodes read this address. */
+export const REGISTRY_HEAD_SEED = Buffer.from("molpha_registry_head");
+/** `RegistryRoot` seed prefix: `[REGISTRY_ROOT_SEED, version_u32_le]`. */
+export const REGISTRY_ROOT_SEED = Buffer.from("molpha_registry_root");
+export const ADMISSION_POLICY_SEED = Buffer.from("molpha_admission");
+/** `PendingAddition` seed prefix: `[PENDING_ADDITION_SEED, x]`. */
+export const PENDING_ADDITION_SEED = Buffer.from("molpha_pending");
 /** Permanent owner-keyed node identity and reward account. */
 export const NODE_SEED = Buffer.from("molpha_node");
 /** `KeyXClaim` seed prefix: `[KEY_X_CLAIM_SEED, x]`, the x coordinate of a node or provider key. */
@@ -61,6 +68,38 @@ export function findRegistryPda(
 ): [PublicKey, number] {
   return PublicKey.findProgramAddressSync(
     [REGISTRY_SEED, u32Le(version)],
+    programId,
+  );
+}
+
+export function findRegistryHeadPda(programId: PublicKey): [PublicKey, number] {
+  return PublicKey.findProgramAddressSync([REGISTRY_HEAD_SEED], programId);
+}
+
+export function findRegistryRootPda(
+  programId: PublicKey,
+  version: number,
+): [PublicKey, number] {
+  return PublicKey.findProgramAddressSync(
+    [REGISTRY_ROOT_SEED, u32Le(version)],
+    programId,
+  );
+}
+
+export function findAdmissionPolicyPda(
+  programId: PublicKey,
+): [PublicKey, number] {
+  return PublicKey.findProgramAddressSync([ADMISSION_POLICY_SEED], programId);
+}
+
+/** The pending record of a member waiting out the admission delay, by its key's x coordinate. */
+export function findPendingAdditionPda(
+  programId: PublicKey,
+  x: Uint8Array,
+): [PublicKey, number] {
+  if (x.length !== 32) throw new Error("x coordinate must be 32 bytes");
+  return PublicKey.findProgramAddressSync(
+    [PENDING_ADDITION_SEED, Buffer.from(x)],
     programId,
   );
 }

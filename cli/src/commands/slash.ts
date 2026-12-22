@@ -19,7 +19,12 @@ import {
 import { fetchAccountOrNull } from "../lib/accounts";
 import { getCliContext } from "../lib/client";
 import { withOffenceCoalitionKeys } from "../lib/coalition";
-import { fetchRegistry, registryExtendInstructions } from "../lib/registry";
+import {
+  currentRegistryVersion,
+  fetchRegistry,
+  registryExtendInstructions,
+  registryRootAccounts,
+} from "../lib/registry";
 import {
   findEpochPda,
   findNodeDepositVault,
@@ -130,6 +135,7 @@ async function sendSlashOffence(
       evidenceRegistry,
       currentRegistry,
       newRegistry,
+      ...registryRootAccounts(ctx.programId, currentVersion + 1),
       punishmentCase,
       nodeDepositVault: findNodeDepositVault(ctx.programId, config.usdcMint),
       treasury: findTreasuryAta(ctx.programId, config.usdcMint),
@@ -163,7 +169,8 @@ async function sendSlashOffence(
     offence,
     evidenceHash: bytesToHex(evidenceHash),
     punishmentCase: punishmentCase.toBase58(),
-    registryVersion: currentVersion + 1,
+    // Unchanged when every guilty node had already left the registry.
+    registryVersion: await currentRegistryVersion(ctx.program),
     remainingAccounts: remaining.map((entry) => entry.pubkey.toBase58()),
   });
 }

@@ -1,3 +1,4 @@
+pub mod admission;
 pub mod delegate;
 pub mod epoch;
 pub mod feed;
@@ -9,12 +10,14 @@ pub mod protocol_config;
 pub mod provider;
 pub mod punishment_case;
 pub mod registry;
+pub mod registry_head;
 pub mod registry_state;
 pub mod slashing;
 pub mod subscription;
 pub mod ticket;
 
 pub use crate::utils::slash::{attestation_hash, canonical_pair};
+pub use admission::*;
 pub use delegate::*;
 pub use epoch::*;
 pub use feed::*;
@@ -26,6 +29,7 @@ pub use protocol_config::*;
 pub use provider::*;
 pub use punishment_case::*;
 pub use registry::*;
+pub use registry_head::*;
 pub use registry_state::*;
 pub use slashing::*;
 pub use subscription::*;

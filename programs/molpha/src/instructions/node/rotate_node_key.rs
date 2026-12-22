@@ -9,7 +9,7 @@ use crate::{
     events::{NodeKeyRotated, ProviderKeyRotated},
     state::{
         compressed_key_x, KeyXClaim, Node, NodeStatus, ProtocolConfig, Provider, ProviderStatus,
-        Registry, RegistryState, RegistryTransition,
+        Registry, RegistryHead, RegistryRoot, RegistryState, RegistryTransition,
     },
     utils::rotation_error,
 };
@@ -67,11 +67,15 @@ pub fn rotate_node_key(ctx: Context<RotateNodeKey>, proof: KeyRotationProof) -> 
         &RegistryTransition {
             current: &ctx.accounts.current_registry,
             next: &ctx.accounts.new_registry,
+            head: &ctx.accounts.registry_head,
+            root: &ctx.accounts.new_registry_root,
             payer: &ctx.accounts.node_owner,
             system_program: &ctx.accounts.system_program,
             grace_active_until,
+            min_signatures: ctx.accounts.protocol_config.min_signers,
             now,
             bump: ctx.bumps.new_registry,
+            root_bump: ctx.bumps.new_registry_root,
         },
         member_key,
         new_key,
@@ -146,6 +150,18 @@ pub struct RotateNodeKey<'info> {
         bump,
     )]
     pub new_registry: UncheckedAccount<'info>,
+
+    /// CHECK: the root chain's head; the handler checks its owner and type.
+    #[account(mut, seeds = [RegistryHead::SEED_PREFIX], bump)]
+    pub registry_head: UncheckedAccount<'info>,
+
+    /// CHECK: the next version's root, which the handler creates once the chain has started.
+    #[account(
+        mut,
+        seeds = [RegistryRoot::SEED_PREFIX, registry_state.next_version.to_le_bytes().as_ref()],
+        bump,
+    )]
+    pub new_registry_root: UncheckedAccount<'info>,
 
     /// The node whose key rotates; omit it when a provider rotates.
     #[account(

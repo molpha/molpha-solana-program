@@ -52,11 +52,13 @@ const UNSOLICITED_REGISTRY_NODES: usize = ROUND_SIGNER_COUNT + MAX_UNSOLICITED_I
 /// vault per guilty node would halve this number. Both attestations carry their own duty fields
 /// and 64-byte coalition keys (which cost three signers against the unkeyed 10), so the args are
 /// as large as commitment reuse and the limit matches it.
-const MAX_LEGACY_EQUIVOCATION: usize = 7;
+///
+/// The root chain's head and the new version's root cost two more, so 5 rather than 7.
+const MAX_LEGACY_EQUIVOCATION: usize = 5;
 
 /// Same ceiling for `slash_offence` (commitment reuse), whose two full attestations make its args
 /// the largest pair-offence encoding.
-const MAX_LEGACY_COMMITMENT_REUSE: usize = 7;
+const MAX_LEGACY_COMMITMENT_REUSE: usize = 5;
 
 /// Solana's per-transaction maximum, which the harness requests for every transaction.
 const MAX_COMPUTE_UNITS: u64 = 1_400_000;
@@ -386,7 +388,7 @@ fn unsolicited_signing_with_20_round_signers_and_max_intruders_executes() {
 ///
 /// Pinned as a count so that adding an account to a punishment shows up here too: a lookup table
 /// absorbs it, but it still costs a byte and still has to be in the table.
-const EQUIVOCATION_LOOKUP_ACCOUNTS: usize = 10;
+const EQUIVOCATION_LOOKUP_ACCOUNTS: usize = 12;
 
 /// A full production round is 18 signatures required plus a 2-node buffer. Punishing all 20 does
 /// not fit a legacy packet, and this is the transaction a reporter would actually broadcast.

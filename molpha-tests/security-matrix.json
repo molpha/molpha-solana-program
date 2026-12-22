@@ -4,14 +4,16 @@
   "measurement": "Reviewed security obligations, exact regression references, all production Rust source hashes, Anchor account contexts, and production-used MolphaError dispositions. This is not instrumented SBF branch coverage.",
   "source_inventory": {
     "programs/molpha/src/allocator.rs": "80ad091aaa11d809e0d2bb94cf7a87c7e6acaaf4562a3cd90a8e78a2359dd95d",
-    "programs/molpha/src/error.rs": "dbb307513d95c5f0ecacda34cf11837c49b8b3def0ab5372603f8ff2bc8a0158",
-    "programs/molpha/src/events.rs": "67fe603506355a9d347ba68c0dc74c9a4acdc7abbaf2e4fa88ac1d8d93c321e5",
+    "programs/molpha/src/error.rs": "845dfea66419842f00fe6bd60c7e4511a3d477e36a2e034b685e1d39880eca65",
+    "programs/molpha/src/events.rs": "9ff9643ec0ddb1db742523241c7bf2c07fafc87cccfab113efa1c1fa48667471",
     "programs/molpha/src/instructions/admin/add_plan.rs": "82b5d76143bbfe5d8cde7bc42f70774784209d91b3d81514692764b5ab0879ab",
-    "programs/molpha/src/instructions/admin/initialize.rs": "3773884a48e64fe256dd8835ac6f5184ae706ad5b0d13824854e6ec703c759ce",
-    "programs/molpha/src/instructions/admin/mod.rs": "d25083e14189540af942570bbc1b6825730883af83faf1de301fa5bcab5493b7",
-    "programs/molpha/src/instructions/admin/update_config.rs": "c0f7c6d444b9d574528403f1043d771cc117eb185af6e931112f202375f026e9",
+    "programs/molpha/src/instructions/admin/init_registry_head.rs": "676cf744dd403bf30754e0e2dee06cea229a1d61bda0c5e09e38b22d0dda4308",
+    "programs/molpha/src/instructions/admin/initialize.rs": "b9852661a4444e39d8551706f35ee8c742c20436140fd17ee02a3f05c307d2cb",
+    "programs/molpha/src/instructions/admin/mod.rs": "3d94dd02a4279618f17d60a65ec0908027764ec40e3bfc0fde80a23681050918",
+    "programs/molpha/src/instructions/admin/set_admission_delay.rs": "05842a3a028c85c92427833ada528a012208aa9ae578a971d70a2c9a0d84b537",
+    "programs/molpha/src/instructions/admin/update_config.rs": "4f67d43529f4d1490104bb22e66c20543ae445f08988741c8ff0092b5fdf3382",
     "programs/molpha/src/instructions/admin/update_plan.rs": "61b5a10af8061ba487f3d8f35fccacf854ab8095ec3703e35099037801c803d7",
-    "programs/molpha/src/instructions/admin/update_registry_policy.rs": "f52d59ca01b6f3a6f9e88004d2c534b40be3d6cf5bbc9759f4fe582df249a066",
+    "programs/molpha/src/instructions/admin/update_registry_policy.rs": "9f7aa814199f8c67c7fa6f91a6fab72baff8d8636c01d1849b1c1baa103598a9",
     "programs/molpha/src/instructions/delegate/add_delegate.rs": "db0e4ff61040ea9ebf195c34b9ff6613981b4742b9992498c7977330a975cc39",
     "programs/molpha/src/instructions/delegate/mod.rs": "2b10e43e44d17af9ee9ebcab6468496e67332c5e8a919615287a315827fe6e8c",
     "programs/molpha/src/instructions/delegate/remove_delegate.rs": "4a74e53982db0c8a11f8fa16fc985fab8c33d95d2a8d62eae5067fa1e5dfbcf1",
@@ -26,36 +28,41 @@
     "programs/molpha/src/instructions/gateway/mod.rs": "b38f74ed3eea368132db5629cc1bd4f07ac2ce3721c9d9938f9f4b664335e655",
     "programs/molpha/src/instructions/gateway/register_gateway.rs": "5a4844be746dbadaacaeff01800ed92e5e82658f33cade189737edb589a72ff4",
     "programs/molpha/src/instructions/mod.rs": "69da89bacbaf4076aa9258b282e0c48af7008e228ea11bd9af89c4ad2d9b176e",
+    "programs/molpha/src/instructions/node/activate_addition.rs": "a5753f23e5fe08959186c829f5ebdfca71bad218eebf43e37008db717b9a14d4",
+    "programs/molpha/src/instructions/node/cancel_addition.rs": "29134ba6f9214fc241433661371644e7aef497bc47fc213990de6875ad7e5eda",
     "programs/molpha/src/instructions/node/claim_node_rewards.rs": "2e477c567d319bba5c2a9cf9aec35453a739c4e601e8c12dfb2d2efd9869cfae",
-    "programs/molpha/src/instructions/node/deactivate_node.rs": "301946ba721aabb16a08df42862942012d227446463c81b81de8ed9ea36aa0d5",
-    "programs/molpha/src/instructions/node/mod.rs": "378bad218e10ef85f1ca42535e42e617af1fec3dbb7acdde655a4fca6b7a47c8",
-    "programs/molpha/src/instructions/node/register_node.rs": "c98bafaa1049ba26566ee91b2f6da60ad75d0f9da686aa6bc7b30b3969bd3f25",
-    "programs/molpha/src/instructions/node/reinstate_node.rs": "a576a3c52a090de25cf89aee9c444f019491277de22418ea36c4f4a432ff11bf",
-    "programs/molpha/src/instructions/node/rotate_node_key.rs": "8362a0609d02290bd312e19bd4e9fd9c72a41ac91e5133ed4e03b575ef14b82b",
+    "programs/molpha/src/instructions/node/deactivate_node.rs": "3fe66fb954ad4d00b27ffec8c81518db0fcbd4adc11adad73f4d98bb6165dabd",
+    "programs/molpha/src/instructions/node/mod.rs": "89d10610312874e159ff58cf8ad5cd1aca08d3f8d3d483770478d44ab7b2df2f",
+    "programs/molpha/src/instructions/node/register_molpha_signer.rs": "fc3effdc8555b77d4c20f75f85a011e443b48ee9a8073be9edcd7cce5aa4d9d3",
+    "programs/molpha/src/instructions/node/register_node.rs": "b136a98fb103e76b2f8b68fd2db63d1b091aceb90fb333fa4495899a9db44ccd",
+    "programs/molpha/src/instructions/node/reinstate_node.rs": "9ff57a16ae5ea96c88840aa04236319783d78b85805dac01a1ded6b2e6c18703",
+    "programs/molpha/src/instructions/node/rotate_node_key.rs": "181f1a9a891adc6e4bbfe403169486ba476898e4431b741bdcc35de85d9ad433",
     "programs/molpha/src/instructions/node/update_node_endpoint.rs": "0965806ff0f261bb7ceb13d1185227c7622c03e35f53a4e3a1a26ff8b63ef987",
     "programs/molpha/src/instructions/node/withdraw_node_deposit.rs": "c5892b7c873ae8aa5e592379fa8de5fa540e3370399936faf114f0d8b9ca46e7",
     "programs/molpha/src/instructions/revenue/mod.rs": "67a32c449970f4f358ba4ad8723fde93ba4a04227aea9d4e9e62c8f65b5d8bd2",
     "programs/molpha/src/instructions/revenue/sweep_treasury_revenue.rs": "71a4d40c7008a1e5fed0b253453c29d900e079e5dd980cb76348d40701f09725",
     "programs/molpha/src/instructions/revenue/withdraw_protocol_reserve.rs": "827855ffe05b8488a300cd2dfebfc17d909ae9c8c7b3e993a30e24f1e726e633",
-    "programs/molpha/src/instructions/slash_offence.rs": "206f141e60d49fbb2652dd9010ca00dc642609a27fccd0ee0648c18bb80c116c",
+    "programs/molpha/src/instructions/slash_offence.rs": "5314e9fbb498ae324bbf88891f259159cdc64cc4f428d1473de2da53d89309a5",
     "programs/molpha/src/instructions/submit_attestation.rs": "c04fb729b07fa6b396e23c1122e62b5d2bc99129112eb7237c3ae90294615115",
     "programs/molpha/src/instructions/subscriptions/extend_subscription.rs": "448bb06243408d83837e8157884a3752d1195bb47a2f7dce7f3c354691676927",
     "programs/molpha/src/instructions/subscriptions/mod.rs": "7be25b09b9a98109e418f4720bebcef8a60faa4d48f420cad2977fb1c0a566fa",
     "programs/molpha/src/instructions/subscriptions/subscribe.rs": "c40193f248318030c3742267a973569e7cd2f7937fb3d0a226d7533442c8ba5e",
-    "programs/molpha/src/lib.rs": "65412ba00298c812d58de76d40b6147909bacedd839c190a9a26f0fb739af8ec",
+    "programs/molpha/src/lib.rs": "79a9d58cbc158a9083386845fb77b15aa556570bc253c2924258bb464f1d5ec9",
+    "programs/molpha/src/state/admission.rs": "2ff368583bba0158eada22c0d0f1f3a83a5aa2dee55873897bc0b7a4d56791d3",
     "programs/molpha/src/state/delegate.rs": "59476ae4f790297b0ae94f2567fb70f9ec3bbb6c982b7cfaf940c5d053853f8e",
     "programs/molpha/src/state/epoch.rs": "ee208ae220a6d30df77b9ebd8d68289fe865e8b4d98fdc3961c454d02d22e54c",
     "programs/molpha/src/state/feed.rs": "192996de1fb72ceb2560c3826ccfe9ac46d46c27b3ed4dfdf1ec5ddd7656c08e",
     "programs/molpha/src/state/gateway.rs": "feb253eb22091f4ca833fcefdaffbdb9053cd5806e2d812b90547f20c0f07067",
     "programs/molpha/src/state/key_x_claim.rs": "91758a26862f359334bee92b9208d148e2fa495213935cea2a65cc9c45796515",
-    "programs/molpha/src/state/mod.rs": "6444cf816325712cbb808403d63bd7ba53fef0656888942fe98ce4a8c1098b44",
-    "programs/molpha/src/state/node.rs": "652b30296835d6a4b8438f0f922cd771a44961663e0a86b49160a05e66cfc2c6",
+    "programs/molpha/src/state/mod.rs": "f2d6b17396c69b9099dd564e7179955b6871fdacf671ba9ff4501f40e2a41cc7",
+    "programs/molpha/src/state/node.rs": "ac53aa61089560fc8385ae258fbe981516733635011325483bff3b9ff535a985",
     "programs/molpha/src/state/plan.rs": "886fffcb3af4559dff71d4bb7f67a83afd4fe4b94b78055b7d0954110e5a1916",
     "programs/molpha/src/state/protocol_config.rs": "95b13e0e80a178535dd1fb4dd577548ad29a2161018eaa86644faf7f60f9060d",
-    "programs/molpha/src/state/provider.rs": "70bf3c04b09746d2b4ed6e607a4e61fbe018ec4418c1b307b392bdef15eee353",
+    "programs/molpha/src/state/provider.rs": "5ba311fedecc0f3d2760bf095368332fca0b614e9b9fe083f4087755992b891f",
     "programs/molpha/src/state/punishment_case.rs": "b89ea6aad5dc61b3123e345951774bca6fb64d458361abf37bb27752e73982fa",
-    "programs/molpha/src/state/registry.rs": "560a3c1ab3bbbb2dbb156c8fb43a03a277bf0533d55b2ef3d4ef390b5ebeacac",
-    "programs/molpha/src/state/registry_state.rs": "1c838bb92b0b2d53affc19b1862b2933d2371deea0881a647a05cd47eff1bcbc",
+    "programs/molpha/src/state/registry.rs": "a8d3b642a86c6a6bec64789937dcf0c53dc8802c82ea9cf4c28ff8abf4608436",
+    "programs/molpha/src/state/registry_head.rs": "49ed0bd62e29a066dec0e6e4fe6191d57ee49b87a31646856bea59d0777b5483",
+    "programs/molpha/src/state/registry_state.rs": "e1ec5d2e6a7398b50a096065277d75fcef91477d2f12ce5b4dbf7315391912f2",
     "programs/molpha/src/state/slashing/commitment_reuse.rs": "b522dcff5b148cf760bfb624eb774f7a8dd76a8abea679dcca20f86de6895ee9",
     "programs/molpha/src/state/slashing/equivocation.rs": "c2c996fd31cf686de9288aaeee2345013d5439717009688dceb1572e4bad28e4",
     "programs/molpha/src/state/slashing/inactivity.rs": "6c423024b3c2db0a72b28fc3d3624239ef5f9e3f3428edcf9664eec6cee7db7f",
@@ -67,8 +74,9 @@
     "programs/molpha/src/state/ticket.rs": "4af94a7437069e272ceaa10e6e3db7bbb19f88faf4afc53294cbc64b6fb11ff8",
     "programs/molpha/src/utils/attestation.rs": "5d37acf1f3cba1962f257b0c17a464cff77d0d7fe36a888c6e2715ba3ff31d6c",
     "programs/molpha/src/utils/ed25519.rs": "3cf01e14d4bc3f8c8caf983557b7410e7837671cf18736be77346caa8ab52b4b",
-    "programs/molpha/src/utils/mod.rs": "c27db791d1f46aecee48519666a5e243f04b4fd5ef343d6cf42fe06234aec2a7",
-    "programs/molpha/src/utils/registry_account.rs": "984d2d4403f436b5cbff829d6d298cf41c072ce4d1e0bc46532bdc59afa96aa5",
+    "programs/molpha/src/utils/mod.rs": "0a2c8cc16bdbaa7719f6e1bb7efff98af7b8308ad9c43661f6f1ce858d2e235f",
+    "programs/molpha/src/utils/pda_account.rs": "1b388875b98f4aee4c7a11eeadb045012e7a453872055a8916dcb0c1cf0de60b",
+    "programs/molpha/src/utils/registry_account.rs": "2c89f38eece8bcf0eaa5351fff1341972ad90e1dc1ee059383166650d6e25a43",
     "programs/molpha/src/utils/signing_key.rs": "fb8a1e43f46b826c1fe1a3620bf7be6e23d63175b73793fa0b5f3c289e64f5cb",
     "programs/molpha/src/utils/slash.rs": "c02dee15b30073d3d3f50c2278048c51b36ae8331969525798ec9c92efb7cc21",
     "programs/molpha/src/utils/time.rs": "a5d510a15bb84e1ac66da14a8a7ae627cd33489f019cd0b7fe0d0e6a7e1041ef"
@@ -188,6 +196,28 @@
             "protocol_config::config_accepts_inclusive_boundaries_and_zero_optional_economics"
           ],
           "rationale": "The listed exact regression exercises this obligation through the compiled SBF program and pins its accepted state or rejection."
+        },
+        {
+          "id": "MOLPHA-IX-UPDATE-CONFIG-004",
+          "category": "account_constraints",
+          "behavior": "the head and the new root are pinned addresses",
+          "relevant_errors": [],
+          "disposition": "covered",
+          "tests": [
+            "registry_sync::a_version_cannot_be_published_around_the_chain"
+          ],
+          "rationale": "The listed exact regression exercises this obligation through the compiled SBF program and pins its accepted state or rejection."
+        },
+        {
+          "id": "MOLPHA-IX-UPDATE-CONFIG-005",
+          "category": "state_transitions",
+          "behavior": "a new min_signers publishes a version, other settings do not",
+          "relevant_errors": [],
+          "disposition": "covered",
+          "tests": [
+            "registry_sync::a_new_min_signers_publishes_a_version_and_other_settings_do_not"
+          ],
+          "rationale": "The listed exact regression exercises this obligation through the compiled SBF program and pins its accepted state or rejection."
         }
       ]
     },
@@ -305,6 +335,67 @@
             "security_regressions::node_registration_requires_both_deposit_accounts_without_leaving_rent_accounts"
           ],
           "rationale": "The exact regression forces the named late failure or defensive boundary through SBF and asserts full transaction rollback or the pinned guard."
+        },
+        {
+          "id": "MOLPHA-IX-REGISTER-NODE-009",
+          "category": "authorization",
+          "behavior": "the admission delay cannot be skipped",
+          "relevant_errors": [
+            "PendingAdditionMismatch"
+          ],
+          "disposition": "covered",
+          "tests": [
+            "registry_sync::a_delayed_member_waits_and_then_anyone_activates_it",
+            "registry_sync::without_a_delay_a_registration_publishes_at_once"
+          ],
+          "rationale": "The listed exact regression exercises this obligation through the compiled SBF program and pins its accepted state or rejection."
+        },
+        {
+          "id": "MOLPHA-IX-REGISTER-NODE-010",
+          "category": "state_transitions",
+          "behavior": "a waiting member is in no registry version and can do nothing else",
+          "relevant_errors": [
+            "NodeNotActive",
+            "NodeNotFrozen"
+          ],
+          "disposition": "covered",
+          "tests": [
+            "registry_sync::a_waiting_member_can_do_nothing_else"
+          ],
+          "rationale": "The listed exact regression exercises this obligation through the compiled SBF program and pins its accepted state or rejection."
+        },
+        {
+          "id": "MOLPHA-IX-REGISTER-NODE-011",
+          "category": "limits",
+          "behavior": "a delayed registration fits a legacy packet",
+          "relevant_errors": [],
+          "disposition": "covered",
+          "tests": [
+            "registry_sync::a_delayed_registration_fits_a_legacy_packet"
+          ],
+          "rationale": "The listed exact regression exercises this obligation through the compiled SBF program and pins its accepted state or rejection."
+        },
+        {
+          "id": "MOLPHA-IX-REGISTER-NODE-012",
+          "category": "state_transitions",
+          "behavior": "every version extends the root chain",
+          "relevant_errors": [],
+          "disposition": "covered",
+          "tests": [
+            "registry_sync::a_mirror_follows_every_way_a_version_is_published"
+          ],
+          "rationale": "The listed exact regression exercises this obligation through the compiled SBF program and pins its accepted state or rejection."
+        },
+        {
+          "id": "MOLPHA-IX-REGISTER-NODE-013",
+          "category": "account_constraints",
+          "behavior": "the head and the new root are pinned addresses",
+          "relevant_errors": [],
+          "disposition": "covered",
+          "tests": [
+            "registry_sync::a_version_cannot_be_published_around_the_chain"
+          ],
+          "rationale": "The listed exact regression exercises this obligation through the compiled SBF program and pins its accepted state or rejection."
         }
       ]
     },
@@ -354,6 +445,64 @@
           "disposition": "covered",
           "tests": [
             "providers::ejecting_publishes_a_version_without_the_provider_and_nothing_else"
+          ],
+          "rationale": "The listed exact regression exercises this obligation through the compiled SBF program and pins its accepted state or rejection."
+        },
+        {
+          "id": "MOLPHA-IX-DEACTIVATE-NODE-004",
+          "category": "state_transitions",
+          "behavior": "every version extends the root chain",
+          "relevant_errors": [],
+          "disposition": "covered",
+          "tests": [
+            "registry_sync::a_mirror_follows_every_way_a_version_is_published"
+          ],
+          "rationale": "The listed exact regression exercises this obligation through the compiled SBF program and pins its accepted state or rejection."
+        },
+        {
+          "id": "MOLPHA-IX-DEACTIVATE-NODE-005",
+          "category": "account_constraints",
+          "behavior": "the head and the new root are pinned addresses",
+          "relevant_errors": [],
+          "disposition": "covered",
+          "tests": [
+            "registry_sync::a_version_cannot_be_published_around_the_chain"
+          ],
+          "rationale": "The listed exact regression exercises this obligation through the compiled SBF program and pins its accepted state or rejection."
+        },
+        {
+          "id": "MOLPHA-IX-DEACTIVATE-NODE-006",
+          "category": "authorization",
+          "behavior": "the Molpha signer cannot leave",
+          "relevant_errors": [
+            "MolphaSignerNotRemovable"
+          ],
+          "disposition": "covered",
+          "tests": [
+            "registry_sync::the_molpha_signer_rotates_but_never_leaves"
+          ],
+          "rationale": "The listed exact regression exercises this obligation through the compiled SBF program and pins its accepted state or rejection."
+        },
+        {
+          "id": "MOLPHA-IX-DEACTIVATE-NODE-007",
+          "category": "limits",
+          "behavior": "a full registry publishes with a root on the default heap",
+          "relevant_errors": [],
+          "disposition": "covered",
+          "tests": [
+            "registry_sync::a_full_registry_still_publishes_with_a_root",
+            "registry_sync::the_root_chain_costs_a_bounded_amount_of_compute"
+          ],
+          "rationale": "The listed exact regression exercises this obligation through the compiled SBF program and pins its accepted state or rejection."
+        },
+        {
+          "id": "MOLPHA-IX-DEACTIVATE-NODE-008",
+          "category": "account_constraints",
+          "behavior": "a pre-funded root address does not block publishing",
+          "relevant_errors": [],
+          "disposition": "covered",
+          "tests": [
+            "registry_sync::a_prefunded_root_address_does_not_block_publishing"
           ],
           "rationale": "The listed exact regression exercises this obligation through the compiled SBF program and pins its accepted state or rejection."
         }
@@ -524,6 +673,28 @@
             "security_regressions::registry_snapshot_content_survives_hole_reuse_and_key_rotation"
           ],
           "rationale": "The listed exact regression exercises this obligation through the compiled SBF program and pins its accepted state or rejection."
+        },
+        {
+          "id": "MOLPHA-IX-ROTATE-NODE-KEY-009",
+          "category": "state_transitions",
+          "behavior": "every version extends the root chain",
+          "relevant_errors": [],
+          "disposition": "covered",
+          "tests": [
+            "registry_sync::a_mirror_follows_every_way_a_version_is_published"
+          ],
+          "rationale": "The listed exact regression exercises this obligation through the compiled SBF program and pins its accepted state or rejection."
+        },
+        {
+          "id": "MOLPHA-IX-ROTATE-NODE-KEY-010",
+          "category": "account_constraints",
+          "behavior": "the head and the new root are pinned addresses",
+          "relevant_errors": [],
+          "disposition": "covered",
+          "tests": [
+            "registry_sync::a_version_cannot_be_published_around_the_chain"
+          ],
+          "rationale": "The listed exact regression exercises this obligation through the compiled SBF program and pins its accepted state or rejection."
         }
       ]
     },
@@ -586,6 +757,31 @@
             "node_registry::update_registry_policy_rejects_a_no_op_change",
             "node_registry::update_registry_policy_rejects_a_version_that_is_not_the_next_one",
             "node_registry::update_registry_policy_rejects_a_caller_that_is_not_the_authority"
+          ],
+          "rationale": "The listed exact regression exercises this obligation through the compiled SBF program and pins its accepted state or rejection."
+        },
+        {
+          "id": "MOLPHA-IX-UPDATE-REGISTRY-POLICY-002",
+          "category": "account_constraints",
+          "behavior": "the head and the new root are pinned addresses",
+          "relevant_errors": [],
+          "disposition": "covered",
+          "tests": [
+            "registry_sync::a_version_cannot_be_published_around_the_chain"
+          ],
+          "rationale": "The listed exact regression exercises this obligation through the compiled SBF program and pins its accepted state or rejection."
+        },
+        {
+          "id": "MOLPHA-IX-UPDATE-REGISTRY-POLICY-003",
+          "category": "state_transitions",
+          "behavior": "an anchored buffer change waits for the next version",
+          "relevant_errors": [
+            "InvalidRedundancyBuffer",
+            "RegistryPolicyUnchanged"
+          ],
+          "disposition": "covered",
+          "tests": [
+            "registry_sync::a_redundancy_buffer_change_waits_for_the_next_version"
           ],
           "rationale": "The listed exact regression exercises this obligation through the compiled SBF program and pins its accepted state or rejection."
         }
@@ -2030,6 +2226,39 @@
             "security_regressions::late_slashing_bounty_cpi_failure_restores_victims_registry_case_and_custody"
           ],
           "rationale": "The exact regression forces the named late failure or defensive boundary through SBF and asserts full transaction rollback or the pinned guard."
+        },
+        {
+          "id": "MOLPHA-IX-SLASH-OFFENCE-015",
+          "category": "state_transitions",
+          "behavior": "every version extends the root chain",
+          "relevant_errors": [],
+          "disposition": "covered",
+          "tests": [
+            "registry_sync::a_mirror_follows_every_way_a_version_is_published"
+          ],
+          "rationale": "The listed exact regression exercises this obligation through the compiled SBF program and pins its accepted state or rejection."
+        },
+        {
+          "id": "MOLPHA-IX-SLASH-OFFENCE-016",
+          "category": "account_constraints",
+          "behavior": "the head and the new root are pinned addresses",
+          "relevant_errors": [],
+          "disposition": "covered",
+          "tests": [
+            "registry_sync::a_version_cannot_be_published_around_the_chain"
+          ],
+          "rationale": "The listed exact regression exercises this obligation through the compiled SBF program and pins its accepted state or rejection."
+        },
+        {
+          "id": "MOLPHA-IX-SLASH-OFFENCE-017",
+          "category": "state_transitions",
+          "behavior": "punishing departed nodes publishes no version",
+          "relevant_errors": [],
+          "disposition": "covered",
+          "tests": [
+            "registry_sync::punishing_nodes_that_already_left_publishes_nothing"
+          ],
+          "rationale": "The listed exact regression exercises this obligation through the compiled SBF program and pins its accepted state or rejection."
         }
       ]
     },
@@ -2088,11 +2317,464 @@
             "reinstate_node::a_still_frozen_node_cannot_be_reinstated_early_by_its_owner"
           ],
           "rationale": "The listed exact regression exercises this obligation through the compiled SBF program and pins its accepted state or rejection."
+        },
+        {
+          "id": "MOLPHA-IX-REINSTATE-NODE-005",
+          "category": "state_transitions",
+          "behavior": "every version extends the root chain",
+          "relevant_errors": [],
+          "disposition": "covered",
+          "tests": [
+            "registry_sync::a_mirror_follows_every_way_a_version_is_published"
+          ],
+          "rationale": "The listed exact regression exercises this obligation through the compiled SBF program and pins its accepted state or rejection."
+        },
+        {
+          "id": "MOLPHA-IX-REINSTATE-NODE-006",
+          "category": "account_constraints",
+          "behavior": "the head and the new root are pinned addresses",
+          "relevant_errors": [],
+          "disposition": "covered",
+          "tests": [
+            "registry_sync::a_version_cannot_be_published_around_the_chain"
+          ],
+          "rationale": "The listed exact regression exercises this obligation through the compiled SBF program and pins its accepted state or rejection."
+        }
+      ]
+    },
+    {
+      "instruction": "init_registry_head",
+      "authority_policy": "Protocol authority only",
+      "reviewed_sources": [
+        "programs/molpha/src/instructions/admin/init_registry_head.rs",
+        "programs/molpha/src/state/registry_head.rs"
+      ],
+      "obligations": [
+        {
+          "id": "MOLPHA-IX-INIT-REGISTRY-HEAD-001",
+          "category": "state_transitions",
+          "behavior": "the chain starts at the current version from the anchor value",
+          "relevant_errors": [],
+          "disposition": "covered",
+          "tests": [
+            "registry_sync::the_chain_starts_at_the_current_version_from_the_programs_anchor_value",
+            "registry_sync::the_head_keeps_its_frozen_byte_layout",
+            "registry_sync::versions_before_the_anchor_have_no_root"
+          ],
+          "rationale": "The listed exact regression exercises this obligation through the compiled SBF program and pins its accepted state or rejection."
+        },
+        {
+          "id": "MOLPHA-IX-INIT-REGISTRY-HEAD-002",
+          "category": "authorization",
+          "behavior": "only the authority starts it, once, after the Molpha signer",
+          "relevant_errors": [
+            "MolphaSignerMissing"
+          ],
+          "disposition": "covered",
+          "tests": [
+            "registry_sync::the_chain_needs_the_molpha_signer_first_and_starts_once"
+          ],
+          "rationale": "The listed exact regression exercises this obligation through the compiled SBF program and pins its accepted state or rejection."
+        }
+      ]
+    },
+    {
+      "instruction": "set_admission_delay",
+      "authority_policy": "Protocol authority only",
+      "reviewed_sources": [
+        "programs/molpha/src/instructions/admin/set_admission_delay.rs",
+        "programs/molpha/src/state/admission.rs"
+      ],
+      "obligations": [
+        {
+          "id": "MOLPHA-IX-SET-ADMISSION-DELAY-001",
+          "category": "authorization",
+          "behavior": "only the authority sets it, up to the cap, and lowering waits",
+          "relevant_errors": [
+            "InvalidAdmissionDelay"
+          ],
+          "disposition": "covered",
+          "tests": [
+            "registry_sync::the_delay_rises_at_once_and_falls_only_after_itself"
+          ],
+          "rationale": "The listed exact regression exercises this obligation through the compiled SBF program and pins its accepted state or rejection."
+        },
+        {
+          "id": "MOLPHA-IX-SET-ADMISSION-DELAY-002",
+          "category": "state_transitions",
+          "behavior": "a delay of 0 publishes at once",
+          "relevant_errors": [],
+          "disposition": "covered",
+          "tests": [
+            "registry_sync::without_a_delay_a_registration_publishes_at_once"
+          ],
+          "rationale": "The listed exact regression exercises this obligation through the compiled SBF program and pins its accepted state or rejection."
+        }
+      ]
+    },
+    {
+      "instruction": "register_molpha_signer",
+      "authority_policy": "Protocol authority and the signer's own authority",
+      "reviewed_sources": [
+        "programs/molpha/src/instructions/node/register_molpha_signer.rs"
+      ],
+      "obligations": [
+        {
+          "id": "MOLPHA-IX-REGISTER-MOLPHA-SIGNER-001",
+          "category": "state_transitions",
+          "behavior": "takes the reserved slot 0 and provider id 0",
+          "relevant_errors": [],
+          "disposition": "covered",
+          "tests": [
+            "registry_sync::the_molpha_signer_takes_the_reserved_slot_beside_existing_providers"
+          ],
+          "rationale": "The listed exact regression exercises this obligation through the compiled SBF program and pins its accepted state or rejection."
+        },
+        {
+          "id": "MOLPHA-IX-REGISTER-MOLPHA-SIGNER-002",
+          "category": "authorization",
+          "behavior": "needs the authority and a proof bound to the signer authority, once",
+          "relevant_errors": [
+            "InvalidPoP",
+            "MemberKindMismatch"
+          ],
+          "disposition": "covered",
+          "tests": [
+            "registry_sync::the_molpha_signer_registers_once_with_the_authority_and_a_valid_proof"
+          ],
+          "rationale": "The listed exact regression exercises this obligation through the compiled SBF program and pins its accepted state or rejection."
+        },
+        {
+          "id": "MOLPHA-IX-REGISTER-MOLPHA-SIGNER-003",
+          "category": "account_constraints",
+          "behavior": "the head and the new root are pinned addresses",
+          "relevant_errors": [],
+          "disposition": "covered",
+          "tests": [
+            "registry_sync::a_version_cannot_be_published_around_the_chain"
+          ],
+          "rationale": "The listed exact regression exercises this obligation through the compiled SBF program and pins its accepted state or rejection."
+        }
+      ]
+    },
+    {
+      "instruction": "activate_addition",
+      "authority_policy": "Anyone, once the admission delay has passed",
+      "reviewed_sources": [
+        "programs/molpha/src/instructions/node/activate_addition.rs"
+      ],
+      "obligations": [
+        {
+          "id": "MOLPHA-IX-ACTIVATE-ADDITION-001",
+          "category": "state_transitions",
+          "behavior": "publishes the member once its delay has passed",
+          "relevant_errors": [
+            "AdditionNotMature"
+          ],
+          "disposition": "covered",
+          "tests": [
+            "registry_sync::a_delayed_member_waits_and_then_anyone_activates_it"
+          ],
+          "rationale": "The listed exact regression exercises this obligation through the compiled SBF program and pins its accepted state or rejection."
+        },
+        {
+          "id": "MOLPHA-IX-ACTIVATE-ADDITION-002",
+          "category": "account_constraints",
+          "behavior": "a pending record activates its own member only",
+          "relevant_errors": [
+            "ExactlyOneMember",
+            "InvalidNodeAccount",
+            "InvalidRentReceiver"
+          ],
+          "disposition": "covered",
+          "tests": [
+            "registry_sync::a_pending_record_works_for_its_own_member_only"
+          ],
+          "rationale": "The listed exact regression exercises this obligation through the compiled SBF program and pins its accepted state or rejection."
+        },
+        {
+          "id": "MOLPHA-IX-ACTIVATE-ADDITION-003",
+          "category": "state_transitions",
+          "behavior": "every version extends the root chain",
+          "relevant_errors": [],
+          "disposition": "covered",
+          "tests": [
+            "registry_sync::a_mirror_follows_every_way_a_version_is_published"
+          ],
+          "rationale": "The listed exact regression exercises this obligation through the compiled SBF program and pins its accepted state or rejection."
+        },
+        {
+          "id": "MOLPHA-IX-ACTIVATE-ADDITION-004",
+          "category": "account_constraints",
+          "behavior": "the head and the new root are pinned addresses",
+          "relevant_errors": [],
+          "disposition": "covered",
+          "tests": [
+            "registry_sync::a_version_cannot_be_published_around_the_chain"
+          ],
+          "rationale": "The listed exact regression exercises this obligation through the compiled SBF program and pins its accepted state or rejection."
+        }
+      ]
+    },
+    {
+      "instruction": "cancel_addition",
+      "authority_policy": "Protocol authority or the waiting member's owner",
+      "reviewed_sources": [
+        "programs/molpha/src/instructions/node/cancel_addition.rs"
+      ],
+      "obligations": [
+        {
+          "id": "MOLPHA-IX-CANCEL-ADDITION-001",
+          "category": "authorization",
+          "behavior": "only the owner or the protocol authority cancels",
+          "relevant_errors": [
+            "UnauthorizedNodeAuthority"
+          ],
+          "disposition": "covered",
+          "tests": [
+            "registry_sync::an_addition_is_cancelled_by_its_owner_or_the_protocol_authority"
+          ],
+          "rationale": "The listed exact regression exercises this obligation through the compiled SBF program and pins its accepted state or rejection."
+        },
+        {
+          "id": "MOLPHA-IX-CANCEL-ADDITION-002",
+          "category": "custody",
+          "behavior": "a cancelled node gets its deposit back",
+          "relevant_errors": [],
+          "disposition": "covered",
+          "tests": [
+            "registry_sync::an_addition_is_cancelled_by_its_owner_or_the_protocol_authority"
+          ],
+          "rationale": "The listed exact regression exercises this obligation through the compiled SBF program and pins its accepted state or rejection."
+        },
+        {
+          "id": "MOLPHA-IX-CANCEL-ADDITION-003",
+          "category": "account_constraints",
+          "behavior": "a pending record cancels its own member only",
+          "relevant_errors": [
+            "InvalidNodeAccount"
+          ],
+          "disposition": "covered",
+          "tests": [
+            "registry_sync::a_pending_record_works_for_its_own_member_only"
+          ],
+          "rationale": "The listed exact regression exercises this obligation through the compiled SBF program and pins its accepted state or rejection."
         }
       ]
     }
   ],
   "account_constraints": [
+    {
+      "id": "MOLPHA-ACCT-ACTIVATE-ADDITION-CALLER",
+      "instruction": "activate_addition",
+      "context": "ActivateAddition",
+      "account": "caller",
+      "source": "programs/molpha/src/instructions/node/activate_addition.rs",
+      "constraint_kinds": [
+        "signer"
+      ],
+      "category": "account_constraints",
+      "relevant_errors": [],
+      "disposition": "unreachable",
+      "tests": [],
+      "rationale": "Handler-unreachable for malformed input: Solana signer rules or Anchor generated owner, PDA, program, initialization, and token constraints reject this account before production handler logic executes."
+    },
+    {
+      "id": "MOLPHA-ACCT-ACTIVATE-ADDITION-CURRENT-REGISTRY",
+      "instruction": "activate_addition",
+      "context": "ActivateAddition",
+      "account": "current_registry",
+      "source": "programs/molpha/src/instructions/node/activate_addition.rs",
+      "constraint_kinds": [
+        "owner",
+        "pda"
+      ],
+      "category": "account_constraints",
+      "relevant_errors": [],
+      "disposition": "unreachable",
+      "tests": [],
+      "rationale": "Handler-unreachable for malformed input: Solana signer rules or Anchor generated owner, PDA, program, initialization, and token constraints reject this account before production handler logic executes."
+    },
+    {
+      "id": "MOLPHA-ACCT-ACTIVATE-ADDITION-NEW-REGISTRY",
+      "instruction": "activate_addition",
+      "context": "ActivateAddition",
+      "account": "new_registry",
+      "source": "programs/molpha/src/instructions/node/activate_addition.rs",
+      "constraint_kinds": [
+        "owner",
+        "pda"
+      ],
+      "category": "account_constraints",
+      "relevant_errors": [],
+      "disposition": "unreachable",
+      "tests": [],
+      "rationale": "Handler-unreachable for malformed input: Solana signer rules or Anchor generated owner, PDA, program, initialization, and token constraints reject this account before production handler logic executes."
+    },
+    {
+      "id": "MOLPHA-ACCT-ACTIVATE-ADDITION-NEW-REGISTRY-ROOT",
+      "instruction": "activate_addition",
+      "context": "ActivateAddition",
+      "account": "new_registry_root",
+      "source": "programs/molpha/src/instructions/node/activate_addition.rs",
+      "constraint_kinds": [
+        "owner",
+        "pda"
+      ],
+      "category": "account_constraints",
+      "relevant_errors": [],
+      "disposition": "covered",
+      "tests": [
+        "registry_sync::a_version_cannot_be_published_around_the_chain"
+      ],
+      "rationale": "The listed exact negative regression substitutes or omits this account boundary and pins the rejection and rollback."
+    },
+    {
+      "id": "MOLPHA-ACCT-ACTIVATE-ADDITION-NODE",
+      "instruction": "activate_addition",
+      "context": "ActivateAddition",
+      "account": "node",
+      "source": "programs/molpha/src/instructions/node/activate_addition.rs",
+      "constraint_kinds": [
+        "address",
+        "optional_presence",
+        "owner",
+        "status"
+      ],
+      "category": "account_constraints",
+      "relevant_errors": [
+        "InvalidNodeAccount"
+      ],
+      "disposition": "covered",
+      "tests": [
+        "registry_sync::a_pending_record_works_for_its_own_member_only"
+      ],
+      "rationale": "The listed exact negative regression substitutes or omits this account boundary and pins the rejection and rollback."
+    },
+    {
+      "id": "MOLPHA-ACCT-ACTIVATE-ADDITION-PENDING-ADDITION",
+      "instruction": "activate_addition",
+      "context": "ActivateAddition",
+      "account": "pending_addition",
+      "source": "programs/molpha/src/instructions/node/activate_addition.rs",
+      "constraint_kinds": [
+        "close_receiver",
+        "owner",
+        "pda"
+      ],
+      "category": "account_constraints",
+      "relevant_errors": [],
+      "disposition": "unreachable",
+      "tests": [],
+      "rationale": "Handler-unreachable for malformed input: Solana signer rules or Anchor generated owner, PDA, program, initialization, and token constraints reject this account before production handler logic executes."
+    },
+    {
+      "id": "MOLPHA-ACCT-ACTIVATE-ADDITION-PROTOCOL-CONFIG",
+      "instruction": "activate_addition",
+      "context": "ActivateAddition",
+      "account": "protocol_config",
+      "source": "programs/molpha/src/instructions/node/activate_addition.rs",
+      "constraint_kinds": [
+        "owner",
+        "pda"
+      ],
+      "category": "account_constraints",
+      "relevant_errors": [],
+      "disposition": "unreachable",
+      "tests": [],
+      "rationale": "Handler-unreachable for malformed input: Solana signer rules or Anchor generated owner, PDA, program, initialization, and token constraints reject this account before production handler logic executes."
+    },
+    {
+      "id": "MOLPHA-ACCT-ACTIVATE-ADDITION-PROVIDER",
+      "instruction": "activate_addition",
+      "context": "ActivateAddition",
+      "account": "provider",
+      "source": "programs/molpha/src/instructions/node/activate_addition.rs",
+      "constraint_kinds": [
+        "address",
+        "optional_presence",
+        "owner",
+        "status"
+      ],
+      "category": "account_constraints",
+      "relevant_errors": [
+        "InvalidNodeAccount"
+      ],
+      "disposition": "covered",
+      "tests": [
+        "registry_sync::a_pending_record_works_for_its_own_member_only"
+      ],
+      "rationale": "The listed exact negative regression substitutes or omits this account boundary and pins the rejection and rollback."
+    },
+    {
+      "id": "MOLPHA-ACCT-ACTIVATE-ADDITION-REGISTRY-HEAD",
+      "instruction": "activate_addition",
+      "context": "ActivateAddition",
+      "account": "registry_head",
+      "source": "programs/molpha/src/instructions/node/activate_addition.rs",
+      "constraint_kinds": [
+        "owner",
+        "pda"
+      ],
+      "category": "account_constraints",
+      "relevant_errors": [],
+      "disposition": "covered",
+      "tests": [
+        "registry_sync::a_version_cannot_be_published_around_the_chain"
+      ],
+      "rationale": "The listed exact negative regression substitutes or omits this account boundary and pins the rejection and rollback."
+    },
+    {
+      "id": "MOLPHA-ACCT-ACTIVATE-ADDITION-REGISTRY-STATE",
+      "instruction": "activate_addition",
+      "context": "ActivateAddition",
+      "account": "registry_state",
+      "source": "programs/molpha/src/instructions/node/activate_addition.rs",
+      "constraint_kinds": [
+        "owner",
+        "pda"
+      ],
+      "category": "account_constraints",
+      "relevant_errors": [],
+      "disposition": "unreachable",
+      "tests": [],
+      "rationale": "Handler-unreachable for malformed input: Solana signer rules or Anchor generated owner, PDA, program, initialization, and token constraints reject this account before production handler logic executes."
+    },
+    {
+      "id": "MOLPHA-ACCT-ACTIVATE-ADDITION-RENT-PAYER",
+      "instruction": "activate_addition",
+      "context": "ActivateAddition",
+      "account": "rent_payer",
+      "source": "programs/molpha/src/instructions/node/activate_addition.rs",
+      "constraint_kinds": [
+        "address",
+        "owner"
+      ],
+      "category": "account_constraints",
+      "relevant_errors": [
+        "InvalidRentReceiver"
+      ],
+      "disposition": "covered",
+      "tests": [
+        "registry_sync::a_pending_record_works_for_its_own_member_only"
+      ],
+      "rationale": "The listed exact negative regression substitutes or omits this account boundary and pins the rejection and rollback."
+    },
+    {
+      "id": "MOLPHA-ACCT-ACTIVATE-ADDITION-SYSTEM-PROGRAM",
+      "instruction": "activate_addition",
+      "context": "ActivateAddition",
+      "account": "system_program",
+      "source": "programs/molpha/src/instructions/node/activate_addition.rs",
+      "constraint_kinds": [
+        "program_id"
+      ],
+      "category": "account_constraints",
+      "relevant_errors": [],
+      "disposition": "unreachable",
+      "tests": [],
+      "rationale": "Handler-unreachable for malformed input: Solana signer rules or Anchor generated owner, PDA, program, initialization, and token constraints reject this account before production handler logic executes."
+    },
     {
       "id": "MOLPHA-ACCT-ADD-DELEGATE-DELEGATE-ACCOUNT",
       "instruction": "add_delegate",
@@ -2220,6 +2902,114 @@
       "source": "programs/molpha/src/instructions/admin/add_plan.rs",
       "constraint_kinds": [
         "program_id"
+      ],
+      "category": "account_constraints",
+      "relevant_errors": [],
+      "disposition": "unreachable",
+      "tests": [],
+      "rationale": "Handler-unreachable for malformed input: Solana signer rules or Anchor generated owner, PDA, program, initialization, and token constraints reject this account before production handler logic executes."
+    },
+    {
+      "id": "MOLPHA-ACCT-CANCEL-ADDITION-CALLER",
+      "instruction": "cancel_addition",
+      "context": "CancelAddition",
+      "account": "caller",
+      "source": "programs/molpha/src/instructions/node/cancel_addition.rs",
+      "constraint_kinds": [
+        "signer"
+      ],
+      "category": "account_constraints",
+      "relevant_errors": [
+        "UnauthorizedNodeAuthority"
+      ],
+      "disposition": "covered",
+      "tests": [
+        "registry_sync::an_addition_is_cancelled_by_its_owner_or_the_protocol_authority"
+      ],
+      "rationale": "The listed exact negative regression substitutes or omits this account boundary and pins the rejection and rollback."
+    },
+    {
+      "id": "MOLPHA-ACCT-CANCEL-ADDITION-NODE",
+      "instruction": "cancel_addition",
+      "context": "CancelAddition",
+      "account": "node",
+      "source": "programs/molpha/src/instructions/node/cancel_addition.rs",
+      "constraint_kinds": [
+        "address",
+        "optional_presence",
+        "owner",
+        "status"
+      ],
+      "category": "account_constraints",
+      "relevant_errors": [
+        "InvalidNodeAccount"
+      ],
+      "disposition": "covered",
+      "tests": [
+        "registry_sync::a_pending_record_works_for_its_own_member_only"
+      ],
+      "rationale": "The listed exact negative regression substitutes or omits this account boundary and pins the rejection and rollback."
+    },
+    {
+      "id": "MOLPHA-ACCT-CANCEL-ADDITION-PENDING-ADDITION",
+      "instruction": "cancel_addition",
+      "context": "CancelAddition",
+      "account": "pending_addition",
+      "source": "programs/molpha/src/instructions/node/cancel_addition.rs",
+      "constraint_kinds": [
+        "close_receiver",
+        "owner",
+        "pda"
+      ],
+      "category": "account_constraints",
+      "relevant_errors": [],
+      "disposition": "unreachable",
+      "tests": [],
+      "rationale": "Handler-unreachable for malformed input: Solana signer rules or Anchor generated owner, PDA, program, initialization, and token constraints reject this account before production handler logic executes."
+    },
+    {
+      "id": "MOLPHA-ACCT-CANCEL-ADDITION-PROTOCOL-CONFIG",
+      "instruction": "cancel_addition",
+      "context": "CancelAddition",
+      "account": "protocol_config",
+      "source": "programs/molpha/src/instructions/node/cancel_addition.rs",
+      "constraint_kinds": [
+        "owner",
+        "pda"
+      ],
+      "category": "account_constraints",
+      "relevant_errors": [],
+      "disposition": "unreachable",
+      "tests": [],
+      "rationale": "Handler-unreachable for malformed input: Solana signer rules or Anchor generated owner, PDA, program, initialization, and token constraints reject this account before production handler logic executes."
+    },
+    {
+      "id": "MOLPHA-ACCT-CANCEL-ADDITION-PROVIDER",
+      "instruction": "cancel_addition",
+      "context": "CancelAddition",
+      "account": "provider",
+      "source": "programs/molpha/src/instructions/node/cancel_addition.rs",
+      "constraint_kinds": [
+        "address",
+        "optional_presence",
+        "owner",
+        "status"
+      ],
+      "category": "account_constraints",
+      "relevant_errors": [],
+      "disposition": "unreachable",
+      "tests": [],
+      "rationale": "Handler-unreachable for malformed input: Solana signer rules or Anchor generated owner, PDA, program, initialization, and token constraints reject this account before production handler logic executes."
+    },
+    {
+      "id": "MOLPHA-ACCT-CANCEL-ADDITION-RENT-PAYER",
+      "instruction": "cancel_addition",
+      "context": "CancelAddition",
+      "account": "rent_payer",
+      "source": "programs/molpha/src/instructions/node/cancel_addition.rs",
+      "constraint_kinds": [
+        "address",
+        "owner"
       ],
       "category": "account_constraints",
       "relevant_errors": [],
@@ -2637,6 +3427,24 @@
       "rationale": "Handler-unreachable for malformed input: Solana signer rules or Anchor generated owner, PDA, program, initialization, and token constraints reject this account before production handler logic executes."
     },
     {
+      "id": "MOLPHA-ACCT-DEACTIVATE-NODE-NEW-REGISTRY-ROOT",
+      "instruction": "deactivate_node",
+      "context": "DeactivateNode",
+      "account": "new_registry_root",
+      "source": "programs/molpha/src/instructions/node/deactivate_node.rs",
+      "constraint_kinds": [
+        "owner",
+        "pda"
+      ],
+      "category": "account_constraints",
+      "relevant_errors": [],
+      "disposition": "covered",
+      "tests": [
+        "registry_sync::a_version_cannot_be_published_around_the_chain"
+      ],
+      "rationale": "The listed exact negative regression substitutes or omits this account boundary and pins the rejection and rollback."
+    },
+    {
       "id": "MOLPHA-ACCT-DEACTIVATE-NODE-NODE",
       "instruction": "deactivate_node",
       "context": "DeactivateNode",
@@ -2688,6 +3496,24 @@
       "disposition": "covered",
       "tests": [
         "providers::only_the_provider_authority_can_eject_it"
+      ],
+      "rationale": "The listed exact negative regression substitutes or omits this account boundary and pins the rejection and rollback."
+    },
+    {
+      "id": "MOLPHA-ACCT-DEACTIVATE-NODE-REGISTRY-HEAD",
+      "instruction": "deactivate_node",
+      "context": "DeactivateNode",
+      "account": "registry_head",
+      "source": "programs/molpha/src/instructions/node/deactivate_node.rs",
+      "constraint_kinds": [
+        "owner",
+        "pda"
+      ],
+      "category": "account_constraints",
+      "relevant_errors": [],
+      "disposition": "covered",
+      "tests": [
+        "registry_sync::a_version_cannot_be_published_around_the_chain"
       ],
       "rationale": "The listed exact negative regression substitutes or omits this account boundary and pins the rejection and rollback."
     },
@@ -3019,6 +3845,125 @@
       "rationale": "Handler-unreachable for malformed input: Solana signer rules or Anchor generated owner, PDA, program, initialization, and token constraints reject this account before production handler logic executes."
     },
     {
+      "id": "MOLPHA-ACCT-INIT-REGISTRY-HEAD-AUTHORITY",
+      "instruction": "init_registry_head",
+      "context": "InitRegistryHead",
+      "account": "authority",
+      "source": "programs/molpha/src/instructions/admin/init_registry_head.rs",
+      "constraint_kinds": [
+        "signer"
+      ],
+      "category": "account_constraints",
+      "relevant_errors": [],
+      "disposition": "covered",
+      "tests": [
+        "registry_sync::the_chain_needs_the_molpha_signer_first_and_starts_once"
+      ],
+      "rationale": "The listed exact negative regression substitutes or omits this account boundary and pins the rejection and rollback."
+    },
+    {
+      "id": "MOLPHA-ACCT-INIT-REGISTRY-HEAD-CURRENT-REGISTRY",
+      "instruction": "init_registry_head",
+      "context": "InitRegistryHead",
+      "account": "current_registry",
+      "source": "programs/molpha/src/instructions/admin/init_registry_head.rs",
+      "constraint_kinds": [
+        "owner",
+        "pda"
+      ],
+      "category": "account_constraints",
+      "relevant_errors": [],
+      "disposition": "unreachable",
+      "tests": [],
+      "rationale": "Handler-unreachable for malformed input: Solana signer rules or Anchor generated owner, PDA, program, initialization, and token constraints reject this account before production handler logic executes."
+    },
+    {
+      "id": "MOLPHA-ACCT-INIT-REGISTRY-HEAD-PROTOCOL-CONFIG",
+      "instruction": "init_registry_head",
+      "context": "InitRegistryHead",
+      "account": "protocol_config",
+      "source": "programs/molpha/src/instructions/admin/init_registry_head.rs",
+      "constraint_kinds": [
+        "has_one",
+        "owner",
+        "pda"
+      ],
+      "category": "account_constraints",
+      "relevant_errors": [],
+      "disposition": "unreachable",
+      "tests": [],
+      "rationale": "Handler-unreachable for malformed input: Solana signer rules or Anchor generated owner, PDA, program, initialization, and token constraints reject this account before production handler logic executes."
+    },
+    {
+      "id": "MOLPHA-ACCT-INIT-REGISTRY-HEAD-REGISTRY-HEAD",
+      "instruction": "init_registry_head",
+      "context": "InitRegistryHead",
+      "account": "registry_head",
+      "source": "programs/molpha/src/instructions/admin/init_registry_head.rs",
+      "constraint_kinds": [
+        "initialization",
+        "owner",
+        "payer_binding",
+        "pda"
+      ],
+      "category": "account_constraints",
+      "relevant_errors": [],
+      "disposition": "covered",
+      "tests": [
+        "registry_sync::a_version_cannot_be_published_around_the_chain"
+      ],
+      "rationale": "The listed exact negative regression substitutes or omits this account boundary and pins the rejection and rollback."
+    },
+    {
+      "id": "MOLPHA-ACCT-INIT-REGISTRY-HEAD-REGISTRY-ROOT",
+      "instruction": "init_registry_head",
+      "context": "InitRegistryHead",
+      "account": "registry_root",
+      "source": "programs/molpha/src/instructions/admin/init_registry_head.rs",
+      "constraint_kinds": [
+        "initialization",
+        "owner",
+        "payer_binding",
+        "pda"
+      ],
+      "category": "account_constraints",
+      "relevant_errors": [],
+      "disposition": "unreachable",
+      "tests": [],
+      "rationale": "Handler-unreachable for malformed input: Solana signer rules or Anchor generated owner, PDA, program, initialization, and token constraints reject this account before production handler logic executes."
+    },
+    {
+      "id": "MOLPHA-ACCT-INIT-REGISTRY-HEAD-REGISTRY-STATE",
+      "instruction": "init_registry_head",
+      "context": "InitRegistryHead",
+      "account": "registry_state",
+      "source": "programs/molpha/src/instructions/admin/init_registry_head.rs",
+      "constraint_kinds": [
+        "owner",
+        "pda"
+      ],
+      "category": "account_constraints",
+      "relevant_errors": [],
+      "disposition": "unreachable",
+      "tests": [],
+      "rationale": "Handler-unreachable for malformed input: Solana signer rules or Anchor generated owner, PDA, program, initialization, and token constraints reject this account before production handler logic executes."
+    },
+    {
+      "id": "MOLPHA-ACCT-INIT-REGISTRY-HEAD-SYSTEM-PROGRAM",
+      "instruction": "init_registry_head",
+      "context": "InitRegistryHead",
+      "account": "system_program",
+      "source": "programs/molpha/src/instructions/admin/init_registry_head.rs",
+      "constraint_kinds": [
+        "program_id"
+      ],
+      "category": "account_constraints",
+      "relevant_errors": [],
+      "disposition": "unreachable",
+      "tests": [],
+      "rationale": "Handler-unreachable for malformed input: Solana signer rules or Anchor generated owner, PDA, program, initialization, and token constraints reject this account before production handler logic executes."
+    },
+    {
       "id": "MOLPHA-ACCT-INITIALIZE-ASSOCIATED-TOKEN-PROGRAM",
       "instruction": "initialize",
       "context": "Initialize",
@@ -3325,6 +4270,208 @@
       "rationale": "Handler-unreachable for malformed input: Solana signer rules or Anchor generated owner, PDA, program, initialization, and token constraints reject this account before production handler logic executes."
     },
     {
+      "id": "MOLPHA-ACCT-REGISTER-MOLPHA-SIGNER-AUTHORITY",
+      "instruction": "register_molpha_signer",
+      "context": "RegisterMolphaSigner",
+      "account": "authority",
+      "source": "programs/molpha/src/instructions/node/register_molpha_signer.rs",
+      "constraint_kinds": [
+        "signer"
+      ],
+      "category": "account_constraints",
+      "relevant_errors": [],
+      "disposition": "covered",
+      "tests": [
+        "registry_sync::the_molpha_signer_registers_once_with_the_authority_and_a_valid_proof"
+      ],
+      "rationale": "The listed exact negative regression substitutes or omits this account boundary and pins the rejection and rollback."
+    },
+    {
+      "id": "MOLPHA-ACCT-REGISTER-MOLPHA-SIGNER-CURRENT-REGISTRY",
+      "instruction": "register_molpha_signer",
+      "context": "RegisterMolphaSigner",
+      "account": "current_registry",
+      "source": "programs/molpha/src/instructions/node/register_molpha_signer.rs",
+      "constraint_kinds": [
+        "owner",
+        "pda"
+      ],
+      "category": "account_constraints",
+      "relevant_errors": [],
+      "disposition": "unreachable",
+      "tests": [],
+      "rationale": "Handler-unreachable for malformed input: Solana signer rules or Anchor generated owner, PDA, program, initialization, and token constraints reject this account before production handler logic executes."
+    },
+    {
+      "id": "MOLPHA-ACCT-REGISTER-MOLPHA-SIGNER-KEY-X-CLAIM",
+      "instruction": "register_molpha_signer",
+      "context": "RegisterMolphaSigner",
+      "account": "key_x_claim",
+      "source": "programs/molpha/src/instructions/node/register_molpha_signer.rs",
+      "constraint_kinds": [
+        "initialization",
+        "owner",
+        "payer_binding",
+        "pda"
+      ],
+      "category": "account_constraints",
+      "relevant_errors": [],
+      "disposition": "unreachable",
+      "tests": [],
+      "rationale": "Handler-unreachable for malformed input: Solana signer rules or Anchor generated owner, PDA, program, initialization, and token constraints reject this account before production handler logic executes."
+    },
+    {
+      "id": "MOLPHA-ACCT-REGISTER-MOLPHA-SIGNER-NEW-REGISTRY",
+      "instruction": "register_molpha_signer",
+      "context": "RegisterMolphaSigner",
+      "account": "new_registry",
+      "source": "programs/molpha/src/instructions/node/register_molpha_signer.rs",
+      "constraint_kinds": [
+        "owner",
+        "pda"
+      ],
+      "category": "account_constraints",
+      "relevant_errors": [],
+      "disposition": "unreachable",
+      "tests": [],
+      "rationale": "Handler-unreachable for malformed input: Solana signer rules or Anchor generated owner, PDA, program, initialization, and token constraints reject this account before production handler logic executes."
+    },
+    {
+      "id": "MOLPHA-ACCT-REGISTER-MOLPHA-SIGNER-NEW-REGISTRY-ROOT",
+      "instruction": "register_molpha_signer",
+      "context": "RegisterMolphaSigner",
+      "account": "new_registry_root",
+      "source": "programs/molpha/src/instructions/node/register_molpha_signer.rs",
+      "constraint_kinds": [
+        "owner",
+        "pda"
+      ],
+      "category": "account_constraints",
+      "relevant_errors": [],
+      "disposition": "covered",
+      "tests": [
+        "registry_sync::a_version_cannot_be_published_around_the_chain"
+      ],
+      "rationale": "The listed exact negative regression substitutes or omits this account boundary and pins the rejection and rollback."
+    },
+    {
+      "id": "MOLPHA-ACCT-REGISTER-MOLPHA-SIGNER-PROTOCOL-CONFIG",
+      "instruction": "register_molpha_signer",
+      "context": "RegisterMolphaSigner",
+      "account": "protocol_config",
+      "source": "programs/molpha/src/instructions/node/register_molpha_signer.rs",
+      "constraint_kinds": [
+        "has_one",
+        "owner",
+        "pda"
+      ],
+      "category": "account_constraints",
+      "relevant_errors": [],
+      "disposition": "unreachable",
+      "tests": [],
+      "rationale": "Handler-unreachable for malformed input: Solana signer rules or Anchor generated owner, PDA, program, initialization, and token constraints reject this account before production handler logic executes."
+    },
+    {
+      "id": "MOLPHA-ACCT-REGISTER-MOLPHA-SIGNER-PROVIDER",
+      "instruction": "register_molpha_signer",
+      "context": "RegisterMolphaSigner",
+      "account": "provider",
+      "source": "programs/molpha/src/instructions/node/register_molpha_signer.rs",
+      "constraint_kinds": [
+        "initialization",
+        "owner",
+        "payer_binding",
+        "pda"
+      ],
+      "category": "account_constraints",
+      "relevant_errors": [],
+      "disposition": "unreachable",
+      "tests": [],
+      "rationale": "Handler-unreachable for malformed input: Solana signer rules or Anchor generated owner, PDA, program, initialization, and token constraints reject this account before production handler logic executes."
+    },
+    {
+      "id": "MOLPHA-ACCT-REGISTER-MOLPHA-SIGNER-REGISTRY-HEAD",
+      "instruction": "register_molpha_signer",
+      "context": "RegisterMolphaSigner",
+      "account": "registry_head",
+      "source": "programs/molpha/src/instructions/node/register_molpha_signer.rs",
+      "constraint_kinds": [
+        "owner",
+        "pda"
+      ],
+      "category": "account_constraints",
+      "relevant_errors": [],
+      "disposition": "covered",
+      "tests": [
+        "registry_sync::a_version_cannot_be_published_around_the_chain"
+      ],
+      "rationale": "The listed exact negative regression substitutes or omits this account boundary and pins the rejection and rollback."
+    },
+    {
+      "id": "MOLPHA-ACCT-REGISTER-MOLPHA-SIGNER-REGISTRY-STATE",
+      "instruction": "register_molpha_signer",
+      "context": "RegisterMolphaSigner",
+      "account": "registry_state",
+      "source": "programs/molpha/src/instructions/node/register_molpha_signer.rs",
+      "constraint_kinds": [
+        "owner",
+        "pda"
+      ],
+      "category": "account_constraints",
+      "relevant_errors": [],
+      "disposition": "unreachable",
+      "tests": [],
+      "rationale": "Handler-unreachable for malformed input: Solana signer rules or Anchor generated owner, PDA, program, initialization, and token constraints reject this account before production handler logic executes."
+    },
+    {
+      "id": "MOLPHA-ACCT-REGISTER-MOLPHA-SIGNER-SIGNER-AUTHORITY",
+      "instruction": "register_molpha_signer",
+      "context": "RegisterMolphaSigner",
+      "account": "signer_authority",
+      "source": "programs/molpha/src/instructions/node/register_molpha_signer.rs",
+      "constraint_kinds": [
+        "signer"
+      ],
+      "category": "account_constraints",
+      "relevant_errors": [],
+      "disposition": "unreachable",
+      "tests": [],
+      "rationale": "Handler-unreachable for malformed input: Solana signer rules or Anchor generated owner, PDA, program, initialization, and token constraints reject this account before production handler logic executes."
+    },
+    {
+      "id": "MOLPHA-ACCT-REGISTER-MOLPHA-SIGNER-SYSTEM-PROGRAM",
+      "instruction": "register_molpha_signer",
+      "context": "RegisterMolphaSigner",
+      "account": "system_program",
+      "source": "programs/molpha/src/instructions/node/register_molpha_signer.rs",
+      "constraint_kinds": [
+        "program_id"
+      ],
+      "category": "account_constraints",
+      "relevant_errors": [],
+      "disposition": "unreachable",
+      "tests": [],
+      "rationale": "Handler-unreachable for malformed input: Solana signer rules or Anchor generated owner, PDA, program, initialization, and token constraints reject this account before production handler logic executes."
+    },
+    {
+      "id": "MOLPHA-ACCT-REGISTER-NODE-ADMISSION-POLICY",
+      "instruction": "register_node",
+      "context": "RegisterNode",
+      "account": "admission_policy",
+      "source": "programs/molpha/src/instructions/node/register_node.rs",
+      "constraint_kinds": [
+        "owner",
+        "pda"
+      ],
+      "category": "account_constraints",
+      "relevant_errors": [],
+      "disposition": "covered",
+      "tests": [
+        "registry_sync::a_version_cannot_be_published_around_the_chain"
+      ],
+      "rationale": "The listed exact negative regression substitutes or omits this account boundary and pins the rejection and rollback."
+    },
+    {
       "id": "MOLPHA-ACCT-REGISTER-NODE-AUTHORITY",
       "instruction": "register_node",
       "context": "RegisterNode",
@@ -3390,6 +4537,24 @@
       "disposition": "unreachable",
       "tests": [],
       "rationale": "Handler-unreachable for malformed input: Solana signer rules or Anchor generated owner, PDA, program, initialization, and token constraints reject this account before production handler logic executes."
+    },
+    {
+      "id": "MOLPHA-ACCT-REGISTER-NODE-NEW-REGISTRY-ROOT",
+      "instruction": "register_node",
+      "context": "RegisterNode",
+      "account": "new_registry_root",
+      "source": "programs/molpha/src/instructions/node/register_node.rs",
+      "constraint_kinds": [
+        "owner",
+        "pda"
+      ],
+      "category": "account_constraints",
+      "relevant_errors": [],
+      "disposition": "covered",
+      "tests": [
+        "registry_sync::a_version_cannot_be_published_around_the_chain"
+      ],
+      "rationale": "The listed exact negative regression substitutes or omits this account boundary and pins the rejection and rollback."
     },
     {
       "id": "MOLPHA-ACCT-REGISTER-NODE-NODE",
@@ -3474,6 +4639,30 @@
       "rationale": "The listed exact negative regression substitutes or omits this account boundary and pins the rejection and rollback."
     },
     {
+      "id": "MOLPHA-ACCT-REGISTER-NODE-PENDING-ADDITION",
+      "instruction": "register_node",
+      "context": "RegisterNode",
+      "account": "pending_addition",
+      "source": "programs/molpha/src/instructions/node/register_node.rs",
+      "constraint_kinds": [
+        "initialization",
+        "optional_presence",
+        "owner",
+        "payer_binding",
+        "pda"
+      ],
+      "category": "account_constraints",
+      "relevant_errors": [
+        "PendingAdditionMismatch"
+      ],
+      "disposition": "covered",
+      "tests": [
+        "registry_sync::a_delayed_member_waits_and_then_anyone_activates_it",
+        "registry_sync::without_a_delay_a_registration_publishes_at_once"
+      ],
+      "rationale": "The listed exact negative regression substitutes or omits this account boundary and pins the rejection and rollback."
+    },
+    {
       "id": "MOLPHA-ACCT-REGISTER-NODE-PROTOCOL-CONFIG",
       "instruction": "register_node",
       "context": "RegisterNode",
@@ -3508,6 +4697,24 @@
       "disposition": "unreachable",
       "tests": [],
       "rationale": "Handler-unreachable for malformed input: Solana signer rules or Anchor generated owner, PDA, program, initialization, and token constraints reject this account before production handler logic executes."
+    },
+    {
+      "id": "MOLPHA-ACCT-REGISTER-NODE-REGISTRY-HEAD",
+      "instruction": "register_node",
+      "context": "RegisterNode",
+      "account": "registry_head",
+      "source": "programs/molpha/src/instructions/node/register_node.rs",
+      "constraint_kinds": [
+        "owner",
+        "pda"
+      ],
+      "category": "account_constraints",
+      "relevant_errors": [],
+      "disposition": "covered",
+      "tests": [
+        "registry_sync::a_version_cannot_be_published_around_the_chain"
+      ],
+      "rationale": "The listed exact negative regression substitutes or omits this account boundary and pins the rejection and rollback."
     },
     {
       "id": "MOLPHA-ACCT-REGISTER-NODE-REGISTRY-STATE",
@@ -3604,6 +4811,24 @@
       "rationale": "Handler-unreachable for malformed input: Solana signer rules or Anchor generated owner, PDA, program, initialization, and token constraints reject this account before production handler logic executes."
     },
     {
+      "id": "MOLPHA-ACCT-REINSTATE-NODE-NEW-REGISTRY-ROOT",
+      "instruction": "reinstate_node",
+      "context": "ReinstateNode",
+      "account": "new_registry_root",
+      "source": "programs/molpha/src/instructions/node/reinstate_node.rs",
+      "constraint_kinds": [
+        "owner",
+        "pda"
+      ],
+      "category": "account_constraints",
+      "relevant_errors": [],
+      "disposition": "covered",
+      "tests": [
+        "registry_sync::a_version_cannot_be_published_around_the_chain"
+      ],
+      "rationale": "The listed exact negative regression substitutes or omits this account boundary and pins the rejection and rollback."
+    },
+    {
       "id": "MOLPHA-ACCT-REINSTATE-NODE-NODE",
       "instruction": "reinstate_node",
       "context": "ReinstateNode",
@@ -3635,6 +4860,24 @@
       "disposition": "unreachable",
       "tests": [],
       "rationale": "Handler-unreachable for malformed input: Solana signer rules or Anchor generated owner, PDA, program, initialization, and token constraints reject this account before production handler logic executes."
+    },
+    {
+      "id": "MOLPHA-ACCT-REINSTATE-NODE-REGISTRY-HEAD",
+      "instruction": "reinstate_node",
+      "context": "ReinstateNode",
+      "account": "registry_head",
+      "source": "programs/molpha/src/instructions/node/reinstate_node.rs",
+      "constraint_kinds": [
+        "owner",
+        "pda"
+      ],
+      "category": "account_constraints",
+      "relevant_errors": [],
+      "disposition": "covered",
+      "tests": [
+        "registry_sync::a_version_cannot_be_published_around_the_chain"
+      ],
+      "rationale": "The listed exact negative regression substitutes or omits this account boundary and pins the rejection and rollback."
     },
     {
       "id": "MOLPHA-ACCT-REINSTATE-NODE-REGISTRY-STATE",
@@ -3766,6 +5009,24 @@
       "rationale": "Handler-unreachable for malformed input: Solana signer rules or Anchor generated owner, PDA, program, initialization, and token constraints reject this account before production handler logic executes."
     },
     {
+      "id": "MOLPHA-ACCT-ROTATE-NODE-KEY-NEW-REGISTRY-ROOT",
+      "instruction": "rotate_node_key",
+      "context": "RotateNodeKey",
+      "account": "new_registry_root",
+      "source": "programs/molpha/src/instructions/node/rotate_node_key.rs",
+      "constraint_kinds": [
+        "owner",
+        "pda"
+      ],
+      "category": "account_constraints",
+      "relevant_errors": [],
+      "disposition": "covered",
+      "tests": [
+        "registry_sync::a_version_cannot_be_published_around_the_chain"
+      ],
+      "rationale": "The listed exact negative regression substitutes or omits this account boundary and pins the rejection and rollback."
+    },
+    {
       "id": "MOLPHA-ACCT-ROTATE-NODE-KEY-NODE",
       "instruction": "rotate_node_key",
       "context": "RotateNodeKey",
@@ -3841,6 +5102,24 @@
       "rationale": "The listed exact negative regression substitutes or omits this account boundary and pins the rejection and rollback."
     },
     {
+      "id": "MOLPHA-ACCT-ROTATE-NODE-KEY-REGISTRY-HEAD",
+      "instruction": "rotate_node_key",
+      "context": "RotateNodeKey",
+      "account": "registry_head",
+      "source": "programs/molpha/src/instructions/node/rotate_node_key.rs",
+      "constraint_kinds": [
+        "owner",
+        "pda"
+      ],
+      "category": "account_constraints",
+      "relevant_errors": [],
+      "disposition": "covered",
+      "tests": [
+        "registry_sync::a_version_cannot_be_published_around_the_chain"
+      ],
+      "rationale": "The listed exact negative regression substitutes or omits this account boundary and pins the rejection and rollback."
+    },
+    {
       "id": "MOLPHA-ACCT-ROTATE-NODE-KEY-REGISTRY-STATE",
       "instruction": "rotate_node_key",
       "context": "RotateNodeKey",
@@ -3862,6 +5141,73 @@
       "context": "RotateNodeKey",
       "account": "system_program",
       "source": "programs/molpha/src/instructions/node/rotate_node_key.rs",
+      "constraint_kinds": [
+        "program_id"
+      ],
+      "category": "account_constraints",
+      "relevant_errors": [],
+      "disposition": "unreachable",
+      "tests": [],
+      "rationale": "Handler-unreachable for malformed input: Solana signer rules or Anchor generated owner, PDA, program, initialization, and token constraints reject this account before production handler logic executes."
+    },
+    {
+      "id": "MOLPHA-ACCT-SET-ADMISSION-DELAY-ADMISSION-POLICY",
+      "instruction": "set_admission_delay",
+      "context": "SetAdmissionDelay",
+      "account": "admission_policy",
+      "source": "programs/molpha/src/instructions/admin/set_admission_delay.rs",
+      "constraint_kinds": [
+        "initialization",
+        "owner",
+        "payer_binding",
+        "pda"
+      ],
+      "category": "account_constraints",
+      "relevant_errors": [],
+      "disposition": "unreachable",
+      "tests": [],
+      "rationale": "Handler-unreachable for malformed input: Solana signer rules or Anchor generated owner, PDA, program, initialization, and token constraints reject this account before production handler logic executes."
+    },
+    {
+      "id": "MOLPHA-ACCT-SET-ADMISSION-DELAY-AUTHORITY",
+      "instruction": "set_admission_delay",
+      "context": "SetAdmissionDelay",
+      "account": "authority",
+      "source": "programs/molpha/src/instructions/admin/set_admission_delay.rs",
+      "constraint_kinds": [
+        "signer"
+      ],
+      "category": "account_constraints",
+      "relevant_errors": [],
+      "disposition": "covered",
+      "tests": [
+        "registry_sync::the_delay_rises_at_once_and_falls_only_after_itself"
+      ],
+      "rationale": "The listed exact negative regression substitutes or omits this account boundary and pins the rejection and rollback."
+    },
+    {
+      "id": "MOLPHA-ACCT-SET-ADMISSION-DELAY-PROTOCOL-CONFIG",
+      "instruction": "set_admission_delay",
+      "context": "SetAdmissionDelay",
+      "account": "protocol_config",
+      "source": "programs/molpha/src/instructions/admin/set_admission_delay.rs",
+      "constraint_kinds": [
+        "has_one",
+        "owner",
+        "pda"
+      ],
+      "category": "account_constraints",
+      "relevant_errors": [],
+      "disposition": "unreachable",
+      "tests": [],
+      "rationale": "Handler-unreachable for malformed input: Solana signer rules or Anchor generated owner, PDA, program, initialization, and token constraints reject this account before production handler logic executes."
+    },
+    {
+      "id": "MOLPHA-ACCT-SET-ADMISSION-DELAY-SYSTEM-PROGRAM",
+      "instruction": "set_admission_delay",
+      "context": "SetAdmissionDelay",
+      "account": "system_program",
+      "source": "programs/molpha/src/instructions/admin/set_admission_delay.rs",
       "constraint_kinds": [
         "program_id"
       ],
@@ -3940,6 +5286,24 @@
       "rationale": "Handler-unreachable for malformed input: Solana signer rules or Anchor generated owner, PDA, program, initialization, and token constraints reject this account before production handler logic executes."
     },
     {
+      "id": "MOLPHA-ACCT-SLASH-OFFENCE-NEW-REGISTRY-ROOT",
+      "instruction": "slash_offence",
+      "context": "SlashOffence",
+      "account": "new_registry_root",
+      "source": "programs/molpha/src/instructions/slash_offence.rs",
+      "constraint_kinds": [
+        "owner",
+        "pda"
+      ],
+      "category": "account_constraints",
+      "relevant_errors": [],
+      "disposition": "covered",
+      "tests": [
+        "registry_sync::a_version_cannot_be_published_around_the_chain"
+      ],
+      "rationale": "The listed exact negative regression substitutes or omits this account boundary and pins the rejection and rollback."
+    },
+    {
       "id": "MOLPHA-ACCT-SLASH-OFFENCE-NODE-DEPOSIT-VAULT",
       "instruction": "slash_offence",
       "context": "SlashOffence",
@@ -3991,6 +5355,24 @@
       "disposition": "unreachable",
       "tests": [],
       "rationale": "Handler-unreachable for malformed input: Solana signer rules or Anchor generated owner, PDA, program, initialization, and token constraints reject this account before production handler logic executes."
+    },
+    {
+      "id": "MOLPHA-ACCT-SLASH-OFFENCE-REGISTRY-HEAD",
+      "instruction": "slash_offence",
+      "context": "SlashOffence",
+      "account": "registry_head",
+      "source": "programs/molpha/src/instructions/slash_offence.rs",
+      "constraint_kinds": [
+        "owner",
+        "pda"
+      ],
+      "category": "account_constraints",
+      "relevant_errors": [],
+      "disposition": "covered",
+      "tests": [
+        "registry_sync::a_version_cannot_be_published_around_the_chain"
+      ],
+      "rationale": "The listed exact negative regression substitutes or omits this account boundary and pins the rejection and rollback."
     },
     {
       "id": "MOLPHA-ACCT-SLASH-OFFENCE-REGISTRY-STATE",
@@ -4568,6 +5950,56 @@
       "rationale": "Handler-unreachable for malformed input: Solana signer rules or Anchor generated owner, PDA, program, initialization, and token constraints reject this account before production handler logic executes."
     },
     {
+      "id": "MOLPHA-ACCT-UPDATE-CONFIG-CURRENT-REGISTRY",
+      "instruction": "update_config",
+      "context": "UpdateConfig",
+      "account": "current_registry",
+      "source": "programs/molpha/src/instructions/admin/update_config.rs",
+      "constraint_kinds": [
+        "owner",
+        "pda"
+      ],
+      "category": "account_constraints",
+      "relevant_errors": [],
+      "disposition": "unreachable",
+      "tests": [],
+      "rationale": "Handler-unreachable for malformed input: Solana signer rules or Anchor generated owner, PDA, program, initialization, and token constraints reject this account before production handler logic executes."
+    },
+    {
+      "id": "MOLPHA-ACCT-UPDATE-CONFIG-NEW-REGISTRY",
+      "instruction": "update_config",
+      "context": "UpdateConfig",
+      "account": "new_registry",
+      "source": "programs/molpha/src/instructions/admin/update_config.rs",
+      "constraint_kinds": [
+        "owner",
+        "pda"
+      ],
+      "category": "account_constraints",
+      "relevant_errors": [],
+      "disposition": "unreachable",
+      "tests": [],
+      "rationale": "Handler-unreachable for malformed input: Solana signer rules or Anchor generated owner, PDA, program, initialization, and token constraints reject this account before production handler logic executes."
+    },
+    {
+      "id": "MOLPHA-ACCT-UPDATE-CONFIG-NEW-REGISTRY-ROOT",
+      "instruction": "update_config",
+      "context": "UpdateConfig",
+      "account": "new_registry_root",
+      "source": "programs/molpha/src/instructions/admin/update_config.rs",
+      "constraint_kinds": [
+        "owner",
+        "pda"
+      ],
+      "category": "account_constraints",
+      "relevant_errors": [],
+      "disposition": "covered",
+      "tests": [
+        "registry_sync::a_version_cannot_be_published_around_the_chain"
+      ],
+      "rationale": "The listed exact negative regression substitutes or omits this account boundary and pins the rejection and rollback."
+    },
+    {
       "id": "MOLPHA-ACCT-UPDATE-CONFIG-PROTOCOL-CONFIG",
       "instruction": "update_config",
       "context": "UpdateConfig",
@@ -4577,6 +6009,55 @@
         "has_one",
         "owner",
         "pda"
+      ],
+      "category": "account_constraints",
+      "relevant_errors": [],
+      "disposition": "unreachable",
+      "tests": [],
+      "rationale": "Handler-unreachable for malformed input: Solana signer rules or Anchor generated owner, PDA, program, initialization, and token constraints reject this account before production handler logic executes."
+    },
+    {
+      "id": "MOLPHA-ACCT-UPDATE-CONFIG-REGISTRY-HEAD",
+      "instruction": "update_config",
+      "context": "UpdateConfig",
+      "account": "registry_head",
+      "source": "programs/molpha/src/instructions/admin/update_config.rs",
+      "constraint_kinds": [
+        "owner",
+        "pda"
+      ],
+      "category": "account_constraints",
+      "relevant_errors": [],
+      "disposition": "covered",
+      "tests": [
+        "registry_sync::a_version_cannot_be_published_around_the_chain"
+      ],
+      "rationale": "The listed exact negative regression substitutes or omits this account boundary and pins the rejection and rollback."
+    },
+    {
+      "id": "MOLPHA-ACCT-UPDATE-CONFIG-REGISTRY-STATE",
+      "instruction": "update_config",
+      "context": "UpdateConfig",
+      "account": "registry_state",
+      "source": "programs/molpha/src/instructions/admin/update_config.rs",
+      "constraint_kinds": [
+        "owner",
+        "pda"
+      ],
+      "category": "account_constraints",
+      "relevant_errors": [],
+      "disposition": "unreachable",
+      "tests": [],
+      "rationale": "Handler-unreachable for malformed input: Solana signer rules or Anchor generated owner, PDA, program, initialization, and token constraints reject this account before production handler logic executes."
+    },
+    {
+      "id": "MOLPHA-ACCT-UPDATE-CONFIG-SYSTEM-PROGRAM",
+      "instruction": "update_config",
+      "context": "UpdateConfig",
+      "account": "system_program",
+      "source": "programs/molpha/src/instructions/admin/update_config.rs",
+      "constraint_kinds": [
+        "program_id"
       ],
       "category": "account_constraints",
       "relevant_errors": [],
@@ -4741,6 +6222,24 @@
       "rationale": "Handler-unreachable for malformed input: Solana signer rules or Anchor generated owner, PDA, program, initialization, and token constraints reject this account before production handler logic executes."
     },
     {
+      "id": "MOLPHA-ACCT-UPDATE-REGISTRY-POLICY-NEW-REGISTRY-ROOT",
+      "instruction": "update_registry_policy",
+      "context": "UpdateRegistryPolicy",
+      "account": "new_registry_root",
+      "source": "programs/molpha/src/instructions/admin/update_registry_policy.rs",
+      "constraint_kinds": [
+        "owner",
+        "pda"
+      ],
+      "category": "account_constraints",
+      "relevant_errors": [],
+      "disposition": "covered",
+      "tests": [
+        "registry_sync::a_version_cannot_be_published_around_the_chain"
+      ],
+      "rationale": "The listed exact negative regression substitutes or omits this account boundary and pins the rejection and rollback."
+    },
+    {
       "id": "MOLPHA-ACCT-UPDATE-REGISTRY-POLICY-PROTOCOL-CONFIG",
       "instruction": "update_registry_policy",
       "context": "UpdateRegistryPolicy",
@@ -4756,6 +6255,24 @@
       "disposition": "unreachable",
       "tests": [],
       "rationale": "Handler-unreachable for malformed input: Solana signer rules or Anchor generated owner, PDA, program, initialization, and token constraints reject this account before production handler logic executes."
+    },
+    {
+      "id": "MOLPHA-ACCT-UPDATE-REGISTRY-POLICY-REGISTRY-HEAD",
+      "instruction": "update_registry_policy",
+      "context": "UpdateRegistryPolicy",
+      "account": "registry_head",
+      "source": "programs/molpha/src/instructions/admin/update_registry_policy.rs",
+      "constraint_kinds": [
+        "owner",
+        "pda"
+      ],
+      "category": "account_constraints",
+      "relevant_errors": [],
+      "disposition": "covered",
+      "tests": [
+        "registry_sync::a_version_cannot_be_published_around_the_chain"
+      ],
+      "rationale": "The listed exact negative regression substitutes or omits this account boundary and pins the rejection and rollback."
     },
     {
       "id": "MOLPHA-ACCT-UPDATE-REGISTRY-POLICY-REGISTRY-STATE",
@@ -5034,6 +6551,30 @@
   ],
   "error_dispositions": [
     {
+      "id": "MOLPHA-ERR-ADDITION-NOT-MATURE",
+      "error": "AdditionNotMature",
+      "category": "validation",
+      "relevant_errors": [
+        "AdditionNotMature"
+      ],
+      "disposition": "covered",
+      "tests": [
+        "registry_sync::a_delayed_member_waits_and_then_anyone_activates_it"
+      ],
+      "rationale": "The listed exact regression reaches this production error disposition and pins the rejected boundary or defensive arithmetic guard."
+    },
+    {
+      "id": "MOLPHA-ERR-ADDITION-NOT-PENDING",
+      "error": "AdditionNotPending",
+      "category": "validation",
+      "relevant_errors": [
+        "AdditionNotPending"
+      ],
+      "disposition": "unreachable",
+      "tests": [],
+      "rationale": "A pending record is created with its member and closed when the member is activated or cancelled, so a record never names a member that is not pending."
+    },
+    {
       "id": "MOLPHA-ERR-ATTESTATION-IN-FUTURE",
       "error": "AttestationInFuture",
       "category": "validation",
@@ -5146,6 +6687,17 @@
         "tickets::a_ticket_needs_the_gateway_dispatch_signature"
       ],
       "rationale": "The listed exact regression reaches this production error disposition and pins the rejected boundary or defensive arithmetic guard."
+    },
+    {
+      "id": "MOLPHA-ERR-EMPTY-REGISTRY-VERSION",
+      "error": "EmptyRegistryVersion",
+      "category": "validation",
+      "relevant_errors": [
+        "EmptyRegistryVersion"
+      ],
+      "disposition": "unreachable",
+      "tests": [],
+      "rationale": "Every publishing path changes a key or min_signers: slashing skips the publish when no victim is a member, and a buffer change is staged. The guard stops a later path from publishing a version no mirror can apply."
     },
     {
       "id": "MOLPHA-ERR-EPOCH-NOT-CLOSABLE",
@@ -5322,6 +6874,19 @@
       "disposition": "unreachable",
       "tests": [],
       "rationale": "Program quorum and minimum-signer guards reject the short coalition before the verifier mapping can emit this lower-level error."
+    },
+    {
+      "id": "MOLPHA-ERR-INVALID-ADMISSION-DELAY",
+      "error": "InvalidAdmissionDelay",
+      "category": "validation",
+      "relevant_errors": [
+        "InvalidAdmissionDelay"
+      ],
+      "disposition": "covered",
+      "tests": [
+        "registry_sync::the_delay_rises_at_once_and_falls_only_after_itself"
+      ],
+      "rationale": "The listed exact regression reaches this production error disposition and pins the rejected boundary or defensive arithmetic guard."
     },
     {
       "id": "MOLPHA-ERR-INVALID-AGGREGATE-SIGNATURE",
@@ -5983,6 +7548,43 @@
       "rationale": "Public attestations read keys from the registry account and reject all remaining signer accounts, making the legacy account-verifier error unreachable."
     },
     {
+      "id": "MOLPHA-ERR-MOLPHA-SIGNER-ALREADY-REGISTERED",
+      "error": "MolphaSignerAlreadyRegistered",
+      "category": "validation",
+      "relevant_errors": [
+        "MolphaSignerAlreadyRegistered"
+      ],
+      "disposition": "unreachable",
+      "tests": [],
+      "rationale": "The Molpha signer's provider PDA (id 0) is initialized once and never closed, so Anchor initialization rejects a second registration before slot 0 is checked."
+    },
+    {
+      "id": "MOLPHA-ERR-MOLPHA-SIGNER-MISSING",
+      "error": "MolphaSignerMissing",
+      "category": "validation",
+      "relevant_errors": [
+        "MolphaSignerMissing"
+      ],
+      "disposition": "covered",
+      "tests": [
+        "registry_sync::the_chain_needs_the_molpha_signer_first_and_starts_once"
+      ],
+      "rationale": "The listed exact regression reaches this production error disposition and pins the rejected boundary or defensive arithmetic guard."
+    },
+    {
+      "id": "MOLPHA-ERR-MOLPHA-SIGNER-NOT-REMOVABLE",
+      "error": "MolphaSignerNotRemovable",
+      "category": "validation",
+      "relevant_errors": [
+        "MolphaSignerNotRemovable"
+      ],
+      "disposition": "covered",
+      "tests": [
+        "registry_sync::the_molpha_signer_rotates_but_never_leaves"
+      ],
+      "rationale": "The listed exact regression reaches this production error disposition and pins the rejected boundary or defensive arithmetic guard."
+    },
+    {
       "id": "MOLPHA-ERR-NODE-ALREADY-IN-REGISTRY",
       "error": "NodeAlreadyInRegistry",
       "category": "validation",
@@ -6230,6 +7832,20 @@
       "tests": [
         "punish_equivocation::a_proven_equivocation_slashes_tombstones_and_evicts_exactly_the_intersection",
         "withdrawals::a_deactivated_node_withdraws_its_deposit_at_the_exact_cooldown_boundary"
+      ],
+      "rationale": "The listed exact regression reaches this production error disposition and pins the rejected boundary or defensive arithmetic guard."
+    },
+    {
+      "id": "MOLPHA-ERR-PENDING-ADDITION-MISMATCH",
+      "error": "PendingAdditionMismatch",
+      "category": "validation",
+      "relevant_errors": [
+        "PendingAdditionMismatch"
+      ],
+      "disposition": "covered",
+      "tests": [
+        "registry_sync::a_delayed_member_waits_and_then_anyone_activates_it",
+        "registry_sync::without_a_delay_a_registration_publishes_at_once"
       ],
       "rationale": "The listed exact regression reaches this production error disposition and pins the rejected boundary or defensive arithmetic guard."
     },

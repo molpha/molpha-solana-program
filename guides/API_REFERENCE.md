@@ -15,7 +15,11 @@ Entrypoints are declared in `programs/molpha/src/lib.rs`.
 | Configuration | `initialize`                                                                                    | Program upgrade authority, who becomes authority  |
 | Configuration | `update_config`, `update_registry_policy`                                                       | Authority                                         |
 | Registry      | `extend_registry`                                                                               | Anyone                                            |
+| Registry      | `register_molpha_signer`                                                                        | Authority and the signer's authority, once        |
+| Registry      | `init_registry_head`, `set_admission_delay`                                                     | Authority                                         |
 | Nodes         | `register_node`                                                                                 | Node owner and authority, both signing            |
+| Nodes         | `activate_addition`                                                                             | Anyone after the admission delay                  |
+| Nodes         | `cancel_addition`                                                                               | Authority, or the waiting member's owner          |
 | Nodes         | `rotate_node_key`                                                                               | Node owner, with the node's current signing key   |
 | Nodes         | `update_node_endpoint`                                                                          | Node owner or provider authority                  |
 | Nodes         | `deactivate_node`                                                                               | Node owner, or the provider authority             |

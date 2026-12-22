@@ -8,7 +8,9 @@ use crate::{
     error::MolphaError,
     events::{EpochCreated, ProtocolInitialized},
     program::Molpha,
-    state::{epoch::TAU_MIN, EpochState, ProtocolConfig, Registry, RegistryState},
+    state::{
+        epoch::TAU_MIN, EpochState, ProtocolConfig, Registry, RegistryState, MAX_REDUNDANCY_BUFFER,
+    },
 };
 
 #[derive(AnchorSerialize, AnchorDeserialize, Clone, Debug)]
@@ -61,7 +63,7 @@ pub fn initialize(ctx: Context<Initialize>, args: InitializeArgs) -> Result<()> 
     require!(args.initial_tau >= TAU_MIN, MolphaError::InvalidInitialTau);
 
     require!(
-        (1..=8).contains(&args.redundancy_buffer),
+        (1..=MAX_REDUNDANCY_BUFFER).contains(&args.redundancy_buffer),
         MolphaError::InvalidRedundancyBuffer
     );
 

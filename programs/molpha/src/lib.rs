@@ -27,6 +27,29 @@ pub mod molpha {
         instructions::update_config(ctx, args)
     }
 
+    pub fn init_registry_head(ctx: Context<InitRegistryHead>) -> Result<()> {
+        instructions::init_registry_head(ctx)
+    }
+
+    pub fn set_admission_delay(ctx: Context<SetAdmissionDelay>, delay_seconds: u32) -> Result<()> {
+        instructions::set_admission_delay(ctx, delay_seconds)
+    }
+
+    pub fn register_molpha_signer(
+        ctx: Context<RegisterMolphaSigner>,
+        args: RegisterNodeArgs,
+    ) -> Result<()> {
+        instructions::register_molpha_signer(ctx, args)
+    }
+
+    pub fn activate_addition(ctx: Context<ActivateAddition>) -> Result<()> {
+        instructions::activate_addition(ctx)
+    }
+
+    pub fn cancel_addition(ctx: Context<CancelAddition>) -> Result<()> {
+        instructions::cancel_addition(ctx)
+    }
+
     pub fn register_node(ctx: Context<RegisterNode>, args: RegisterNodeArgs) -> Result<()> {
         instructions::register_node(ctx, args)
     }

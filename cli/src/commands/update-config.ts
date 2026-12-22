@@ -1,8 +1,20 @@
 import { validateProtocolConfig } from "../lib/protocol-config";
+import { SystemProgram } from "@solana/web3.js";
 import { Command } from "commander";
 import { fetchAccountOrNull } from "../lib/accounts";
 import { getCliContext } from "../lib/client";
-import { findProtocolConfigPda } from "../lib/pdas";
+import {
+  findProtocolConfigPda,
+  findRegistryPda,
+  findRegistryStatePda,
+} from "../lib/pdas";
+import {
+  currentRegistryVersion,
+  fetchRegistry,
+  registryExtendInstructions,
+  registryRootAccounts,
+} from "../lib/registry";
+import { registryRecords } from "../lib/signing/attestation";
 import {
   bn,
   optionOrConfig,
@@ -109,16 +121,39 @@ export function registerUpdateConfigCommand(admin: Command): void {
 
       const args = buildUpdateConfigArgs(options, config, current);
 
+      const currentVersion = await currentRegistryVersion(ctx.program);
+      const [currentRegistry] = findRegistryPda(ctx.programId, currentVersion);
+      const registry = await fetchRegistry(ctx.program, currentRegistry);
+      if (!registry)
+        throw new Error(`Current registry ${currentVersion} is missing`);
+
       const signature = await (ctx.program.methods as any)
         .updateConfig(args)
         .accountsPartial({
           protocolConfig: protocolConfigPda,
           authority: ctx.wallet.publicKey,
+          registryState: findRegistryStatePda(ctx.programId)[0],
+          currentRegistry,
+          newRegistry: findRegistryPda(ctx.programId, currentVersion + 1)[0],
+          ...registryRootAccounts(ctx.programId, currentVersion + 1),
+          systemProgram: SystemProgram.programId,
         })
+        // A new `min_signers` publishes a registry version; nothing else here does.
+        .preInstructions(
+          args.minSigners === Number(current.minSigners)
+            ? []
+            : await registryExtendInstructions(
+                ctx.program,
+                ctx.wallet.publicKey,
+                currentVersion,
+                registryRecords(registry),
+              ),
+        )
         .rpc();
 
       writeJson({
         signature,
+        registryVersion: await currentRegistryVersion(ctx.program),
         protocolConfig: protocolConfigPda.toBase58(),
       });
     });
