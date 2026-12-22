@@ -94,8 +94,8 @@ impl RegistryMember {
 /// also how the verifier reads it. Use [`RegistryRef`] to read a snapshot with its members; this
 /// struct alone gives the header.
 ///
-/// A snapshot without providers has the bytes of the earlier layout, whose `node_count` was a
-/// `u16` at the same offset.
+/// Snapshots are never closed: a relayer rebuilds a version's preimage from its snapshot and the
+/// previous one, and a mirror can be deployed from any version that has a root.
 #[account(zero_copy)]
 #[repr(C)]
 pub struct Registry {
@@ -109,6 +109,12 @@ pub struct Registry {
     pub provider_count: u8,
     pub redundancy_buffer: u8,
     pub bump: u8,
+    /// This version's root in the chain the mirrors follow. All zero for a version published
+    /// before the chain started. The previous root is in the previous snapshot.
+    pub root: [u8; 32],
+    /// `ProtocolConfig.min_signers` as of this version, which `root` commits to; `0` without one.
+    pub min_signatures: u8,
+    pub _padding: [u8; 7],
 }
 
 impl Registry {
@@ -205,6 +211,12 @@ fn index_of(records: &[RegistryMember], account: Pubkey) -> Option<usize> {
 fn first_free_provider_slot(providers: &[RegistryMember]) -> Option<usize> {
     (FIRST_PROVIDER_SLOT..MAX_PROVIDER_SLOTS)
         .find(|slot| providers.get(*slot).is_none_or(RegistryMember::is_vacant))
+}
+
+/// Member records viewed as the verifier's entries.
+fn entries(members: &[RegistryMember]) -> &[NodeEntry] {
+    NodeEntry::slice_from_bytes(bytemuck::cast_slice(members))
+        .expect("a member record is one verifier NodeEntry")
 }
 
 /// Split registry account data into its header and member table. `None` unless the data is a
@@ -310,10 +322,6 @@ impl<'a> RegistryRef<'a> {
     /// Framework-agnostic view for [`molpha_verifier`], with both tables viewed in place.
     /// Selection needs the node table too: it draws over the live nodes and skips the holes.
     pub fn view(&self) -> RegistryView<'_> {
-        fn entries(members: &[RegistryMember]) -> &[NodeEntry] {
-            NodeEntry::slice_from_bytes(bytemuck::cast_slice(members))
-                .expect("a member record is one verifier NodeEntry")
-        }
         RegistryView {
             version: self.header.version,
             node_count: u16::from(self.header.node_count),
@@ -396,6 +404,18 @@ impl<'a> RegistryMut<'a> {
     pub fn parts(&mut self) -> (&mut Registry, &[RegistryMember]) {
         let count = self.header.records();
         (&mut self.header, &self.table[..count])
+    }
+
+    /// The node table and the provider table, as the verifier's entries.
+    pub fn tables(&self) -> (&[NodeEntry], &[NodeEntry]) {
+        let (nodes, providers) = self.records().split_at(usize::from(self.header.node_count));
+        (entries(nodes), entries(providers))
+    }
+
+    /// Record the version's root and the `min_signatures` it commits to.
+    pub fn set_root(&mut self, root: [u8; 32], min_signatures: u8) {
+        self.header.root = root;
+        self.header.min_signatures = min_signatures;
     }
 
     /// The snapshot as something to build on: its header and the whole table it has room for.
@@ -611,8 +631,8 @@ impl RegistryBuilder<'_> {
 }
 
 const _: () = assert!(RegistryMember::LEN == NodeEntry::LEN);
-const _: () = assert!(Registry::HEADER_SPACE == 32);
-// One instruction can create an account of up to 10 KiB, which is a snapshot of 106 members.
+const _: () = assert!(Registry::HEADER_SPACE == 72);
+// One instruction can create an account of up to 10 KiB, which is a snapshot of 105 members.
 // A larger one is grown first by `extend_registry`.
-const _: () = assert!(Registry::space(106) <= 10_240 && Registry::space(107) > 10_240);
-const _: () = assert!(Registry::space(MAX_REGISTRY_NODES) == 24_608);
+const _: () = assert!(Registry::space(105) <= 10_240 && Registry::space(106) > 10_240);
+const _: () = assert!(Registry::space(MAX_REGISTRY_NODES) == 24_648);

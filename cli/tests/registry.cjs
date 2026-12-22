@@ -27,14 +27,14 @@ function registryData(count, spare = 0) {
 }
 
 // Shared with `molpha-tests/tests/encoding.rs::registry_layout_matches_the_verifier`.
-test("a registry account is a 32-byte header and 96 bytes per member", () => {
-  assert.equal(REGISTRY_HEADER_LEN, 32);
+test("a registry account is a 72-byte header and 96 bytes per member", () => {
+  assert.equal(REGISTRY_HEADER_LEN, 72);
   assert.equal(REGISTRY_MEMBER_LEN, 96);
-  assert.equal(registrySpace(0), 32);
-  assert.equal(registrySpace(1), 128);
-  assert.equal(registrySpace(106), 10_208);
-  assert.equal(registrySpace(107), 10_304);
-  assert.equal(registrySpace(MAX_REGISTRY_NODES), 24_608);
+  assert.equal(registrySpace(0), 72);
+  assert.equal(registrySpace(1), 168);
+  assert.equal(registrySpace(105), 10_152);
+  assert.equal(registrySpace(106), 10_248);
+  assert.equal(registrySpace(MAX_REGISTRY_NODES), 24_648);
 });
 
 test("members are decoded from the raw account in registry order", () => {
@@ -67,9 +67,9 @@ test("members are decoded from the raw account in registry order", () => {
 
 test("a malformed registry account is refused", () => {
   // Shorter than a header, and a table that ends mid-record.
-  assert.throws(() => decodeRegistryMembers(new Uint8Array(31), 0), /header/);
+  assert.throws(() => decodeRegistryMembers(new Uint8Array(71), 0), /header/);
   assert.throws(
-    () => decodeRegistryMembers(registryData(2).subarray(0, 200), 1),
+    () => decodeRegistryMembers(registryData(2).subarray(0, 240), 1),
     /whole member records/,
   );
   // A header that claims more members than the account holds.
@@ -82,10 +82,10 @@ test("extend_registry is needed only past what one instruction can allocate", ()
   for (const [members, extends_] of [
     [0, 0],
     [1, 0],
-    [106, 0],
-    [107, 1],
-    [213, 1],
-    [214, 2],
+    [105, 0],
+    [106, 1],
+    [212, 1],
+    [213, 2],
     [256, 2],
   ]) {
     assert.equal(
@@ -97,9 +97,9 @@ test("extend_registry is needed only past what one instruction can allocate", ()
 });
 
 test("whatever is already allocated for the next version counts", () => {
-  // One earlier extension leaves 107 members within the publishing instruction's reach.
-  assert.equal(registryExtendsNeeded(107, 10_240), 0);
-  assert.equal(registryExtendsNeeded(214, 10_240), 1);
+  // One earlier extension leaves 106 members within the publishing instruction's reach.
+  assert.equal(registryExtendsNeeded(106, 10_240), 0);
+  assert.equal(registryExtendsNeeded(213, 10_240), 1);
   assert.equal(registryExtendsNeeded(256, 20_480), 0);
   // An account already larger than needed is shrunk by the publishing instruction.
   assert.equal(registryExtendsNeeded(100, registrySpace(256)), 0);
@@ -117,24 +117,4 @@ test("the admission delay in force follows the program: a lower one applies only
   assert.equal(admissionDelayAt(policy(60, 5, 200), 199), 60);
   assert.equal(admissionDelayAt(policy(60, 5, 200), 200), 5);
   assert.equal(admissionDelayAt(policy(60, 0, 200), 200), 0);
-});
-
-test("the registry head and root addresses are the ones the program derives", () => {
-  const { PublicKey } = require("@solana/web3.js");
-  const { registryRootAccounts } = require("../dist/lib/registry");
-  const programId = new PublicKey(Buffer.alloc(32, 7));
-  const find = (...seeds) =>
-    PublicKey.findProgramAddressSync(
-      seeds.map((s) => Buffer.from(s)),
-      programId,
-    )[0].toBase58();
-  const { registryHead, newRegistryRoot } = registryRootAccounts(
-    programId,
-    0x01020304,
-  );
-  assert.equal(registryHead.toBase58(), find("molpha_registry_head"));
-  assert.equal(
-    newRegistryRoot.toBase58(),
-    find("molpha_registry_root", [4, 3, 2, 1]),
-  );
 });

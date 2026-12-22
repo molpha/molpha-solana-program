@@ -309,9 +309,10 @@ fn node_layout_is_pinned() {
     );
 }
 
-/// The shared verifier reads signer keys out of the `Registry` account by offset: a 32-byte header
+/// The shared verifier reads signer keys out of the `Registry` account by offset: a 72-byte header
 /// (discriminator, `grace_active_until`, `active_from`, `version`, `node_count`,
-/// `redundancy_buffer`, `bump`), then one 96-byte `(node, x, y)` record per member. The account is
+/// `provider_count`, `redundancy_buffer`, `bump`, `root`, `min_signatures` and 7 bytes of padding),
+/// then one 96-byte `(node, x, y)` record per member. The account is
 /// exactly as long as its members need, and both sides compute that length the same way.
 #[test]
 fn registry_layout_matches_the_verifier() {
@@ -326,20 +327,20 @@ fn registry_layout_matches_the_verifier() {
     assert_eq!(RegistryMember::LEN, REGISTRY_MEMBER_LEN);
     assert_eq!(REGISTRY_MEMBER_LEN, molpha_verifier::NodeEntry::LEN);
     assert_eq!(MAX_REGISTRY_NODES, molpha_verifier::MAX_REGISTRY_NODES);
-    for members in [0, 1, 12, 106, 107, MAX_REGISTRY_NODES] {
+    for members in [0, 1, 12, 105, 106, MAX_REGISTRY_NODES] {
         assert_eq!(Registry::space(members), registry_account_len(members));
         assert_eq!(
             Registry::capacity_of(Registry::space(members)),
             Some(members)
         );
     }
-    assert_eq!(Registry::space(0), 32);
-    assert_eq!(Registry::space(1), 128);
-    // One instruction can create up to 10 KiB: a snapshot of 106 members, and no more.
-    assert_eq!(Registry::space(106), 10_208);
-    assert_eq!(Registry::space(MAX_REGISTRY_NODES), 24_608);
+    assert_eq!(Registry::space(0), 72);
+    assert_eq!(Registry::space(1), 168);
+    // One instruction can create up to 10 KiB: a snapshot of 105 members, and no more.
+    assert_eq!(Registry::space(105), 10_152);
+    assert_eq!(Registry::space(MAX_REGISTRY_NODES), 24_648);
     // A length that is not a header plus whole records is not a registry.
-    for len in [0, 31, 33, 127, 129] {
+    for len in [0, 32, 71, 73, 167, 169] {
         assert_eq!(Registry::capacity_of(len), None, "length {len}");
     }
 
@@ -351,6 +352,9 @@ fn registry_layout_matches_the_verifier() {
         provider_count: 0x01,
         redundancy_buffer: 3,
         bump: 4,
+        root: [5; 32],
+        min_signatures: 6,
+        _padding: [0; 7],
     };
     // After the 8-byte discriminator, which Anchor writes.
     let body = bytemuck::bytes_of(&header);
@@ -358,12 +362,13 @@ fn registry_layout_matches_the_verifier() {
     assert_eq!(body[..8], 0x1111i64.to_le_bytes());
     assert_eq!(body[8..16], 0x2222i64.to_le_bytes());
     assert_eq!(body[16..20], 0x0a0b_0c0du32.to_le_bytes());
-    // `node_count` then `provider_count`, one byte each where the earlier layout's u16 `node_count`
-    // was: a snapshot without providers reads the same either way.
     assert_eq!(body[20], 0x02);
     assert_eq!(body[21], 0x01);
     assert_eq!(body[22], 3);
     assert_eq!(body[23], 4);
+    assert_eq!(body[24..56], [5; 32]);
+    assert_eq!(body[56], 6);
+    assert_eq!(body[57..], [0; 7]);
 
     // A member record is the verifier's `NodeEntry`, byte for byte.
     let members = [
@@ -392,7 +397,7 @@ fn registry_layout_matches_the_verifier() {
 #[test]
 fn epoch_and_ticket_layouts_are_pinned() {
     assert_eq!(EpochState::SPACE, 9_384);
-    assert_eq!(molpha::state::Registry::space(0), 32);
+    assert_eq!(molpha::state::Registry::space(0), 72);
     assert_eq!(TicketMarker::SPACE, 8 + 8 + 32 + 1);
 }
 

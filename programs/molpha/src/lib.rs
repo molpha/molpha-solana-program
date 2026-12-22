@@ -27,8 +27,8 @@ pub mod molpha {
         instructions::update_config(ctx, args)
     }
 
-    pub fn init_registry_head(ctx: Context<InitRegistryHead>) -> Result<()> {
-        instructions::init_registry_head(ctx)
+    pub fn start_root_chain(ctx: Context<StartRootChain>) -> Result<()> {
+        instructions::start_root_chain(ctx)
     }
 
     pub fn set_admission_delay(ctx: Context<SetAdmissionDelay>, delay_seconds: u32) -> Result<()> {

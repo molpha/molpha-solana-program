@@ -16,7 +16,7 @@ Entrypoints are declared in `programs/molpha/src/lib.rs`.
 | Configuration | `update_config`, `update_registry_policy`                                                       | Authority                                         |
 | Registry      | `extend_registry`                                                                               | Anyone                                            |
 | Registry      | `register_molpha_signer`                                                                        | Authority and the signer's authority, once        |
-| Registry      | `init_registry_head`, `set_admission_delay`                                                     | Authority                                         |
+| Registry      | `start_root_chain`, `set_admission_delay`                                                       | Authority                                         |
 | Nodes         | `register_node`                                                                                 | Node owner and authority, both signing            |
 | Nodes         | `activate_addition`                                                                             | Anyone after the admission delay                  |
 | Nodes         | `cancel_addition`                                                                               | Authority, or the waiting member's owner          |
@@ -68,11 +68,11 @@ comparing it with them.
   `slash_offence` takes the guilty `Node` accounts. Evidence against a superseded registry
   version must be filed within `max_settlement_delay_seconds` of that version's grace ending
   (`EvidenceExpired`).
-- The `Registry` account in the IDL is a snapshot's 32-byte header. Its members follow in the same
+- The `Registry` account in the IDL is a snapshot's 72-byte header. Its members follow in the same
   account as two tables of 96-byte `(account, x, y)` records: `node_count` node records, then
   `provider_count` provider records (provider slot `p` signs at bit `64 + p`), and the account holds
   exactly those. See [docs/provider-accounts.md](../docs/provider-accounts.md). `extend_registry` allocates the next version ahead of the instruction that publishes it,
-  which is needed only for a registry of more than 106 members: see
+  which is needed only for a registry of more than 105 members: see
   [Registry snapshots](ARCHITECTURE.md#registry-snapshots).
 - Errors: `programs/molpha/src/error.rs`. Events: `programs/molpha/src/events.rs`.
 - Command-line equivalents: [`cli/README.md`](../cli/README.md).

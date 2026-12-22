@@ -906,8 +906,8 @@ impl TestEnv {
 ///
 /// Read from the raw account bytes, independently of the program's own types, so a layout drift
 /// shows up here. After the 8-byte discriminator: `grace_active_until` (i64), `active_from`
-/// (i64), `version` (u32), `node_count` (u16), `redundancy_buffer` (u8), `bump` (u8), then the
-/// member table of 96-byte records `(node, x, y)`. The account holds exactly `node_count`
+/// (i64), `version` (u32), `node_count` (u8), `provider_count` (u8), `redundancy_buffer` (u8),
+/// `bump` (u8), `root` (32 bytes), `min_signatures` (u8, padded to 8), then the member table of 96-byte records `(node, x, y)`. The account holds exactly `node_count`
 /// records, which `parse` asserts for every snapshot a test reads.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RegistrySnapshot {
@@ -920,6 +920,9 @@ pub struct RegistrySnapshot {
     pub bump: u8,
     pub grace_active_until: i64,
     pub active_from: i64,
+    /// The version's root in the chain the mirrors follow; zero before the chain started.
+    pub root: [u8; 32],
+    pub min_signatures: u8,
     /// The members by **signer bit**: node slot `i` at `nodes[i]`, provider slot `p` at
     /// `nodes[PROVIDER_BIT_BASE + p]`. A hole, or a node bit past the node table below the
     /// provider segment, reads `Pubkey::default()`. The account stores two compact tables; this
@@ -950,13 +953,16 @@ impl RegistrySnapshot {
         let provider_count = u16::from(body[21]);
         let redundancy_buffer = body[22];
         let bump = body[23];
+        let root = body[24..56].try_into().unwrap();
+        let min_signatures = body[56];
+        assert_eq!(body[57..64], [0; 7], "header padding");
         let records = usize::from(node_count) + usize::from(provider_count);
         assert_eq!(
             data.len(),
             molpha::state::Registry::space(records),
             "a registry account holds exactly its two tables"
         );
-        let members = &body[24..];
+        let members = &body[64..];
         let entry = |i: usize| molpha_verifier::NodeEntry {
             account: members[i * 96..i * 96 + 32].try_into().unwrap(),
             x: members[i * 96 + 32..i * 96 + 64].try_into().unwrap(),
@@ -981,6 +987,8 @@ impl RegistrySnapshot {
             bump,
             grace_active_until,
             active_from,
+            root,
+            min_signatures,
             nodes: by_bit
                 .iter()
                 .map(|e| Pubkey::new_from_array(e.account))

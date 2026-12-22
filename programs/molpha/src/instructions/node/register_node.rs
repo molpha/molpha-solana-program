@@ -16,8 +16,7 @@ use crate::{
     events::{AdditionQueued, NodeRegistered, ProviderRegistered},
     state::{
         compressed_key_x, derive_node_id, AdmissionPolicy, KeyXClaim, Node, NodeStatus,
-        PendingAddition, ProtocolConfig, Provider, Registry, RegistryHead, RegistryRoot,
-        RegistryState, RegistryTransition,
+        PendingAddition, ProtocolConfig, Provider, Registry, RegistryState, RegistryTransition,
     },
     utils::{pop_error, require_valid_p2p_key},
 };
@@ -102,15 +101,12 @@ pub fn register_node(ctx: Context<RegisterNode>, args: RegisterNodeArgs) -> Resu
     let transition = RegistryTransition {
         current: &accounts.current_registry,
         next: &accounts.new_registry,
-        head: &accounts.registry_head,
-        root: &accounts.new_registry_root,
         payer: &accounts.node_owner,
         system_program: &accounts.system_program,
         grace_active_until: accounts.protocol_config.get_grace_active_until(now)?,
         min_signatures: accounts.protocol_config.min_signers,
         now,
         bump: ctx.bumps.new_registry,
-        root_bump: ctx.bumps.new_registry_root,
     };
     match (&mut accounts.node, &mut accounts.provider) {
         (Some(node), _) => admit_node(node, &mut accounts.registry_state, &transition),
@@ -283,18 +279,6 @@ pub struct RegisterNode<'info> {
         bump,
     )]
     pub new_registry: UncheckedAccount<'info>,
-
-    /// CHECK: the root chain's head; the handler checks its owner and type.
-    #[account(mut, seeds = [RegistryHead::SEED_PREFIX], bump)]
-    pub registry_head: UncheckedAccount<'info>,
-
-    /// CHECK: the next version's root, which the handler creates once the chain has started.
-    #[account(
-        mut,
-        seeds = [RegistryRoot::SEED_PREFIX, registry_state.next_version.to_le_bytes().as_ref()],
-        bump,
-    )]
-    pub new_registry_root: UncheckedAccount<'info>,
 
     /// CHECK: the admission policy; the handler checks its owner and type. Required even while it
     /// does not exist, so a caller cannot skip the delay by leaving it out.

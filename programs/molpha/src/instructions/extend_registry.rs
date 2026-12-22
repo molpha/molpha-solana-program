@@ -10,13 +10,13 @@ use crate::{
 };
 
 /// A registry snapshot is sized to its membership, and one instruction can create or grow an
-/// account by at most 10 KiB. That covers a snapshot of up to 106 members, so smaller registries
+/// account by at most 10 KiB. That covers a snapshot of up to 105 members, so smaller registries
 /// never need this. For a larger one, call it once per 10 KiB the next version is short of, in the
 /// same transaction as the instruction that publishes that version, which adds the last 10 KiB
 /// itself:
 ///
-/// - 107 to 213 members: one call;
-/// - 214 to 256 members: two calls.
+/// - 106 to 212 members: one call;
+/// - 213 to 256 members: two calls.
 ///
 /// Each call grows the account toward the largest size the next version could need: one record
 /// more than the current version, or `members` records when that is larger. A registration needs

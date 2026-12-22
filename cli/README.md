@@ -27,7 +27,7 @@ You also need a funded wallet and a reachable RPC. Global options, with their de
 | Group | Commands |
 |---|---|
 | `init` | initialize protocol |
-| `registry` | `register` \| `rotate-key` \| `rotation-digest` \| `update-endpoint` \| `deactivate` \| `withdraw-deposit` \| `set-buffer` \| `reinstate` \| `init-head` \| `set-admission-delay` \| `activate` \| `cancel` |
+| `registry` | `register` \| `rotate-key` \| `rotation-digest` \| `update-endpoint` \| `deactivate` \| `withdraw-deposit` \| `set-buffer` \| `reinstate` \| `start-root-chain` \| `set-admission-delay` \| `activate` \| `cancel` |
 | `plan` | `add` \| `update` \| `show` |
 | `subscription` | `subscribe` \| `extend` |
 | `delegate` | `add` \| `remove` |
@@ -164,7 +164,7 @@ yarn molpha registry rotate-key \
 ```
 
 Commands that publish a registry version (`register`, `activate`, `rotate-key`, `deactivate`,
-`reinstate`, `set-buffer`, `slash`, `admin update-config --min-signers`) add the `extend_registry` instructions a registry of more than 106 members
+`reinstate`, `set-buffer`, `slash`, `admin update-config --min-signers`) add the `extend_registry` instructions a registry of more than 105 members
 needs, in the same transaction, paid by the wallet. `account registry-version` prints a snapshot's
 members, which the IDL does not describe: they are decoded from the raw account
 (`lib/registry.ts`).
@@ -256,7 +256,7 @@ Deactivation stops the gateway's dispatch signatures from admitting tickets imme
 yarn molpha provider register --molpha-signer --authority-wallet <SIGNER_KEYPAIR> \
   --secp-pubkey <HEX> --p2p-key <HEX_OR_BASE58> --registration-salt <HEX> \
   --pop-sig-r <HEX> --pop-sig-s <HEX>
-yarn molpha registry init-head
+yarn molpha registry start-root-chain
 
 # How long a registration waits. 0 (the default) publishes at once.
 yarn molpha registry set-admission-delay --seconds 172800
@@ -267,7 +267,7 @@ yarn molpha registry activate --secp-pubkey <HEX>
 yarn molpha registry cancel --secp-pubkey <HEX>
 ```
 
-After `init-head`, `set-buffer` prints `"staged": true`: the new buffer applies from the next
+After `start-root-chain`, `set-buffer` prints `"staged": true`: the new buffer applies from the next
 registry version.
 
 ## Notes

@@ -1,7 +1,7 @@
 //! Allocation of registry snapshot accounts.
 //!
 //! A snapshot is sized to its membership, and an account can grow by at most 10 KiB within one
-//! top-level instruction. A snapshot of up to 106 members is therefore created by the
+//! top-level instruction. A snapshot of up to 105 members is therefore created by the
 //! instruction that publishes it. A larger one is allocated beforehand by `extend_registry`, in
 //! as many instructions as it needs, and the publishing instruction brings it to its final size.
 

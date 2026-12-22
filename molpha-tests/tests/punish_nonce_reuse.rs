@@ -39,7 +39,7 @@ const NONCE_REUSE_CU_CEILING: u64 = 800_000;
 ///
 /// Args are fixed-size apart from the proof, so each level of batch depth costs exactly 32 bytes.
 /// Deeper batches stay filable through a v0 transaction with an address lookup table.
-const MAX_LEGACY_PROOF_DEPTH: usize = 3;
+const MAX_LEGACY_PROOF_DEPTH: usize = 5;
 
 struct Case {
     p: Protocol,
@@ -529,8 +529,6 @@ fn a_node_index_outside_the_registry_is_rejected() {
         evidence_registry: pda::registry(args.registry_version),
         current_registry: pda::registry(case.p.current_version()),
         new_registry: pda::registry(case.p.current_version() + 1),
-        registry_head: pda::registry_head(),
-        new_registry_root: pda::registry_root(case.p.current_version() + 1),
         punishment_case: pda::punishment_case(&args.hash()),
         node_deposit_vault: case.p.node_deposit_vault(),
         treasury: case.p.treasury(),

@@ -12,7 +12,6 @@ import {
   currentRegistryVersion,
   fetchRegistry,
   registryExtendInstructions,
-  registryRootAccounts,
 } from "../lib/registry";
 import { registryRecords } from "../lib/signing/attestation";
 import {
@@ -135,7 +134,6 @@ export function registerUpdateConfigCommand(admin: Command): void {
           registryState: findRegistryStatePda(ctx.programId)[0],
           currentRegistry,
           newRegistry: findRegistryPda(ctx.programId, currentVersion + 1)[0],
-          ...registryRootAccounts(ctx.programId, currentVersion + 1),
           systemProgram: SystemProgram.programId,
         })
         // A new `min_signers` publishes a registry version; nothing else here does.

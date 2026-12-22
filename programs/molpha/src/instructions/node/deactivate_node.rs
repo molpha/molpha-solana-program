@@ -4,8 +4,8 @@ use crate::{
     error::MolphaError,
     events::{NodeDeactivated, ProviderEjected, RegistryUpdated, RegistryVersionReason},
     state::{
-        Node, NodeStatus, ProtocolConfig, Provider, ProviderStatus, Registry, RegistryHead,
-        RegistryRef, RegistryRoot, RegistryState, RegistryTransition,
+        Node, NodeStatus, ProtocolConfig, Provider, ProviderStatus, Registry, RegistryRef,
+        RegistryState, RegistryTransition,
     },
 };
 
@@ -46,15 +46,12 @@ fn deactivate_node_member(ctx: Context<DeactivateNode>, node_owner: Pubkey) -> R
         &RegistryTransition {
             current: &ctx.accounts.current_registry,
             next: &ctx.accounts.new_registry,
-            head: &ctx.accounts.registry_head,
-            root: &ctx.accounts.new_registry_root,
             payer: &ctx.accounts.authority,
             system_program: &ctx.accounts.system_program,
             grace_active_until,
             min_signatures: ctx.accounts.protocol_config.min_signers,
             now: clock.unix_timestamp,
             bump: ctx.bumps.new_registry,
-            root_bump: ctx.bumps.new_registry_root,
         },
         node_key,
     )?;
@@ -88,15 +85,12 @@ fn eject_provider_member(ctx: Context<DeactivateNode>) -> Result<()> {
         &RegistryTransition {
             current: &ctx.accounts.current_registry,
             next: &ctx.accounts.new_registry,
-            head: &ctx.accounts.registry_head,
-            root: &ctx.accounts.new_registry_root,
             payer: &ctx.accounts.authority,
             system_program: &ctx.accounts.system_program,
             grace_active_until,
             min_signatures: ctx.accounts.protocol_config.min_signers,
             now,
             bump: ctx.bumps.new_registry,
-            root_bump: ctx.bumps.new_registry_root,
         },
         provider_key,
     )?;
@@ -158,18 +152,6 @@ pub struct DeactivateNode<'info> {
         bump,
     )]
     pub new_registry: UncheckedAccount<'info>,
-
-    /// CHECK: the root chain's head; the handler checks its owner and type.
-    #[account(mut, seeds = [RegistryHead::SEED_PREFIX], bump)]
-    pub registry_head: UncheckedAccount<'info>,
-
-    /// CHECK: the next version's root, which the handler creates once the chain has started.
-    #[account(
-        mut,
-        seeds = [RegistryRoot::SEED_PREFIX, registry_state.next_version.to_le_bytes().as_ref()],
-        bump,
-    )]
-    pub new_registry_root: UncheckedAccount<'info>,
 
     /// The node to deactivate; omit it when a provider leaves.
     #[account(

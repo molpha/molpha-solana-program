@@ -5,8 +5,8 @@ use crate::{
     error::MolphaError,
     events::{OffenceProven, RegistryUpdated, RegistryVersionReason},
     state::{
-        bps_of, EvidenceAccounts, Offence, ProtocolConfig, PunishmentCase, Registry, RegistryHead,
-        RegistryRef, RegistryRoot, RegistryState, RegistryTransition,
+        bps_of, EvidenceAccounts, Offence, ProtocolConfig, PunishmentCase, Registry, RegistryRef,
+        RegistryState, RegistryTransition,
     },
     utils::slash::{slash_guilty_nodes, SlashInput},
 };
@@ -57,15 +57,12 @@ pub fn slash_offence<'info>(
         &RegistryTransition {
             current: &ctx.accounts.current_registry,
             next: &ctx.accounts.new_registry,
-            head: &ctx.accounts.registry_head,
-            root: &ctx.accounts.new_registry_root,
             payer: &ctx.accounts.reporter,
             system_program: &ctx.accounts.system_program,
             grace_active_until,
             min_signatures: config.min_signers,
             now: clock.unix_timestamp,
             bump: ctx.bumps.new_registry,
-            root_bump: ctx.bumps.new_registry_root,
         },
         &batch.victims,
     )?;
@@ -219,18 +216,6 @@ pub struct SlashOffence<'info> {
         bump,
     )]
     pub new_registry: UncheckedAccount<'info>,
-
-    /// CHECK: the root chain's head; the handler checks its owner and type.
-    #[account(mut, seeds = [RegistryHead::SEED_PREFIX], bump)]
-    pub registry_head: UncheckedAccount<'info>,
-
-    /// CHECK: the next version's root, which the handler creates once the chain has started.
-    #[account(
-        mut,
-        seeds = [RegistryRoot::SEED_PREFIX, registry_state.next_version.to_le_bytes().as_ref()],
-        bump,
-    )]
-    pub new_registry_root: UncheckedAccount<'info>,
 
     #[account(
         init,

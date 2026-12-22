@@ -17,7 +17,6 @@ import {
   currentRegistryVersion,
   fetchRegistry,
   registryExtendInstructions,
-  registryRootAccounts,
 } from "../lib/registry";
 import {
   liveProviderSlots,
@@ -39,9 +38,7 @@ import {
   findNodePda,
   findPendingAdditionPda,
   findProtocolConfigPda,
-  findRegistryHeadPda,
   findRegistryPda,
-  findRegistryRootPda,
   findRegistryStatePda,
   findKeyXClaimPda,
 } from "../lib/pdas";
@@ -251,7 +248,6 @@ export function registerRegistryCommands(program: Command): void {
           registryState,
           currentRegistry,
           newRegistry,
-          ...registryRootAccounts(ctx.programId, newRegistryVersion),
           node,
           provider: null,
           ...admission.accounts,
@@ -264,7 +260,7 @@ export function registerRegistryCommands(program: Command): void {
         })
         .preInstructions([
           ComputeBudgetProgram.setComputeUnitLimit({ units: 450_000 }),
-          // Past 106 members the next version is allocated ahead of the registration.
+          // Past 105 members the next version is allocated ahead of the registration.
           ...(await registryExtendInstructions(
             ctx.program,
             ctx.wallet.publicKey,
@@ -391,7 +387,6 @@ export function registerRegistryCommands(program: Command): void {
           registryState,
           currentRegistry,
           newRegistry,
-          ...registryRootAccounts(ctx.programId, newRegistryVersion),
           node,
           provider: null,
           keyXClaim,
@@ -490,7 +485,6 @@ export function registerRegistryCommands(program: Command): void {
           registryState,
           currentRegistry,
           newRegistry,
-          ...registryRootAccounts(ctx.programId, newRegistryVersion),
           node,
           provider: null,
           systemProgram: SystemProgram.programId,
@@ -603,7 +597,6 @@ export function registerRegistryCommands(program: Command): void {
           registryState,
           currentRegistry,
           newRegistry,
-          ...registryRootAccounts(ctx.programId, newRegistryVersion),
           systemProgram: SystemProgram.programId,
         })
         .preInstructions(
@@ -663,7 +656,6 @@ export function registerRegistryCommands(program: Command): void {
           registryState,
           currentRegistry,
           newRegistry,
-          ...registryRootAccounts(ctx.programId, newRegistryVersion),
           node,
           systemProgram: SystemProgram.programId,
         })
@@ -686,7 +678,7 @@ export function registerRegistryCommands(program: Command): void {
     });
 
   registry
-    .command("init-head")
+    .command("start-root-chain")
     .description(
       "Start the registry's root chain at the current version. Runs once, after the Molpha signer is registered; every later version extends the chain",
     )
@@ -694,29 +686,25 @@ export function registerRegistryCommands(program: Command): void {
       const ctx = await getCliContext(command);
       const loaded = await loadRegistryState(ctx);
       const version = Number(loaded.state.currentVersion);
-      const [registryHead] = findRegistryHeadPda(ctx.programId);
-      const [registryRoot] = findRegistryRootPda(ctx.programId, version);
+      const [currentRegistry] = findRegistryPda(ctx.programId, version);
       const signature = await (ctx.program.methods as any)
-        .initRegistryHead()
+        .startRootChain()
         .accountsPartial({
           authority: ctx.wallet.publicKey,
           protocolConfig: findProtocolConfigPda(ctx.programId)[0],
           registryState: loaded.address,
-          currentRegistry: findRegistryPda(ctx.programId, version)[0],
-          registryHead,
-          registryRoot,
-          systemProgram: SystemProgram.programId,
+          currentRegistry,
         })
         .rpc();
-      const root = await (ctx.program.account as any).registryRoot.fetch(
-        registryRoot,
+      const { root } = await (ctx.program.account as any).registry.fetch(
+        currentRegistry,
         "confirmed",
       );
       writeJson({
         signature,
         anchorVersion: version,
-        registryHead: registryHead.toBase58(),
-        root: `0x${Buffer.from(root.root).toString("hex")}`,
+        registryState: loaded.address.toBase58(),
+        root: `0x${Buffer.from(root).toString("hex")}`,
       });
     });
 
@@ -779,7 +767,6 @@ export function registerRegistryCommands(program: Command): void {
           registryState: loaded.address,
           currentRegistry,
           newRegistry,
-          ...registryRootAccounts(ctx.programId, newRegistryVersion),
           ...pending.accounts,
           systemProgram: SystemProgram.programId,
         })

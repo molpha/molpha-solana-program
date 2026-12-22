@@ -136,7 +136,7 @@ fn registry_account(reg: &Reg, bump: u8) -> Vec<u8> {
         } else {
             reg.node_count + record.index - molpha_verifier::PROVIDER_BIT_BASE
         };
-        let at = 32 + 96 * table_index;
+        let at = 72 + 96 * table_index;
         data[at..at + 32].copy_from_slice(&record.account);
         data[at + 32..at + 64].copy_from_slice(&record.x);
         data[at + 64..at + 96].copy_from_slice(&record.y);

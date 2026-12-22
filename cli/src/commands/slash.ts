@@ -23,7 +23,6 @@ import {
   currentRegistryVersion,
   fetchRegistry,
   registryExtendInstructions,
-  registryRootAccounts,
 } from "../lib/registry";
 import {
   findEpochPda,
@@ -135,7 +134,6 @@ async function sendSlashOffence(
       evidenceRegistry,
       currentRegistry,
       newRegistry,
-      ...registryRootAccounts(ctx.programId, currentVersion + 1),
       punishmentCase,
       nodeDepositVault: findNodeDepositVault(ctx.programId, config.usdcMint),
       treasury: findTreasuryAta(ctx.programId, config.usdcMint),
