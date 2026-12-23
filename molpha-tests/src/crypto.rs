@@ -502,18 +502,17 @@ pub fn forge_partial_transcript(
 // bitmaps
 // ---------------------------------------------------------------------------
 
-/// 256-bit big-endian bitmap with `bits` set — the on-chain `signers_bitmap` encoding.
-pub fn bitmap_from_bits(bits: &[usize]) -> [u8; 32] {
-    let mut bitmap = molpha_verifier::Bitmap::new();
-    for bit in bits {
-        bitmap.set_bit(*bit);
-    }
-    bitmap.to_bytes()
+/// The `node_bitmap` of an attestation signed by the nodes at `slots`.
+pub fn bitmap_from_bits(slots: &[usize]) -> u64 {
+    slots.iter().fold(0, |bitmap, slot| {
+        assert!(*slot < 64, "a registry has 64 node slots");
+        bitmap | 1 << slot
+    })
 }
 
-pub fn bitmap_bits(bitmap: &[u8; 32]) -> Vec<usize> {
-    let bitmap = molpha_verifier::Bitmap::load(bitmap);
-    (0..256).filter(|bit| bitmap.bit_set(*bit)).collect()
+/// The slots set in a `node_bitmap`, ascending.
+pub fn bitmap_bits(bitmap: u64) -> Vec<usize> {
+    (0..64).filter(|slot| bitmap >> slot & 1 == 1).collect()
 }
 
 #[cfg(test)]
@@ -597,7 +596,7 @@ mod tests {
 
     #[test]
     fn bitmap_round_trips_through_bit_positions() {
-        let bits = [0usize, 3, 7, 8, 255];
-        assert_eq!(bitmap_bits(&bitmap_from_bits(&bits)), bits.to_vec());
+        let bits = [0usize, 3, 7, 8, 63];
+        assert_eq!(bitmap_bits(bitmap_from_bits(&bits)), bits.to_vec());
     }
 }

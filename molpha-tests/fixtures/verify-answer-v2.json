@@ -1,0 +1,9 @@
+{
+  "messageHash": "0x0ccba477a7f8fa4b7559f92c8948ad76061813ae55bc42fdfeafdf226e2d4a57",
+  "schnorrSignature": {
+    "signature": "0x4253fb36a5b449364204faf20aca4efaeba0e6da15757aafd19245999df730a9",
+    "commitment": "0x44115cb8f73f72daebdbcc94a94577fe1f9d80f3",
+    "nodeBitmap": 2032,
+    "providerKeyId": 0
+  }
+}

@@ -14,6 +14,9 @@ use super::{
 pub struct EvidenceAccounts<'info, 'a> {
     pub remaining: &'info [AccountInfo<'info>],
     pub evidence_registry: &'a AccountLoader<'info, Registry>,
+    /// The `ProviderKey` each attestation of the evidence names, in the evidence's order. `None`
+    /// for one no provider signed.
+    pub provider_keys: [Option<&'a AccountInfo<'info>>; 2],
     pub protocol_config: &'a ProtocolConfig,
     pub current_registry_version: u32,
 }

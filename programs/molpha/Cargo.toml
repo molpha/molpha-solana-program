@@ -28,7 +28,7 @@ custom-panic = []
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("solana"))'] }
 
 [dependencies]
-molpha-verifier = { git = "https://github.com/Molpha/molpha-verifier", rev = "9ccf1d18745e98edb3f137ac7ea82267dddc94eb", features = ["anchor"] }
+molpha-verifier = { git = "https://github.com/Molpha/molpha-verifier", rev = "2b613265529444961c1991768bd03c78a3454b27", features = ["anchor"] }
 anchor-lang = { version = "1.2.1", features = ["init-if-needed"] }
 anchor-spl = { version = "1.2.1", default-features = false, features = [
     "solana-v3",

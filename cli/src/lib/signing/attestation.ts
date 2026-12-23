@@ -1,5 +1,4 @@
 import { BN } from "@coral-xyz/anchor";
-import { PublicKey } from "@solana/web3.js";
 import * as crypto from "crypto";
 import * as secp256k1 from "@noble/secp256k1";
 import { Point } from "@noble/secp256k1";
@@ -8,7 +7,7 @@ import { bytesToHex, fixedBytes, hexToBytes } from "../utils";
 import { fixtureSourceId, VerifyAttestationFixture } from "./fixtures";
 
 const MESSAGE_PREFIX = Buffer.from(
-  keccak_256(Buffer.from("MOLPHA_MESSAGE_V1")),
+  keccak_256(Buffer.from("MOLPHA_MESSAGE_V2")),
 );
 /**
  * Width of the selection window in milliseconds. `timestamp` is unix milliseconds;
@@ -16,14 +15,9 @@ const MESSAGE_PREFIX = Buffer.from(
  * precision never changes who is selected. Mirrors `SELECTION_WINDOW_MS` in `molpha-verifier`.
  */
 export const SELECTION_WINDOW_MS = 1000;
-/** Bits and records `[0, NODE_SLOTS)` are operator nodes; the rest are provider signers. */
+/** Node slots of a registry, and the width of a node bitmap: node slot `i` signs at bit `i`. */
 export const NODE_SLOTS = 64;
-/** Record and bit of provider slot 0; provider slot `p` sits at `PROVIDER_BIT_BASE + p`. */
-export const PROVIDER_BIT_BASE = 64;
-/** Provider slots (0..191). Slot 0 is reserved for the Molpha signer. */
-export const MAX_PROVIDER_SLOTS = 192;
-/** The first provider slot a provider can take. */
-export const FIRST_PROVIDER_SLOT = 1;
+const U64_MASK = (1n << 64n) - 1n;
 const SELECTION_SEED_PREFIX = Buffer.from(
   keccak_256(Buffer.from("MOLPHA_SELECTION_V1")),
 );
@@ -50,7 +44,10 @@ export type E2eAttestationFields = {
 
 /** Aggregate signature parts as raw bytes (`SchnorrSignature` on chain). */
 export type SchnorrSignatureBytes = {
-  signersBitmap: Uint8Array;
+  /** The nodes that signed, bit `i` for node slot `i`. */
+  nodeBitmap: bigint;
+  /** The provider key that signed with them; 0 or left out when none did. */
+  providerKeyId?: number;
   aggSigS?: Uint8Array;
   commitment?: Uint8Array;
 };
@@ -67,7 +64,8 @@ export type AttestationArgs = {
   signature: {
     aggSigS: number[];
     commitment: number[];
-    signersBitmap: number[];
+    nodeBitmap: BN;
+    providerKeyId: number;
   };
 };
 
@@ -76,7 +74,7 @@ export type CoalitionKeyArgs = { x: number[]; y: number[] };
 
 /**
  * Anchor `SubmitAttestationArgs`. `coalitionKey` may be left out while building offline; `submit`
- * then sums it from the signers' `Node` accounts.
+ * then sums it from the registry snapshot and the `ProviderKey`.
  */
 export type SubmitAttestationArgs = {
   attestation: AttestationArgs;
@@ -86,7 +84,7 @@ export type SubmitAttestationArgs = {
 
 export type SignedAttestation = {
   submitArgs: SubmitAttestationArgs;
-  signersBitmap: Uint8Array;
+  nodeBitmap: bigint;
   aggSigS: Uint8Array;
   commitment: Uint8Array;
 };
@@ -124,11 +122,28 @@ export function buildAttestation(
       commitment: Array.from(
         fixedBytes(fields.commitment ?? new Uint8Array(20), 20, "commitment"),
       ),
-      signersBitmap: Array.from(
-        fixedBytes(fields.signersBitmap, 32, "signers bitmap"),
-      ),
+      nodeBitmap: new BN(parseNodeBitmap(fields.nodeBitmap).toString()),
+      providerKeyId: fields.providerKeyId ?? 0,
     },
   };
+}
+
+/**
+ * A node bitmap from any form it is written in: a number, a decimal string (as this CLI prints
+ * one), `0x` hex, or an Anchor BN.
+ */
+export function parseNodeBitmap(value: unknown, label = "node bitmap"): bigint {
+  let bitmap: bigint;
+  try {
+    bitmap = BN.isBN(value)
+      ? BigInt(value.toString())
+      : BigInt(value as string | number | bigint);
+  } catch (_error) {
+    throw new Error(`Invalid ${label}: ${value}`);
+  }
+  if (bitmap < 0n || bitmap > U64_MASK)
+    throw new Error(`${label} must fit in u64`);
+  return bitmap;
 }
 
 /** Anchor `raw_value` arg (`null` when absent). */
@@ -176,7 +191,7 @@ function u32be(value: number): Uint8Array {
   return out;
 }
 
-function u64be(value: number): Uint8Array {
+function u64be(value: number | bigint): Uint8Array {
   const out = new Uint8Array(8);
   new DataView(out.buffer).setBigUint64(0, BigInt(value), false);
   return out;
@@ -198,13 +213,9 @@ function selectionHashRound(seed: Uint8Array, counter: number): Uint8Array {
   );
 }
 
-function fullMaskBigInt(nodeCount: number): bigint {
-  return nodeCount === 256 ? (1n << 256n) - 1n : (1n << BigInt(nodeCount)) - 1n;
-}
-
-function bigintToEvmBytes32(value: bigint): Uint8Array {
-  const hex = value.toString(16).padStart(64, "0");
-  return Uint8Array.from(Buffer.from(hex, "hex"));
+/** The bitmap of node slots `0..count`. */
+export function firstNodes(count: number): bigint {
+  return (1n << BigInt(count)) - 1n;
 }
 
 function sampleWithoutReplacement(
@@ -239,66 +250,27 @@ function sampleWithoutReplacement(
   return bitmap;
 }
 
-export function evmUint256BitmapForFirstN(count: number): Uint8Array {
-  const bitmap = new Uint8Array(32);
-  for (let index = 0; index < count; index += 1) {
-    const byteIndex = 31 - (index >> 3);
-    bitmap[byteIndex] |= 1 << (index & 7);
+/** The node slots set in `bitmap`, in ascending order. */
+export function bitmapBits(bitmap: bigint): number[] {
+  const bits: number[] = [];
+  for (let slot = 0; slot < NODE_SLOTS; slot += 1) {
+    if ((bitmap >> BigInt(slot)) & 1n) bits.push(slot);
   }
-  return bitmap;
-}
-
-export function evmBitmapBitSet(
-  signersBitmap: number[] | Uint8Array,
-  bit: number,
-): boolean {
-  const byteIndex = 31 - Math.floor(bit / 8);
-  const bitInByte = bit % 8;
-  const byte = signersBitmap[byteIndex] ?? 0;
-  return ((byte >> bitInByte) & 1) === 1;
-}
-
-export function bitmapPopcountEvm(signersBitmap: Uint8Array): number {
-  let count = 0;
-  for (let bit = 0; bit < 256; bit += 1) {
-    if (evmBitmapBitSet(signersBitmap, bit)) {
-      count += 1;
-    }
-  }
-  return count;
+  return bits;
 }
 
 /**
- * The node bits of a signers bitmap, `bitmap & NODE_MASK`: provider bits (`>= 64`) dropped. Only
- * these take part in selection, credit, tickets and punishment; every set bit, a provider's
- * included, counts toward `signaturesRequired` (`bitmapPopcountEvm`).
- */
-export function nodeBitsOf(signersBitmap: Uint8Array): Uint8Array {
-  const out = new Uint8Array(32);
-  // Big-endian: bit i is in byte 31 - (i >> 3), so bits 0..63 are the last 8 bytes.
-  out.set(Uint8Array.from(signersBitmap).subarray(24, 32), 24);
-  return out;
-}
-
-/** Number of node bits set: the credited signers, not the quorum count (that is `bitmapPopcountEvm`). */
-export function nodePopcountEvm(signersBitmap: Uint8Array): number {
-  return bitmapPopcountEvm(nodeBitsOf(signersBitmap));
-}
-
-/**
- * The committee size of a round: `signaturesRequired`, less one when a provider bit is set (the
- * provider is the last signer of the quorum). Selection, tickets and slashing draw by this number,
- * and the two draws are not nested. Mirrors `molpha_verifier::node_quorum`.
+ * The committee size of a round: `signaturesRequired`, less one when a provider signed (it is the
+ * last signer of the quorum). Selection, tickets and slashing draw by this number, and the two draws
+ * are not nested. Mirrors `molpha_verifier::node_quorum`.
  */
 export function nodeQuorum(
   signaturesRequired: number,
-  signersBitmap: Uint8Array,
+  providerKeyId: number,
 ): number {
-  const providers =
-    bitmapPopcountEvm(signersBitmap) - nodePopcountEvm(signersBitmap);
-  return providers > 0
-    ? Math.max(signaturesRequired - 1, 0)
-    : signaturesRequired;
+  return providerKeyId === 0
+    ? signaturesRequired
+    : Math.max(signaturesRequired - 1, 0);
 }
 
 /** Port of `NodeGroupBitmapLib.derive` / `derive_group_bitmap` in the on-chain program. */
@@ -306,29 +278,22 @@ export function deriveGroupBitmap(
   seed: Uint8Array,
   nodeCount: number,
   groupSize: number,
-): Uint8Array {
+): bigint {
   if (nodeCount <= 0) {
     throw new Error("nodeCount must be > 0");
   }
-  if (nodeCount > 256) {
-    throw new Error("nodeCount cannot exceed 256");
+  if (nodeCount > NODE_SLOTS) {
+    throw new Error(`nodeCount cannot exceed ${NODE_SLOTS}`);
   }
   if (groupSize > nodeCount) {
     throw new Error("groupSize cannot exceed nodeCount");
   }
-  if (groupSize === 0) {
-    return new Uint8Array(32);
-  }
-  if (groupSize === nodeCount) {
-    return bigintToEvmBytes32(fullMaskBigInt(nodeCount));
-  }
-
-  const bitmap =
-    groupSize > nodeCount / 2
-      ? fullMaskBigInt(nodeCount) ^
+  if (groupSize === 0) return 0n;
+  if (groupSize === nodeCount) return firstNodes(nodeCount);
+  return groupSize > nodeCount / 2
+    ? firstNodes(nodeCount) ^
         sampleWithoutReplacement(seed, nodeCount, nodeCount - groupSize)
-      : sampleWithoutReplacement(seed, nodeCount, groupSize);
-  return bigintToEvmBytes32(bitmap);
+    : sampleWithoutReplacement(seed, nodeCount, groupSize);
 }
 
 /** `timestamp` is unix milliseconds; the seed reads its 1 s window index. */
@@ -357,11 +322,9 @@ export function effectiveSelectionSize(
 }
 
 /**
- * The selection bitmap for a round. `nodeCount` is the registry's node slot count, holes
- * included, and `members` its node table. The draw runs over the node slots only
- * (`< NODE_SLOTS`): when `members` is given and some node slots are holes, over the live nodes with
- * each drawn rank mapped to that node's slot, as the program does; providers never take part and
- * never change the draw.
+ * The selection bitmap for a round. `nodeCount` is the registry's slot count, holes included, and
+ * `nodes` its table. When `nodes` is given and some slots are holes, the draw runs over the live
+ * nodes with each drawn rank mapped to that node's slot, as the program does.
  */
 export function deriveSignersBitmap(
   sourceId: Uint8Array,
@@ -370,29 +333,20 @@ export function deriveSignersBitmap(
   signaturesRequired: number,
   redundancyBuffer = 2,
   timestamp = 0,
-  members?: RegistryMemberLike[],
-): Uint8Array {
-  const nodeSlots = Math.min(nodeCount, NODE_SLOTS);
-  const live = members ? liveSlots({ nodeCount, members }) : undefined;
-  const drawn = live ? live.length : nodeSlots;
-  const selectionSize = effectiveSelectionSize(
-    signaturesRequired,
-    redundancyBuffer,
-    drawn,
-  );
+  nodes?: RegistryNodeLike[],
+): bigint {
+  const live = nodes ? liveSlots({ nodeCount, nodes }) : undefined;
+  const drawn = live ? live.length : nodeCount;
   const ranks = deriveGroupBitmap(
     deriveSelectionSeed(sourceId, registryVersion, timestamp),
     drawn,
-    selectionSize,
+    effectiveSelectionSize(signaturesRequired, redundancyBuffer, drawn),
   );
-  if (!live || live.length === nodeSlots) return ranks;
-  const out = new Uint8Array(32);
-  for (let rank = 0; rank < live.length; rank += 1) {
-    if (!evmBitmapBitSet(ranks, rank)) continue;
-    const slot = live[rank];
-    out[31 - (slot >> 3)] |= 1 << (slot & 7);
-  }
-  return out;
+  if (!live || live.length === nodeCount) return ranks;
+  return bitmapBits(ranks).reduce(
+    (slots, rank) => slots | (1n << BigInt(live[rank])),
+    0n,
+  );
 }
 
 /**
@@ -405,20 +359,20 @@ export function attestationSelection(
   registry: {
     nodeCount: number;
     redundancyBuffer: number;
-    members?: RegistryMemberLike[];
+    nodes?: RegistryNodeLike[];
   },
   signaturesRequired: number,
   timestamp: number,
-  signersBitmap: Uint8Array,
-): Uint8Array {
+  providerKeyId: number,
+): bigint {
   return deriveSignersBitmap(
     sourceId,
     registryVersion,
     Number(registry.nodeCount),
-    nodeQuorum(signaturesRequired, signersBitmap),
+    nodeQuorum(signaturesRequired, providerKeyId),
     Number(registry.redundancyBuffer),
     timestamp,
-    registry.members,
+    registry.nodes,
   );
 }
 
@@ -452,7 +406,8 @@ export function computeMessageHash(params: {
   sourceId: Uint8Array;
   registryVersion: number;
   signaturesRequired: number;
-  signersBitmap: Uint8Array;
+  nodeBitmap: bigint;
+  providerKeyId?: number;
   value: Uint8Array;
   timestamp: number;
 }): Uint8Array {
@@ -463,7 +418,8 @@ export function computeMessageHash(params: {
     u32be(params.registryVersion),
     Uint8Array.from([params.signaturesRequired]),
     u64be(params.timestamp),
-    params.signersBitmap,
+    u64be(params.nodeBitmap),
+    u32be(params.providerKeyId ?? 0),
   ]);
 }
 
@@ -503,35 +459,33 @@ export function schnorrSignForVerifier(params: {
   return { s: bytes32FromBigintBE(s), commitment };
 }
 
+/** Sign a node round with test keys: `signerMaterial[i]` signs for node slot `i`. */
 export function signE2eAttestation(
   registryVersion: number,
   signerMaterial: E2eSignerMaterial,
-  signerCountOrBitmap: number | Uint8Array,
+  signerCountOrBitmap: number | bigint,
   sourceId: Uint8Array,
   attestation: E2eAttestationFields,
   signaturesRequired?: number,
 ): SignedAttestation {
-  const signersBitmap =
+  const nodeBitmap =
     typeof signerCountOrBitmap === "number"
-      ? evmUint256BitmapForFirstN(signerCountOrBitmap)
+      ? firstNodes(signerCountOrBitmap)
       : signerCountOrBitmap;
-  const signerCount = bitmapPopcountEvm(signersBitmap);
-  const required = signaturesRequired ?? signerCount;
+  const signers = bitmapBits(nodeBitmap);
+  const required = signaturesRequired ?? signers.length;
   const messageHash = computeMessageHash({
     sourceId,
     registryVersion,
     signaturesRequired: required,
-    signersBitmap,
+    nodeBitmap,
     value: attestation.value,
     timestamp: attestation.timestamp,
   });
 
   let coalitionPoint = Point.ZERO;
   let coalitionSecretKey = 0n;
-  for (let bit = 0; bit < 256; bit += 1) {
-    if (!evmBitmapBitSet(signersBitmap, bit)) {
-      continue;
-    }
+  for (const bit of signers) {
     if (bit >= signerMaterial.privKeys.length) {
       throw new Error(`Missing signer material for registry index ${bit}`);
     }
@@ -561,7 +515,7 @@ export function signE2eAttestation(
         registryVersion,
         signaturesRequired: required,
         timestamp: attestation.timestamp,
-        signersBitmap,
+        nodeBitmap,
         aggSigS: s,
         commitment,
       }),
@@ -571,7 +525,7 @@ export function signE2eAttestation(
         y: Array.from(secp256k1.etc.numberToBytesBE(coalitionAffine.y)),
       },
     },
-    signersBitmap,
+    nodeBitmap,
     aggSigS: s,
     commitment,
   };
@@ -580,19 +534,17 @@ export function signE2eAttestation(
 export function buildSubmitArgsFromFixture(
   fixture: VerifyAttestationFixture,
 ): SubmitAttestationArgs {
-  const signersBitmap = uint256BE(
-    BigInt(fixture.schnorrSignature.signersBitmap),
-  );
-  const signaturesRequired =
-    fixture.dataUpdate.signaturesRequired ?? bitmapPopcountEvm(signersBitmap);
+  const nodeBitmap = parseNodeBitmap(fixture.schnorrSignature.nodeBitmap);
   return {
     attestation: buildAttestation({
       value: hexToBytes(fixture.dataUpdate.value, 32, "value"),
       sourceId: hexToBytes(fixtureSourceId(fixture), 32, "source id"),
       registryVersion: fixture.dataUpdate.registryVersion,
-      signaturesRequired,
+      signaturesRequired:
+        fixture.dataUpdate.signaturesRequired ?? bitmapBits(nodeBitmap).length,
       timestamp: fixture.dataUpdate.timestamp,
-      signersBitmap,
+      nodeBitmap,
+      providerKeyId: fixture.schnorrSignature.providerKeyId,
       aggSigS: hexToBytes(fixture.schnorrSignature.signature, 32, "signature"),
       commitment: hexToBytes(
         fixture.schnorrSignature.commitment.toLowerCase(),
@@ -604,177 +556,80 @@ export function buildSubmitArgsFromFixture(
   };
 }
 
-function uint256BE(value: bigint): Uint8Array {
-  const out = new Uint8Array(32);
-  let next = value;
-  for (let index = 31; index >= 0 && next > 0n; index -= 1) {
-    out[index] = Number(next & 0xffn);
-    next >>= 8n;
-  }
-  return out;
-}
-
-/** One registry member as the program stores it: the node account and its signing key. */
-export type RegistryMemberLike = {
-  node: number[] | Uint8Array;
+/** One registry record: a member id and the key that version verifies it with. */
+export type RegistryNodeLike = {
+  memberId: number;
   x: number[] | Uint8Array;
   y: number[] | Uint8Array;
 };
 
 /**
- * A decoded `Registry` snapshot: two tables, as the account stores them. `members` holds the
- * `nodeCount` node slots (node slot `i` signs at bit `i`) and `providers` the `providerCount`
- * provider slots (provider slot `p` signs at bit `PROVIDER_BIT_BASE + p`; slot 0 is reserved).
- * Each count includes the holes: a removed member leaves an all-zero record, and the others keep
- * their slots. A registry without providers may leave both provider fields out.
+ * A decoded `Registry` snapshot: `nodeCount` slots, node slot `i` signing at bit `i`. The count
+ * includes the holes: a removed node leaves an all-zero record, and the others keep their slots.
  */
 export type RegistryLike = {
   nodeCount: number;
-  members: RegistryMemberLike[];
-  providerCount?: number;
-  providers?: RegistryMemberLike[];
+  nodes: RegistryNodeLike[];
 };
 
-/** Records the snapshot stores: its node slots and its provider slots. */
-export function registryRecords(registry: RegistryLike): number {
-  return Number(registry.nodeCount) + Number(registry.providerCount ?? 0);
+/** A hole: the slot of a removed node. */
+export function isVacant(node: RegistryNodeLike): boolean {
+  return Array.from(node.x).every((byte) => byte === 0);
 }
 
-/** The provider slots of `registry`, holes included. */
-function providerTable(registry: RegistryLike): RegistryMemberLike[] {
-  return (registry.providers ?? []).slice(
-    0,
-    Number(registry.providerCount ?? 0),
+/** The slots that hold a live node, in ascending order. */
+export function liveSlots(registry: RegistryLike): number[] {
+  const slots: number[] = [];
+  for (let slot = 0; slot < Number(registry.nodeCount); slot += 1) {
+    if (!isVacant(registry.nodes[slot])) slots.push(slot);
+  }
+  return slots;
+}
+
+/** The slot of the node with member id `memberId`, or -1 when this version does not hold it. */
+export function registrySlotOf(
+  registry: RegistryLike,
+  memberId: number,
+): number {
+  return (
+    liveSlots(registry).find(
+      (slot) => Number(registry.nodes[slot].memberId) === memberId,
+    ) ?? -1
   );
 }
 
-/** A hole: the slot of a removed member. */
-export function isVacantMember(member: RegistryMemberLike): boolean {
-  return Array.from(member.node).every((byte) => byte === 0);
-}
-
-/** Node slots (`< NODE_SLOTS`) that hold a live node, in ascending order. */
-export function liveSlots(registry: RegistryLike): number[] {
-  const slots: number[] = [];
-  const end = Math.min(Number(registry.nodeCount), NODE_SLOTS);
-  for (let slot = 0; slot < end; slot += 1) {
-    if (!isVacantMember(registry.members[slot])) slots.push(slot);
-  }
-  return slots;
-}
-
-/** Provider slots (`p`, signing at bit `PROVIDER_BIT_BASE + p`) that hold a live provider. */
-export function liveProviderSlots(registry: RegistryLike): number[] {
-  const slots: number[] = [];
-  providerTable(registry).forEach((member, slot) => {
-    if (!isVacantMember(member)) slots.push(slot);
-  });
-  return slots;
-}
-
-/** The signer bit of `account` (a node or a provider PDA), or -1 when it is not live. */
-export function registrySlotOf(
-  registry: RegistryLike,
-  node: PublicKey,
-): number {
-  const matches = (member: RegistryMemberLike) =>
-    !isVacantMember(member) &&
-    new PublicKey(Uint8Array.from(member.node)).equals(node);
-  for (let slot = 0; slot < Number(registry.nodeCount); slot += 1) {
-    if (matches(registry.members[slot])) return slot;
-  }
-  const providers = providerTable(registry);
-  for (let slot = 0; slot < providers.length; slot += 1) {
-    if (matches(providers[slot])) return PROVIDER_BIT_BASE + slot;
-  }
-  return -1;
-}
-
 /**
- * The slot a node registering now would take: the lowest hole in the node table, else the slot
- * after it while there are fewer than `NODE_SLOTS`. -1 when all 64 node slots are taken.
+ * The slot a node registering now would take: the lowest hole, else the slot after the last while
+ * there are fewer than `NODE_SLOTS`. -1 when all are taken.
  */
 export function nextRegistrySlot(registry: RegistryLike): number {
   const count = Number(registry.nodeCount);
-  for (let slot = 0; slot < Math.min(count, NODE_SLOTS); slot += 1) {
-    if (isVacantMember(registry.members[slot])) return slot;
+  for (let slot = 0; slot < count; slot += 1) {
+    if (isVacant(registry.nodes[slot])) return slot;
   }
   return count < NODE_SLOTS ? count : -1;
 }
 
-/**
- * The provider slot a registration now would take: the lowest from `FIRST_PROVIDER_SLOT` that is a
- * hole or past the provider table. -1 when all are taken.
- */
-export function nextProviderSlot(registry: RegistryLike): number {
-  const providers = providerTable(registry);
-  for (let slot = FIRST_PROVIDER_SLOT; slot < MAX_PROVIDER_SLOTS; slot += 1) {
-    if (slot >= providers.length || isVacantMember(providers[slot]))
-      return slot;
-  }
-  return -1;
-}
-
-/**
- * The live member signing at `bit`: node slot `bit` when `bit < NODE_SLOTS`, else provider slot
- * `bit - PROVIDER_BIT_BASE`. A hole or a slot past its table is an error.
- */
-export function registryMember(
+/** The live node at `slot`. A hole or a slot past the table is an error. */
+export function registryNode(
   registry: RegistryLike,
-  bit: number,
-): RegistryMemberLike {
-  let member: RegistryMemberLike | undefined;
-  if (bit >= 0 && bit < NODE_SLOTS) {
-    if (bit >= Number(registry.nodeCount)) {
-      throw new Error(`registry position ${bit} is outside node_count`);
-    }
-    member = registry.members[bit];
-  } else if (bit >= PROVIDER_BIT_BASE && bit < 256) {
-    const slot = bit - PROVIDER_BIT_BASE;
-    member = providerTable(registry)[slot];
-    if (!member) {
-      throw new Error(`registry position ${bit} is outside provider_count`);
-    }
-  } else {
-    throw new Error(`registry position ${bit} is not a signer bit`);
+  slot: number,
+): RegistryNodeLike {
+  if (slot < 0 || slot >= Number(registry.nodeCount)) {
+    throw new Error(`registry slot ${slot} is outside node_count`);
   }
-  if (isVacantMember(member)) {
-    throw new Error(`registry position ${bit} is a hole`);
+  const node = registry.nodes[slot];
+  if (isVacant(node)) {
+    throw new Error(`registry slot ${slot} is a hole`);
   }
-  return member;
-}
-
-/** The node account at registry position `bit`. */
-export function registryNode(registry: RegistryLike, bit: number): PublicKey {
-  return new PublicKey(Uint8Array.from(registryMember(registry, bit).node));
-}
-
-/**
- * The members named by `signersBitmap`, in ascending bit order. Their keys are what the program
- * sums to verify an aggregate: a snapshot names each signer's key, so no account is passed.
- */
-export function signerMembers(
-  registry: RegistryLike,
-  signersBitmap: number[] | Uint8Array,
-): RegistryMemberLike[] {
-  const members = [];
-  for (let bit = 0; bit < 256; bit += 1) {
-    if (evmBitmapBitSet(signersBitmap, bit)) {
-      members.push(registryMember(registry, bit));
-    }
-  }
-  return members;
+  return node;
 }
 
 export function describeSignedPayload(signed: SignedAttestation) {
   return {
     submitArgs: signed.submitArgs,
-    signersBitmapHex: bytesToHex(signed.signersBitmap),
+    nodeBitmapHex: `0x${signed.nodeBitmap.toString(16).padStart(16, "0")}`,
     aggSigSHex: bytesToHex(signed.aggSigS),
     commitmentAddrHex: bytesToHex(signed.commitment),
   };
-}
-
-export function buildBitmapFromFlag(value: string): Uint8Array {
-  return hexToBytes(value, 32, "signers bitmap");
 }

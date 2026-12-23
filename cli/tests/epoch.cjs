@@ -30,7 +30,8 @@ const FIXTURE = {
   timestamp: 1_700_000_000_000, // unix milliseconds
   aggSigS: new Uint8Array(32).fill(0x66),
   commitment: new Uint8Array(20).fill(0x77),
-  signersBitmap: new Uint8Array(32).fill(0x07),
+  nodeBitmap: 0x0707070707070707n,
+  providerKeyId: 5,
 };
 
 test("ticket id, ticket hash and dispatch message match the program's golden vectors", () => {
@@ -47,7 +48,7 @@ test("ticket id, ticket hash and dispatch message match the program's golden vec
   const messageHash = computeMessageHash(FIXTURE);
   assert.equal(
     hex(deriveTicketHash(messageHash, FIXTURE.aggSigS, FIXTURE.commitment)),
-    "a39fe3fd44902947ffc92501bf1019847a1ceda7c7e29157c8a1951676bce8d2",
+    "578fa49a4c192b7225ad051b4b60309c9339a45144d20578867aeb867fa01fd5",
   );
   assert.equal(
     hex(
@@ -72,17 +73,13 @@ test("the lottery compares the big-endian u64 prefix to tau", () => {
 });
 
 test("roster hints reuse known slots and append new nodes in selection order", () => {
-  const key = (n) => new PublicKey(new Uint8Array(32).fill(n)).toBytes();
-  const member = (n) => ({ node: key(n), x: [], y: [] });
+  const node = (memberId) => ({ memberId, x: [1], y: [1] });
   const registry = {
     nodeCount: 4,
-    members: [member(1), member(2), member(3), member(4)],
+    nodes: [node(11), node(12), node(13), node(14)],
   };
-  const epoch = { rosterLen: 2, roster: [key(3), key(1)] };
-  // Bits 0, 2 and 3 selected (big-endian bitmap, bit 0 in the last byte).
-  const selection = new Uint8Array(32);
-  selection[31] = 0b1101;
-  assert.deepEqual(rosterSlots(epoch, registry, selection), [1, 0, 2]);
+  const epoch = { rosterLen: 2, roster: [13, 11, 0, 0] };
+  assert.deepEqual(rosterSlots(epoch, registry, 0b1101n), [1, 0, 2]);
 });
 
 test("payout weight applies the relative availability floor only above the sample minimum", () => {
@@ -173,7 +170,8 @@ test(
       signature: {
         aggSigS: Array(32).fill(0),
         commitment: Array(20).fill(0),
-        signersBitmap: Array(32).fill(0),
+        nodeBitmap: bn(0, "node bitmap"),
+        providerKeyId: 0,
       },
     };
     const commands = [

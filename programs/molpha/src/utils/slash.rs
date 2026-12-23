@@ -11,12 +11,13 @@ use solana_keccak_hasher::hashv;
 use molpha_verifier::bitmap::{for_each_set_bit, Bitmap};
 use molpha_verifier::solana::verify_aggregate_over_hash_accounts;
 use molpha_verifier::Attestation;
-use molpha_verifier::{attestation_selection, CoalitionKey, RegistryView};
+use molpha_verifier::CoalitionKey;
 
 use crate::{
-    error::{map_attestation_accounts_err, map_attestation_err, MolphaError},
+    error::{map_attestation_accounts_err, MolphaError},
     events::NodePunished,
     state::{EvidenceAccounts, Member, MemberStatus, Offence, Registry, RegistryRef},
+    utils::attestation::committee,
 };
 
 /// Whether two attestations sign different values for one duty — every payload field but `value`
@@ -41,7 +42,8 @@ pub fn attestation_hash(attestation: &Attestation) -> [u8; 32] {
         payload.timestamp.to_be_bytes().as_slice(),
         signature.agg_sig_s.as_slice(),
         signature.commitment.as_slice(),
-        signature.signers_bitmap.as_slice(),
+        signature.node_bitmap.to_be_bytes().as_slice(),
+        signature.provider_key_id.to_be_bytes().as_slice(),
     ])
     .to_bytes()
 }
@@ -59,8 +61,8 @@ pub fn canonical_pair(hash_a: [u8; 32], hash_b: [u8; 32]) -> ([u8; 32], [u8; 32]
 /// Outcome of a [`slash_guilty_nodes`] batch.
 #[derive(Clone, Debug, Default)]
 pub struct PunishmentBatch {
-    /// Nodes slashed in resolution order; may be shorter than `guilty_bitmap` if some are tombstoned.
-    pub victims: Vec<Pubkey>,
+    /// Member ids of the nodes slashed, in resolution order; may be shorter than `guilty_bitmap` if some are tombstoned.
+    pub victims: Vec<u32>,
     /// Principal deducted from the victims and swept into the treasury.
     pub slashed_locked: u64,
     /// Reward credits cancelled, and so released from `ProtocolConfig.reward_liability`.
@@ -86,11 +88,6 @@ pub(crate) fn slash_guilty_nodes<'info>(
     let mut batch = PunishmentBatch::default();
     let kind = input.offence.kind();
 
-    // Guilty sets are nodes only: a provider has no deposit to slash.
-    require!(
-        input.guilty_bitmap.node_bits() == input.guilty_bitmap,
-        MolphaError::ProviderBitInNodeSet
-    );
     let registry = RegistryRef::load(input.evidence_registry.as_ref())?;
     let mut cursor = 0usize;
     for_each_set_bit(input.guilty_bitmap, |bit_pos| {
@@ -100,15 +97,14 @@ pub(crate) fn slash_guilty_nodes<'info>(
             .ok_or(error!(MolphaError::InvalidNodeAccount))?;
         cursor += 1;
 
-        // The account must be the registry member the evidence names. The snapshot is the
-        // authority on who sits at a position; a caller cannot substitute another node.
-        require_keys_eq!(
-            account_info.key(),
-            registry.node(bit_pos)?,
+        // The account must be the member the evidence names. The snapshot is the authority on who
+        // sits at a position; a caller cannot substitute another node. Owner and type are checked
+        // here, and a member id belongs to one account only.
+        let mut node: Account<Member> = Account::try_from(account_info)?;
+        require!(
+            node.id == registry.node(bit_pos)?.member_id(),
             MolphaError::InvalidNodeAccount
         );
-
-        let mut node: Account<Member> = Account::try_from(account_info)?;
         node.require_node()?;
 
         if node.status == MemberStatus::Tombstoned {
@@ -140,7 +136,7 @@ pub(crate) fn slash_guilty_nodes<'info>(
             new_status: node.status,
             punished_at: clock.unix_timestamp,
         });
-        batch.victims.push(node.key());
+        batch.victims.push(node.id);
         node.exit(&Member::owner())?;
 
         Ok::<(), Error>(())
@@ -160,48 +156,42 @@ pub struct SlashInput<'info, 'a> {
     pub offence: &'a Offence,
 }
 
-/// Require an evidence attestation's node signers to sit inside the selection derived for its
-/// duty (by its node quorum, so a provider round is drawn with one node less). Provider bits are
-/// not committee members and are ignored by the subset check.
+/// Require an evidence attestation's nodes to sit inside the committee drawn for its duty.
 ///
 /// Commitment reuse uses this so a selected coalition cannot be punished for an unsolicited
 /// signer's `R`. Equivocation does not: its gate is the two verifying aggregates, and unsolicited
 /// bits in that pair are filed separately. Quorum is not required.
 pub(crate) fn require_signers_selected(
     attestation: &Attestation,
-    registry: &RegistryView,
+    registry: &RegistryRef<'_>,
 ) -> Result<()> {
-    let signers = Bitmap::load(&attestation.signature.signers_bitmap);
-    let selection = attestation_selection(
-        &attestation.payload.source_id,
-        attestation.payload.timestamp,
-        attestation.payload.signatures_required,
-        &signers,
-        registry,
-    )
-    .map_err(map_attestation_err)?;
+    let nodes = Bitmap::new(attestation.signature.node_bitmap);
     require!(
-        signers.node_bits().is_subset(&selection),
+        nodes.is_subset(&committee(attestation, registry)?),
         MolphaError::SignersNotSubsetOfSelection
     );
     Ok(())
 }
 
-/// Verify an evidence attestation's aggregate signature against the keys in its registry snapshot.
+/// Verify an evidence attestation's aggregate signature against the node keys in its registry
+/// snapshot and, when a provider signed it, `provider_key`, the `ProviderKey` it names.
 ///
 /// Signature only — unlike `molpha_verifier::verify`, neither selection membership nor quorum is
 /// enforced, since unsolicited-signing evidence breaks the former by definition. Callers that
-/// need membership check it with [`require_signers_selected`].
+/// need membership check it with [`require_signers_selected`]. Nor is the provider key's validity
+/// window: a revoked key's signature still proves what the nodes signed.
 ///
 /// `coalition_key` is the reporter-supplied affine sum of the signers' keys; a wrong one fails
 /// the filing with `InvalidCoalitionKey` rather than reading as an invalid signature.
 pub(crate) fn verify_evidence_signature(
     ctx: &EvidenceAccounts<'_, '_>,
+    provider_key: Option<&AccountInfo<'_>>,
     attestation: &Attestation,
     coalition_key: &CoalitionKey,
 ) -> Result<()> {
     let is_valid = verify_aggregate_over_hash_accounts(
         &ctx.evidence_registry.to_account_info(),
+        provider_key,
         &attestation.signature,
         &attestation.message_hash(),
         attestation.payload.registry_version,

@@ -22,6 +22,7 @@ mod penalties;
 mod plans_and_subscriptions;
 mod protocol_config;
 mod provider_account_fixture;
+mod provider_keys;
 mod provider_layout;
 mod provider_vectors;
 mod providers;

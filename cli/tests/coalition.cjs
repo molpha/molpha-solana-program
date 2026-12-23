@@ -1,7 +1,12 @@
 const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
 const { test } = require("node:test");
+const { BorshInstructionCoder } = require("@coral-xyz/anchor");
+const { convertIdlToCamelCase } = require("@coral-xyz/anchor/dist/cjs/idl.js");
 const { etc, Point, CURVE } = require("@noble/secp256k1");
 const {
+  bitmapBits,
   deriveSignersBitmap,
   generateE2eSignerMaterialFromSeed,
   signE2eAttestation,
@@ -12,16 +17,14 @@ const {
   withOffenceCoalitionKeys,
 } = require("../dist/lib/coalition");
 const {
-  bitmapBits,
-  offenceCoalitionBitmaps,
+  offenceArg,
+  offenceSigners,
   remainingBitsFromOffence,
 } = require("../dist/lib/slash");
 
 const bytes = (length, fill) => Array(length).fill(fill);
 
-function attestation(bitmapByte) {
-  const signersBitmap = bytes(32, 0);
-  signersBitmap[31] = bitmapByte;
+function attestation(nodeBitmap, providerKeyId = 0) {
   return {
     payload: {
       value: bytes(32, 1),
@@ -33,7 +36,8 @@ function attestation(bitmapByte) {
     signature: {
       aggSigS: bytes(32, 4),
       commitment: bytes(20, 5),
-      signersBitmap,
+      nodeBitmap,
+      providerKeyId,
     },
   };
 }
@@ -67,30 +71,24 @@ test("signed submit args carry the signers' affine key sum", () => {
 test("pair offences need two keys, unsolicited signing one, the rest none", () => {
   const pair = {
     attestationA: attestation(0b011),
-    attestationB: attestation(0b110),
+    attestationB: attestation(0b110, 9),
   };
+  assert.deepEqual(offenceSigners({ equivocation: pair }), [
+    ["coalitionKeyA", { nodeBitmap: 0b011n, providerKeyId: 0 }],
+    ["coalitionKeyB", { nodeBitmap: 0b110n, providerKeyId: 9 }],
+  ]);
   assert.deepEqual(
-    offenceCoalitionBitmaps({ equivocation: pair }).map(([field, bitmap]) => [
-      field,
-      bitmap[31],
-    ]),
-    [
-      ["coalitionKeyA", 0b011],
-      ["coalitionKeyB", 0b110],
-    ],
-  );
-  assert.deepEqual(
-    offenceCoalitionBitmaps({ commitmentReuse: pair }).map(([field]) => field),
+    offenceSigners({ commitmentReuse: pair }).map(([field]) => field),
     ["coalitionKeyA", "coalitionKeyB"],
   );
   assert.deepEqual(
-    offenceCoalitionBitmaps({
+    offenceSigners({
       unsolicitedSigning: { attestation: attestation(1) },
     }).map(([field]) => field),
     ["coalitionKey"],
   );
   assert.deepEqual(
-    offenceCoalitionBitmaps({
+    offenceSigners({
       inactivity: { registryVersion: 1, nodeIndex: 0 },
     }),
     [],
@@ -100,7 +98,7 @@ test("pair offences need two keys, unsolicited signing one, the rest none", () =
 test("supplied offence keys are parsed in place and never summed from the registry", () => {
   // An empty registry: summing the signers' keys from it would throw, so a filled key proves
   // the supplied one was used.
-  const registry = { nodeCount: 0, members: [] };
+  const registry = { nodeCount: 0, nodes: [] };
   const offence = {
     equivocation: {
       attestationA: attestation(1),
@@ -121,50 +119,65 @@ test("supplied offence keys are parsed in place and never summed from the regist
   assert.equal(filled.equivocation.coalition_key_a, undefined);
 });
 
-/** A registry snapshot whose member `i` signs with private key `i + 1`. */
+/** A registry snapshot whose node `i` signs with private key `i + 1`. */
 function snapshot(count) {
-  const members = [];
+  const nodes = [];
   const points = [];
   for (let i = 0; i < count; i += 1) {
     const point = Point.BASE.multiply(BigInt(i + 1));
     const { x, y } = point.toAffine();
     points.push(point);
-    members.push({
-      node: bytes(32, i + 1),
+    nodes.push({
+      memberId: i + 1,
       x: Array.from(etc.numberToBytesBE(x)),
       y: Array.from(etc.numberToBytesBE(y)),
     });
   }
-  return { registry: { nodeCount: count, members }, points };
+  return { registry: { nodeCount: count, nodes }, points };
 }
 
-test("a coalition key is summed from the snapshot's member keys, no node accounts needed", () => {
+const xy = (point) => {
+  const { x, y } = point.toAffine();
+  return { x: etc.numberToBytesBE(x), y: etc.numberToBytesBE(y) };
+};
+
+test("a coalition key is summed from the snapshot's node keys and the provider key", () => {
   const { registry, points } = snapshot(4);
-  const bitmap = bytes(32, 0);
-  bitmap[31] = 0b1011; // members 0, 1 and 3
-  const key = coalitionKeyForSigners(registry, bitmap);
-  const expected = points[0].add(points[1]).add(points[3]);
-  assert.deepEqual(key, coalitionKeyFromPoint(expected));
+  const nodes = points[0].add(points[1]).add(points[3]);
+  assert.deepEqual(
+    coalitionKeyForSigners(registry, 0b1011n),
+    coalitionKeyFromPoint(nodes),
+  );
+  const provider = Point.BASE.multiply(77n);
+  assert.deepEqual(
+    coalitionKeyForSigners(registry, 0b1011n, xy(provider)),
+    coalitionKeyFromPoint(nodes.add(provider)),
+  );
 
   // A signer outside the snapshot, or no signer at all, has no key.
-  const outside = bytes(32, 0);
-  outside[31] = 0b10000;
   assert.throws(
-    () => coalitionKeyForSigners(registry, outside),
+    () => coalitionKeyForSigners(registry, 0b10000n),
     /outside node_count/,
   );
-  assert.throws(() => coalitionKeyForSigners(registry, bytes(32, 0)), /empty/);
+  assert.throws(() => coalitionKeyForSigners(registry, 0n), /no signers/);
 });
 
-test("missing offence keys are filled from the evidence registry", () => {
+test("missing offence keys are filled from the evidence registry and the provider keys", () => {
   const { registry, points } = snapshot(3);
-  const filled = withOffenceCoalitionKeys(registry, {
-    unsolicitedSigning: { attestation: attestation(0b101) },
-  });
-  assert.deepEqual(
-    filled.unsolicitedSigning.coalitionKey,
-    coalitionKeyFromPoint(points[0].add(points[2])),
-  );
+  const provider = Point.BASE.multiply(77n);
+  const nodes = points[0].add(points[2]);
+  const fill = (providerKeyId, keys) =>
+    withOffenceCoalitionKeys(
+      registry,
+      {
+        unsolicitedSigning: { attestation: attestation(0b101, providerKeyId) },
+      },
+      keys,
+    ).unsolicitedSigning.coalitionKey;
+  assert.deepEqual(fill(0), coalitionKeyFromPoint(nodes));
+  const keys = new Map([[9, xy(provider)]]);
+  assert.deepEqual(fill(9, keys), coalitionKeyFromPoint(nodes.add(provider)));
+  assert.throws(() => fill(8, keys), /provider key 8 is unknown/);
 });
 
 test("slash accounts are the guilty nodes only", () => {
@@ -211,14 +224,13 @@ test("slash accounts are the guilty nodes only", () => {
   const outsider = [0, 1, 2, 3, 4, 5, 6, 7].find(
     (bit) => !selection.includes(bit),
   );
-  const signed = bytes(32, 0);
-  signed[31] = (1 << outsider) | (1 << selection[0]);
+  const signed = (1n << BigInt(outsider)) | (1n << BigInt(selection[0]));
   const guilty = remainingBitsFromOffence(
     {
       unsolicitedSigning: {
         attestation: {
           ...duty,
-          signature: { ...duty.signature, signersBitmap: signed },
+          signature: { ...duty.signature, nodeBitmap: signed },
         },
       },
     },
@@ -248,15 +260,17 @@ test("a provider round is policed by its node quorum, and the provider never acc
   );
   assert.notEqual(outsider, undefined);
 
-  const signed = bytes(32, 0);
-  signed[31] = (1 << outsider) | (1 << nodeDraw[0]);
-  signed[23] = 0b10; // bit 65, a provider
+  const signed = (1n << BigInt(outsider)) | (1n << BigInt(nodeDraw[0]));
   const guilty = remainingBitsFromOffence(
     {
       unsolicitedSigning: {
         attestation: {
           ...duty,
-          signature: { ...duty.signature, signersBitmap: signed },
+          signature: {
+            ...duty.signature,
+            nodeBitmap: signed,
+            providerKeyId: 9,
+          },
         },
       },
     },
@@ -264,3 +278,58 @@ test("a provider round is policed by its node quorum, and the provider never acc
   );
   assert.deepEqual(guilty, [outsider]);
 });
+
+// The on-chain variants are tuples and Anchor writes zeros for what it does not recognise, so what is
+// sent is decoded again and compared.
+const idlFile = path.join(__dirname, "../../target/idl/molpha.json");
+test(
+  "an offence file reaches the program as written, whatever form its numbers take",
+  { skip: !fs.existsSync(idlFile) },
+  () => {
+    const idl = convertIdlToCamelCase(
+      JSON.parse(fs.readFileSync(idlFile, "utf8")),
+    );
+    const coder = new BorshInstructionCoder(idl);
+    const roundTrip = (offence) =>
+      coder.decode(
+        coder.encode("slashOffence", { offence: offenceArg(offence) }),
+      ).data.offence;
+
+    const { inactivity } = roundTrip({
+      inactivity: {
+        epoch: 7,
+        roster_slot: 2,
+        registryVersion: 3,
+        nodeIndex: 4,
+      },
+    });
+    assert.equal(inactivity[0].epoch.toString(), "7");
+    assert.deepEqual(
+      [
+        inactivity[0].rosterSlot,
+        inactivity[0].registryVersion,
+        inactivity[0].nodeIndex,
+      ],
+      [2, 3, 4],
+    );
+
+    const nodeBitmap = "0x8000000000000001";
+    const key = { x: `0x${"11".repeat(32)}`, y: bytes(32, 0x22) };
+    const { equivocation } = roundTrip({
+      equivocation: {
+        attestationA: attestation(nodeBitmap, 9),
+        attestation_b: attestation("9223372036854775809"),
+        coalitionKeyA: key,
+        coalitionKeyB: key,
+      },
+    });
+    const evidence = equivocation[0];
+    for (const sent of [evidence.attestationA, evidence.attestationB]) {
+      assert.equal(sent.signature.nodeBitmap.toString(), "9223372036854775809");
+      assert.equal(sent.payload.timestamp.toString(), "1700000000000");
+      assert.deepEqual([...sent.signature.aggSigS], bytes(32, 4));
+    }
+    assert.equal(evidence.attestationA.signature.providerKeyId, 9);
+    assert.deepEqual([...evidence.coalitionKeyA.x], bytes(32, 0x11));
+  },
+);

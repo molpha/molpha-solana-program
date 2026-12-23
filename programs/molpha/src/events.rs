@@ -46,15 +46,6 @@ pub struct NodeRegistered {
 }
 
 #[event]
-pub struct RegistryExtended {
-    /// The registry version whose account was grown. It is not published yet.
-    pub version: u32,
-    /// The account's length after this call, and the length it is being grown toward.
-    pub data_len: u32,
-    pub target_len: u32,
-}
-
-#[event]
 pub struct NodeKeyRotated {
     pub node: Pubkey,
     pub node_authority: Pubkey,
@@ -103,8 +94,6 @@ pub struct RegistryUpdated {
     pub redundancy_buffer: u8,
     pub reason: RegistryVersionReason,
     pub updated_at: i64,
-    /// Provider slots of the new version, holes included (slot 0 is reserved).
-    pub provider_count: u16,
 }
 
 #[derive(AnchorSerialize, AnchorDeserialize, Clone, Copy, Debug)]
@@ -114,11 +103,9 @@ pub enum RegistryVersionReason {
     PolicyChanged,
     NodePunished,
     NodeReinstated,
-    ProviderEjected,
 }
 
-/// The Molpha signer entered the registry, which starts the root chain. Every later version has a
-/// root.
+/// The first node entered the registry, which starts the root chain. Every later version has a root.
 #[event]
 pub struct RegistryAnchored {
     pub version: u32,
@@ -244,7 +231,9 @@ pub struct FeedUpdated {
     pub timestamp: u64,
     pub value: [u8; 32],
     pub value_kind: FeedValueKind,
-    pub signers_bitmap: [u8; 32],
+    pub node_bitmap: u64,
+    /// `0` when no provider signed.
+    pub provider_key_id: u32,
     pub last_updated_slot: u64,
 }
 
@@ -258,7 +247,7 @@ pub struct RewardsClaimed {
 #[event]
 pub struct OffenceProven {
     pub offence: OffenceKind,
-    pub guilty_bitmap: [u8; 32],
+    pub guilty_bitmap: u64,
     pub evidence_hash: [u8; 32],
     pub reporter: Pubkey,
     pub slashed_total: u64,
@@ -303,7 +292,9 @@ pub struct TicketSubmitted {
     pub gateway: Pubkey,
     pub submitter: Pubkey,
     pub registry_version: u32,
-    pub signers_bitmap: [u8; 32],
+    pub node_bitmap: u64,
+    /// `0` when no provider signed.
+    pub provider_key_id: u32,
 }
 
 /// Selected nodes left uncounted because the epoch roster was full.
@@ -366,48 +357,48 @@ pub struct ProtocolReserveWithdrawn {
     pub withdrawn_at: i64,
 }
 
-/// A provider entered the registry, or the Molpha signer (id 0, slot 0).
+/// A provider was admitted, or the Molpha signer (id 0). `ProviderKeyAdded` follows with its first key.
 #[event]
 pub struct ProviderRegistered {
     pub provider: Pubkey,
     pub id: u32,
     pub authority: Pubkey,
-    /// Provider slot `p`; the provider signs at bit `64 + p`.
-    pub slot: u8,
-    /// The version that added it.
-    pub registry_version: u32,
-    pub pubkey_x: [u8; 32],
-    pub pubkey_y: [u8; 32],
     pub p2p_key: [u8; 32],
     pub registered_at: i64,
 }
 
+/// A provider left. `ProviderKeyRevoked` precedes it for each key it still had.
 #[event]
 pub struct ProviderEjected {
     pub provider: Pubkey,
     pub id: u32,
     pub authority: Pubkey,
-    /// The slot it held.
-    pub slot: u8,
-    /// The version that dropped it.
-    pub registry_version: u32,
     pub ejected_at: i64,
 }
 
+/// An ADD entry in the provider log.
 #[event]
-pub struct ProviderKeyRotated {
-    pub provider: Pubkey,
-    pub id: u32,
-    pub authority: Pubkey,
-    /// Provider slot `p`, unchanged by the rotation; the provider signs at bit `64 + p`.
-    pub slot: u8,
-    /// The version that names the new key. The previous version keeps the old one.
-    pub registry_version: u32,
-    pub old_pubkey_x: [u8; 32],
-    pub old_pubkey_y: [u8; 32],
-    pub new_pubkey_x: [u8; 32],
-    pub new_pubkey_y: [u8; 32],
-    pub rotated_at: i64,
+pub struct ProviderKeyAdded {
+    /// The number an attestation names the key by.
+    pub key_id: u32,
+    /// The member the key belongs to; `0` is the Molpha signer.
+    pub provider_id: u32,
+    pub pubkey_x: [u8; 32],
+    pub pubkey_y: [u8; 32],
+    pub active_from: i64,
+    /// The entry's position in the log, counting from 1, and the log's head after it.
+    pub seq: u32,
+    pub provider_log_root: [u8; 32],
+}
+
+/// A REVOKE entry in the provider log.
+#[event]
+pub struct ProviderKeyRevoked {
+    pub key_id: u32,
+    pub provider_id: u32,
+    pub revoked_at: i64,
+    pub seq: u32,
+    pub provider_log_root: [u8; 32],
 }
 
 #[event]

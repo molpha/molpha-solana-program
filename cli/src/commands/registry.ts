@@ -14,6 +14,7 @@ import { CliContext, getCliContext } from "../lib/client";
 import { deriveNodeId } from "../lib/ids";
 import {
   MemberAccount,
+  isNodeMember,
   loadMember,
   resolveNode,
   variantName,
@@ -21,16 +22,11 @@ import {
 import {
   currentAdmissionDelay,
   fetchRegistry,
-  registryExtendInstructions,
+  RegistryAccount,
 } from "../lib/registry";
 import {
-  liveProviderSlots,
   liveSlots,
   nextRegistrySlot,
-  PROVIDER_BIT_BASE,
-  registryMember,
-  registryNode,
-  registryRecords,
   registrySlotOf,
 } from "../lib/signing/attestation";
 import {
@@ -41,6 +37,7 @@ import {
   findMemberPda,
   findNodeDepositVault,
   findProtocolConfigPda,
+  findProviderKeyPda,
   findRegistryPda,
   findRegistryStatePda,
   findKeyXClaimPda,
@@ -74,6 +71,11 @@ export function registerRegistryCommands(program: Command): void {
         nextVersion,
         nextMemberId: Number(loaded.state.nextMemberId),
         root: bytesHex(loaded.state.root),
+        providerLog: {
+          root: bytesHex(loaded.state.providerLogRoot),
+          entries: Number(loaded.state.providerLogSeq),
+        },
+        nextProviderKeyId: Number(loaded.state.nextProviderKeyId),
         admissionDelaySeconds: currentAdmissionDelay(loaded.state),
         currentRegistry: findRegistryPda(
           ctx.programId,
@@ -85,53 +87,35 @@ export function registerRegistryCommands(program: Command): void {
 
   registry
     .command("show")
-    .description("Fetch a registry snapshot and its member nodes")
+    .description("Fetch a registry snapshot and its nodes")
     .option("--version <number>", "registry version; defaults to current")
     .option("--address <pubkey>", "registry account address")
     .action(async (options, command: Command) => {
       const ctx = await getCliContext(command);
       const loaded = await resolveRegistry(ctx, options);
-      // The snapshot holds two tables: `nodeCount` node slots (node slot i signs at bit i) and
-      // `providerCount` provider slots (provider slot p signs at bit 64 + p), holes included. A
-      // removed member leaves a hole and the others keep their slot, so `index` below is the bit
-      // each member signs with. `nodes` are the node slots only; the providers are listed apart.
-      const nodeCount = Number(loaded.registry.nodeCount);
+      // `nodeCount` is the slot count, holes included: a removed node leaves a hole and the others
+      // keep their slot, so `index` below is the bit each node signs with.
       const slots = liveSlots(loaded.registry);
-      const addresses: PublicKey[] = slots.map((slot) =>
-        registryNode(loaded.registry, slot),
-      );
+      const ids = slots.map((slot) => loaded.registry.nodes[slot].memberId);
+      const addresses = ids.map((id) => findMemberPda(ctx.programId, id)[0]);
       const nodes = await fetchMembers(ctx, addresses);
       writeJson({
         address: loaded.address.toBase58(),
         version: Number(loaded.registry.version),
-        nodeCount,
-        providerCount: Number(loaded.registry.providerCount),
-        records: registryRecords(loaded.registry),
+        nodeCount: Number(loaded.registry.nodeCount),
         liveCount: slots.length,
-        providers: liveProviderSlots(loaded.registry).map((slot) => {
-          const member = registryMember(
-            loaded.registry,
-            PROVIDER_BIT_BASE + slot,
-          );
-          return {
-            slot,
-            bit: PROVIDER_BIT_BASE + slot,
-            provider: new PublicKey(Uint8Array.from(member.node)).toBase58(),
-            signingKey: {
-              x: bytesHex(member.x),
-              y: bytesHex(member.y),
-            },
-          };
-        }),
+        root: bytesHex(loaded.registry.root as number[]),
+        minSignatures: Number(loaded.registry.minSignatures),
         redundancyBuffer: Number(loaded.registry.redundancyBuffer),
-        graceActiveUntil: amountString(loaded.registry.graceActiveUntil),
-        // `signingKey` is the key this version verifies the member with; the node account's own
+        activeFrom: String(loaded.registry.activeFrom),
+        graceActiveUntil: String(loaded.registry.graceActiveUntil),
+        // `signingKey` is the key this version verifies the node with; the node account's own
         // key is its current one, which differs after a rotation.
         nodes: addresses.map((address, position) => ({
           ...formatMember(slots[position], address, nodes[position]),
           signingKey: {
-            x: bytesHex(loaded.registry.members[slots[position]].x),
-            y: bytesHex(loaded.registry.members[slots[position]].y),
+            x: bytesHex(loaded.registry.nodes[slots[position]].x),
+            y: bytesHex(loaded.registry.nodes[slots[position]].y),
           },
         })),
       });
@@ -150,14 +134,14 @@ export function registerRegistryCommands(program: Command): void {
       });
       writeJson({
         ...formatNode(node.address, node.member),
-        currentRegistry: await currentMembership(ctx, node.address),
+        currentRegistry: await currentMembership(ctx, node.id),
       });
     });
 
   registry
     .command("register")
     .description(
-      "Register a node and create the next registry version. The Molpha signer registers first (`provider register --molpha-signer`)",
+      "Register a node and create the next registry version. The Molpha signer registers before any member (`provider register --molpha-signer`)",
     )
     .requiredOption(
       "--secp-pubkey <hex>",
@@ -246,6 +230,7 @@ export function registerRegistryCommands(program: Command): void {
           newRegistry,
           member: node,
           keyXClaim,
+          providerKey: null,
           ownerUsdc,
           nodeDepositVault,
           systemProgram: SystemProgram.programId,
@@ -253,13 +238,6 @@ export function registerRegistryCommands(program: Command): void {
         })
         .preInstructions([
           ComputeBudgetProgram.setComputeUnitLimit({ units: 450_000 }),
-          // Past 105 members the next version is allocated ahead of the registration.
-          ...(await registryExtendInstructions(
-            ctx.program,
-            ctx.wallet.publicKey,
-            currentVersion,
-            registryRecords(current) + 1,
-          )),
         ]);
       if (!nodeOwner.publicKey.equals(ctx.wallet.publicKey))
         builder.signers([nodeOwner]);
@@ -345,9 +323,6 @@ export function registerRegistryCommands(program: Command): void {
       const newRegistryVersion = currentVersion + 1;
       const [currentRegistry] = findRegistryPda(ctx.programId, currentVersion);
       const [newRegistry] = findRegistryPda(ctx.programId, newRegistryVersion);
-      const current = await fetchRegistry(ctx.program, currentRegistry);
-      if (!current)
-        throw new Error(`Current registry ${currentVersion} is missing`);
 
       const nodeOwner = options.nodeOwnerWallet
         ? loadKeypair(options.nodeOwnerWallet)
@@ -392,12 +367,6 @@ export function registerRegistryCommands(program: Command): void {
         .preInstructions([
           // Two signature checks, one of them a proof of possession: close to a registration.
           ComputeBudgetProgram.setComputeUnitLimit({ units: 600_000 }),
-          ...(await registryExtendInstructions(
-            ctx.program,
-            ctx.wallet.publicKey,
-            currentVersion,
-            registryRecords(current),
-          )),
         ]);
       if (!nodeOwner.publicKey.equals(ctx.wallet.publicKey))
         builder.signers([nodeOwner]);
@@ -472,7 +441,7 @@ export function registerRegistryCommands(program: Command): void {
       if (!current)
         throw new Error(`Current registry ${currentVersion} is missing`);
       const { address: node, id } = await resolveNode(ctx, { id: options.id });
-      const removeIndex = registrySlotOf(current, node);
+      const removeIndex = registrySlotOf(current, id);
       if (removeIndex < 0)
         throw new Error("Node is not a current registry member");
 
@@ -484,18 +453,11 @@ export function registerRegistryCommands(program: Command): void {
           registryState,
           currentRegistry,
           newRegistry,
+          providerKey: null,
+          otherProviderKey: null,
           member: node,
           systemProgram: SystemProgram.programId,
         })
-        // The handler copies every current member before it removes one.
-        .preInstructions(
-          await registryExtendInstructions(
-            ctx.program,
-            ctx.wallet.publicKey,
-            currentVersion,
-            registryRecords(current),
-          ),
-        )
         .rpc();
       writeJson({
         signature,
@@ -624,9 +586,6 @@ export function registerRegistryCommands(program: Command): void {
       const [currentRegistry] = findRegistryPda(ctx.programId, currentVersion);
       const [newRegistry] = findRegistryPda(ctx.programId, newRegistryVersion);
       const { address: node, id } = await resolveNode(ctx, options);
-      const current = await fetchRegistry(ctx.program, currentRegistry);
-      if (!current)
-        throw new Error(`Current registry ${currentVersion} is missing`);
 
       const signature = await (ctx.program.methods as any)
         .reinstateNode()
@@ -639,15 +598,6 @@ export function registerRegistryCommands(program: Command): void {
           member: node,
           systemProgram: SystemProgram.programId,
         })
-        // The node rejoins as one more member.
-        .preInstructions(
-          await registryExtendInstructions(
-            ctx.program,
-            ctx.wallet.publicKey,
-            currentVersion,
-            registryRecords(current) + 1,
-          ),
-        )
         .rpc();
       writeJson({
         signature,
@@ -660,9 +610,9 @@ export function registerRegistryCommands(program: Command): void {
   registry
     .command("set-admission-delay")
     .description(
-      "Set how long a registration waits before it enters the registry. Raising it applies at once, lowering it after the delay in force has passed",
+      "Set how long a node, a provider or the Molpha signer waits after its registration before it can sign. Raising it applies at once, lowering it after the delay in force has passed",
     )
-    .requiredOption("--seconds <count>", "0 to 604800; 0 publishes at once")
+    .requiredOption("--seconds <count>", "0 to 604800; 0 admits at once")
     .action(async (options, command: Command) => {
       const ctx = await getCliContext(command);
       const seconds = parseInteger(options.seconds, "admission delay");
@@ -689,47 +639,44 @@ export function registerRegistryCommands(program: Command): void {
   registry
     .command("activate")
     .description(
-      "Put a member whose admission delay has passed into the registry. Anyone may call it",
+      "Admit a member whose admission delay has passed: a node in the next registry version, a provider with its key. Anyone may call it",
     )
     .requiredOption("--id <number>", "member id")
     .action(async (options, command: Command) => {
       const ctx = await getCliContext(command);
       const pending = await loadPendingMember(ctx, options.id);
-      const loaded = await loadRegistryState(ctx);
-      const currentVersion = Number(loaded.state.currentVersion);
-      const newRegistryVersion = currentVersion + 1;
-      const [currentRegistry] = findRegistryPda(ctx.programId, currentVersion);
+      const { address: registryState, state } = await loadRegistryState(ctx);
+      const currentVersion = Number(state.currentVersion);
+      const newRegistryVersion = Number(state.nextVersion);
+      const providerKeyId = Number(state.nextProviderKeyId);
+      const isNode = isNodeMember(pending.member);
       const [newRegistry] = findRegistryPda(ctx.programId, newRegistryVersion);
-      const current = await fetchRegistry(ctx.program, currentRegistry);
-      if (!current)
-        throw new Error(`Current registry ${currentVersion} is missing`);
+      const [providerKey] = findProviderKeyPda(ctx.programId, providerKeyId);
       const signature = await (ctx.program.methods as any)
         .activateAddition()
         .accountsPartial({
           caller: ctx.wallet.publicKey,
           protocolConfig: findProtocolConfigPda(ctx.programId)[0],
-          registryState: loaded.address,
-          currentRegistry,
-          newRegistry,
+          registryState,
+          currentRegistry: isNode
+            ? findRegistryPda(ctx.programId, currentVersion)[0]
+            : null,
+          newRegistry: isNode ? newRegistry : null,
+          providerKey: isNode ? null : providerKey,
           member: pending.address,
           systemProgram: SystemProgram.programId,
         })
-        .preInstructions(
-          await registryExtendInstructions(
-            ctx.program,
-            ctx.wallet.publicKey,
-            currentVersion,
-            // The first provider brings the reserved provider slot 0 with it.
-            registryRecords(current) + 2,
-          ),
-        )
         .rpc();
       writeJson({
         signature,
         id: pending.id,
         member: pending.address.toBase58(),
-        registryVersion: newRegistryVersion,
-        registry: newRegistry.toBase58(),
+        ...(isNode
+          ? {
+              registryVersion: newRegistryVersion,
+              registry: newRegistry.toBase58(),
+            }
+          : { providerKeyId, providerKey: providerKey.toBase58() }),
       });
     });
 
@@ -787,7 +734,7 @@ async function loadRegistryState(ctx: CliContext): Promise<{
 async function resolveRegistry(
   ctx: CliContext,
   options: { version?: string; address?: string },
-): Promise<{ address: PublicKey; registry: any }> {
+): Promise<{ address: PublicKey; registry: RegistryAccount }> {
   let address: PublicKey;
   if (options.address) {
     address = parsePublicKey(options.address, "registry address");
@@ -818,7 +765,7 @@ async function fetchMembers(
 
 async function currentMembership(
   ctx: CliContext,
-  node: PublicKey,
+  id: number,
 ): Promise<{ version: number; member: boolean; index: number | null } | null> {
   const loaded = await fetchAccountOrNull<any>(
     ctx.program,
@@ -832,7 +779,7 @@ async function currentMembership(
     findRegistryPda(ctx.programId, version)[0],
   );
   if (!registry) return { version, member: false, index: null };
-  const index = registrySlotOf(registry, node);
+  const index = registrySlotOf(registry, id);
   if (index >= 0) return { version, member: true, index };
   return { version, member: false, index: null };
 }

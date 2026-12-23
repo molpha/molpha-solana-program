@@ -1,19 +1,20 @@
-//! Replace a member's signing key, publishing a registry version that names the new key.
+//! Replace a node's signing key, publishing a registry version that names the new key. A provider
+//! uses `add_provider_key` and `revoke_provider_key` instead.
 
 use anchor_lang::prelude::*;
 use molpha_verifier::{verify_key_rotation, KeyRotationProof};
 
 use crate::{
     error::MolphaError,
-    events::{NodeKeyRotated, ProviderKeyRotated},
+    events::NodeKeyRotated,
     state::{
-        compressed_key_x, KeyXClaim, Member, MemberKind, MemberStatus, ProtocolConfig, Registry,
-        RegistryState, RegistryTransition,
+        compressed_key_x, KeyXClaim, Member, MemberStatus, ProtocolConfig, Registry, RegistryState,
+        RegistryTransition,
     },
     utils::rotation_error,
 };
 
-/// A rotation takes both the authority (the transaction signer) and the member's current
+/// A rotation takes both the authority (the transaction signer) and the node's current
 /// signing key, which signs the rotation digest inside `proof`. The new key proves possession
 /// of its secret over the same digest, so a rotation cannot install a rogue key. The digest is
 /// bound to the member's account address, so the proof cannot be replayed on another member.
@@ -22,11 +23,12 @@ use crate::{
 /// the key (and its negation) is single-use. The old key's claim stays, so a retired key can never
 /// be registered or rotated in again.
 ///
-/// The member keeps its slot. The new version differs from the last only in that member's key, and
+/// The node keeps its slot. The new version differs from the last only in that node's key, and
 /// the last stays verifiable for its grace window with the old key.
 pub fn rotate_node_key(ctx: Context<RotateNodeKey>, proof: KeyRotationProof) -> Result<()> {
     let now = Clock::get()?.unix_timestamp;
     let accounts = ctx.accounts;
+    accounts.member.require_node()?;
     let member_key = accounts.member.key();
     let old_key = accounts.member.xy();
     let key_rotated_at = accounts.member.key_rotated_at;
@@ -49,7 +51,7 @@ pub fn rotate_node_key(ctx: Context<RotateNodeKey>, proof: KeyRotationProof) -> 
     .map_err(rotation_error)?;
 
     accounts.key_x_claim.init(member_key, ctx.bumps.key_x_claim);
-    accounts.registry_state.replace_member_key(
+    accounts.registry_state.replace_node_key(
         &RegistryTransition {
             current: &accounts.current_registry,
             next: &accounts.new_registry,
@@ -60,46 +62,31 @@ pub fn rotate_node_key(ctx: Context<RotateNodeKey>, proof: KeyRotationProof) -> 
             now,
             bump: ctx.bumps.new_registry,
         },
-        member_key,
+        accounts.member.id,
         new_key,
     )?;
     let registry_version = accounts.registry_state.current_version;
 
     let member = &mut accounts.member;
     member.set_key(new_key, now);
-    if member.kind == MemberKind::Node {
-        emit!(NodeKeyRotated {
-            node: member_key,
-            node_authority: member.authority,
-            index: u32::from(member.slot),
-            registry_version,
-            old_pubkey_x: old_key.0,
-            old_pubkey_y: old_key.1,
-            new_pubkey_x: new_key.0,
-            new_pubkey_y: new_key.1,
-            rotated_at: now,
-        });
-    } else {
-        emit!(ProviderKeyRotated {
-            provider: member_key,
-            id: member.id,
-            authority: member.authority,
-            slot: member.slot,
-            registry_version,
-            old_pubkey_x: old_key.0,
-            old_pubkey_y: old_key.1,
-            new_pubkey_x: new_key.0,
-            new_pubkey_y: new_key.1,
-            rotated_at: now,
-        });
-    }
+    emit!(NodeKeyRotated {
+        node: member_key,
+        node_authority: member.authority,
+        index: u32::from(member.slot),
+        registry_version,
+        old_pubkey_x: old_key.0,
+        old_pubkey_y: old_key.1,
+        new_pubkey_x: new_key.0,
+        new_pubkey_y: new_key.1,
+        rotated_at: now,
+    });
     Ok(())
 }
 
 #[derive(Accounts)]
 #[instruction(proof: KeyRotationProof)]
 pub struct RotateNodeKey<'info> {
-    /// The member's authority. Pays for the new registry version and the new key's claim.
+    /// The node's authority. Pays for the new registry version and the new key's claim.
     #[account(mut)]
     pub node_owner: Signer<'info>,
 
@@ -123,8 +110,7 @@ pub struct RotateNodeKey<'info> {
     )]
     pub current_registry: AccountLoader<'info, Registry>,
 
-    /// CHECK: the next registry version's PDA. The handler creates it, or takes over one that
-    /// `extend_registry` allocated, and writes the snapshot.
+    /// CHECK: the next registry version's PDA, created and written by the handler.
     #[account(
         mut,
         seeds = [Registry::SEED_PREFIX, registry_state.next_version.to_le_bytes().as_ref()],
@@ -132,7 +118,7 @@ pub struct RotateNodeKey<'info> {
     )]
     pub new_registry: UncheckedAccount<'info>,
 
-    /// The member whose key rotates.
+    /// The node whose key rotates.
     #[account(
         mut,
         constraint = member.authority == node_owner.key() @ MolphaError::UnauthorizedNodeAuthority,

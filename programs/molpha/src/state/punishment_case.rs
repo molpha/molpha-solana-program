@@ -13,7 +13,7 @@ pub struct PunishmentCase {
     pub reporter: Pubkey,
     /// Registry version the guilty bitmap indexes into.
     pub registry_version: u32,
-    pub guilty_bitmap: [u8; 32],
+    pub guilty_bitmap: u64,
     pub guilty_count: u16,
     pub slashed_total: u64,
     pub bounty_paid: u64,
@@ -32,7 +32,7 @@ impl PunishmentCase {
         offence: &Offence,
         evidence_hash: [u8; 32],
         reporter: Pubkey,
-        guilty_bitmap: [u8; 32],
+        guilty_bitmap: u64,
         guilty_count: u16,
         slashed_total: u64,
         bounty_paid: u64,
@@ -55,4 +55,4 @@ impl PunishmentCase {
 // `OffenceKind` is fieldless, so appending another unit variant never changes `InitSpace`. This
 // pins that invariant so a future offence-kind with data fails loudly here instead of silently
 // resizing every `PunishmentCase` account.
-const _: () = assert!(PunishmentCase::SPACE == 136);
+const _: () = assert!(PunishmentCase::SPACE == 112);

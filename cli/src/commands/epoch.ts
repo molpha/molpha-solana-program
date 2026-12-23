@@ -11,10 +11,12 @@ import { parseSchnorrSignatureJson } from "../lib/agg-sig";
 import { fetchAccountOrNull } from "../lib/accounts";
 import { CliContext, getCliContext } from "../lib/client";
 import { coalitionKeyForSigners } from "../lib/coalition";
+import { loadNamedProviderKey } from "../lib/provider-keys";
 import { fetchRegistry } from "../lib/registry";
 import {
   findEpochPda,
   findGatewayPda,
+  findMemberPda,
   findProtocolConfigPda,
   findRegistryPda,
   findTicketMarkerPda,
@@ -82,12 +84,15 @@ export async function sendFinalizeEpoch(
     .rpc();
 }
 
-/** `credit_epoch_rewards` for the given roster slots, in batches. Returns the signatures. */
+/**
+ * `credit_epoch_rewards` for the given roster slots, in batches. The roster holds member ids.
+ * Returns the signatures.
+ */
 export async function sendCreditEpoch(
   ctx: CliContext,
   index: number,
   address: PublicKey,
-  roster: Array<number[] | Uint8Array>,
+  roster: number[],
   slots: number[],
   options: SendOptions = {},
 ): Promise<string[]> {
@@ -101,7 +106,7 @@ export async function sendCreditEpoch(
         .accountsPartial({ protocolConfig, epochState: address })
         .remainingAccounts(
           batch.map((slot) => ({
-            pubkey: new PublicKey(Uint8Array.from(roster[slot])),
+            pubkey: findMemberPda(ctx.programId, roster[slot])[0],
             isSigner: false,
             isWritable: true,
           })),
@@ -208,7 +213,7 @@ export async function findOpenEpoch(
 function epochSummary(epoch: number, address: PublicKey, state: any) {
   const slots = Array.from({ length: Number(state.rosterLen) }, (_, slot) => ({
     slot,
-    node: new PublicKey(Uint8Array.from(state.roster[slot])).toBase58(),
+    memberId: Number(state.roster[slot]),
     signed: state.signed[slot],
     selected: state.selected[slot],
     weight: epochWeight(state, slot).toString(),
@@ -376,6 +381,8 @@ export function registerEpochCommands(program: Command): void {
       if (!schnorr.aggSigS || !schnorr.commitment) {
         throw new Error("--agg-sig must carry aggSigS and commitment");
       }
+      const providerKeyId = schnorr.providerKeyId ?? 0;
+      const providerKey = await loadNamedProviderKey(ctx, providerKeyId);
       const attestation = buildAttestation({
         value,
         sourceId,
@@ -388,7 +395,8 @@ export function registerEpochCommands(program: Command): void {
         sourceId,
         registryVersion,
         signaturesRequired,
-        signersBitmap: schnorr.signersBitmap,
+        nodeBitmap: schnorr.nodeBitmap,
+        providerKeyId,
         value,
         timestamp,
       });
@@ -443,12 +451,13 @@ export function registerEpochCommands(program: Command): void {
         registry,
         signaturesRequired,
         timestamp,
-        schnorr.signersBitmap,
+        providerKeyId,
       );
       const slots = rosterSlots(state, registry, selection);
       const coalitionKey = coalitionKeyForSigners(
         registry,
-        schnorr.signersBitmap,
+        schnorr.nodeBitmap,
+        providerKey?.key,
       );
       const ticketId = deriveTicketId(sourceId, signaturesRequired, timestamp);
       const [ticketMarker] = findTicketMarkerPda(ctx.programId, ticketId);
@@ -459,6 +468,7 @@ export function registerEpochCommands(program: Command): void {
           submitter: ctx.wallet.publicKey,
           protocolConfig,
           registry: registryPda,
+          providerKey: providerKey?.address ?? null,
           epochState,
           gateway: findGatewayPda(ctx.programId, gatewayAuthority)[0],
           ticketMarker,

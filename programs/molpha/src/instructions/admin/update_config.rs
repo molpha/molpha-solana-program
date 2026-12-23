@@ -24,7 +24,7 @@ pub struct UpdateConfigArgs {
 }
 
 /// A new `min_signers` publishes a registry version, because the root commits to it: mirrors learn
-/// it the way they learn a new member. Before the first member there is no root yet, and the first
+/// it the way they learn a new node. Before the first node there is no root yet, and the first
 /// version takes it. Nothing else here reaches the registry.
 pub fn update_config(ctx: Context<UpdateConfig>, args: UpdateConfigArgs) -> Result<()> {
     let protocol_config = &mut ctx.accounts.protocol_config;
@@ -69,7 +69,7 @@ pub fn update_config(ctx: Context<UpdateConfig>, args: UpdateConfigArgs) -> Resu
 fn publish_min_signers(ctx: Context<UpdateConfig>) -> Result<()> {
     let now = Clock::get()?.unix_timestamp;
     let accounts = ctx.accounts;
-    let redundancy_buffer = accounts.registry_state.republish(&RegistryTransition {
+    accounts.registry_state.republish(&RegistryTransition {
         current: &accounts.current_registry,
         next: &accounts.new_registry,
         payer: &accounts.authority,
@@ -83,10 +83,9 @@ fn publish_min_signers(ctx: Context<UpdateConfig>) -> Result<()> {
     emit!(RegistryUpdated {
         new_version: registry.version,
         node_count: u16::from(registry.node_count),
-        redundancy_buffer,
+        redundancy_buffer: registry.redundancy_buffer,
         reason: RegistryVersionReason::PolicyChanged,
         updated_at: now,
-        provider_count: u16::from(registry.provider_count),
     });
     Ok(())
 }
@@ -118,8 +117,8 @@ pub struct UpdateConfig<'info> {
     )]
     pub current_registry: AccountLoader<'info, Registry>,
 
-    /// CHECK: the next registry version's PDA, written only when `min_signers` changes. The
-    /// handler creates it, or takes over one that `extend_registry` allocated.
+    /// CHECK: the next registry version's PDA, created and written only when
+    /// `min_signers` changes.
     #[account(
         mut,
         seeds = [Registry::SEED_PREFIX, registry_state.next_version.to_le_bytes().as_ref()],

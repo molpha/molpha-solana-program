@@ -96,7 +96,7 @@ impl ProtocolConfig {
         // Every possible selected signer count must have a representable x402 price.
         require!(
             self.reward_per_signature
-                .checked_mul(crate::state::MAX_REGISTRY_NODES as u64)
+                .checked_mul(crate::state::NODE_SLOTS as u64)
                 .and_then(|reward| self.x402_round_base.checked_add(reward))
                 .is_some(),
             MolphaError::InvalidRoundPrice

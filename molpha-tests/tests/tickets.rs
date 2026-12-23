@@ -28,7 +28,7 @@ fn roster_keys(p: &Protocol, epoch: u64) -> Vec<Pubkey> {
     let state = p.env.epoch(epoch);
     state.roster[..usize::from(state.roster_len)]
         .iter()
-        .map(|key| Pubkey::new_from_array(*key))
+        .map(|id| pda::member(*id))
         .collect()
 }
 
@@ -102,7 +102,7 @@ fn a_ticket_counts_its_whole_selection_and_records_a_marker() {
     assert_eq!(event.epoch, 0);
     assert_eq!(event.gateway, pda::gateway(&gateway.pubkey()));
     assert_eq!(event.submitter, submitter.pubkey());
-    assert_eq!(event.signers_bitmap, signed.signers_bitmap);
+    assert_eq!(event.node_bitmap, signed.node_bitmap);
 }
 
 /// Round identity keys the marker, so another signer subset, another value, or a re-signed

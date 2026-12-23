@@ -1,5 +1,5 @@
 import { hexToBytes, readJsonFile } from "./utils";
-import { SchnorrSignatureBytes } from "./signing/attestation";
+import { parseNodeBitmap, SchnorrSignatureBytes } from "./signing/attestation";
 
 function bytesFromField(
   value: string | number[] | Uint8Array,
@@ -25,11 +25,13 @@ export function parseSchnorrSignatureJson(
   const raw = readJsonFile<{
     aggSigS?: string | number[];
     commitment?: string | number[];
-    signersBitmap: string | number[];
+    nodeBitmap: string | number;
+    providerKeyId?: number;
   }>(filePath);
 
   return {
-    signersBitmap: bytesFromField(raw.signersBitmap, 32, "signers bitmap"),
+    nodeBitmap: parseNodeBitmap(raw.nodeBitmap),
+    providerKeyId: raw.providerKeyId,
     aggSigS: raw.aggSigS
       ? bytesFromField(raw.aggSigS, 32, "agg sig s")
       : undefined,

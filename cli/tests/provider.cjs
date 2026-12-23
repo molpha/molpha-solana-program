@@ -2,30 +2,24 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const { test } = require("node:test");
+const { CURVE, etc, Point } = require("@noble/secp256k1");
+const { keccak_256 } = require("@noble/hashes/sha3.js");
 const { PublicKey } = require("@solana/web3.js");
 
-const { findKeyXClaimPda, findMemberPda } = require("../dist/lib/pdas");
+const {
+  findKeyXClaimPda,
+  findMemberPda,
+  findProviderKeyPda,
+} = require("../dist/lib/pdas");
+const { coalitionKeyForSigners } = require("../dist/lib/coalition");
+const { activeKeyIds } = require("../dist/lib/provider-keys");
 const { nodeOfOwner } = require("../dist/lib/members");
 const { deriveKeyRotationDigest } = require("../dist/lib/signing/key-rotation");
 const {
-  FIRST_PROVIDER_SLOT,
-  MAX_PROVIDER_SLOTS,
-  NODE_SLOTS,
-  PROVIDER_BIT_BASE,
-  deriveSignersBitmap,
-  isVacantMember,
-  liveProviderSlots,
-  registryMember,
-  registryRecords,
-  registrySlotOf,
-  liveSlots,
-  nextProviderSlot,
-  nextRegistrySlot,
-  nodeBitsOf,
-  nodePopcountEvm,
-  nodeQuorum,
   attestationSelection,
-  bitmapPopcountEvm,
+  computeMessageHash,
+  deriveSignersBitmap,
+  nodeQuorum,
 } = require("../dist/lib/signing/attestation");
 const {
   deriveNodePopMessage,
@@ -33,38 +27,125 @@ const {
   signNodePop,
 } = require("../dist/lib/signing/node-pop");
 const { deriveNodeId } = require("../dist/lib/ids");
-const { providerRegistrationMembers } = require("../dist/lib/registry");
 
 const hex = (bytes) => Buffer.from(bytes).toString("hex");
 
-// The shared provider-bit vectors (`molpha-verifier/tests/fixtures/provider_bits.vectors`): the
-// program id and the provider PDAs the CLI derives must be the ones the verifier derives.
-function readVectors() {
-  const lines = fs
+// The shared vectors (`molpha-verifier/tests/fixtures/provider_keys.vectors`), signed by an independent
+// Python signer. Every round they accept has to verify against the message hash and the key sum this
+// CLI computes; a round with a wrong signature must not.
+test("the message hash and the coalition key match the verifier's provider-key vectors", () => {
+  const rows = fs
     .readFileSync(
-      path.join(__dirname, "fixtures", "provider_bits.vectors"),
+      path.join(__dirname, "fixtures", "provider_keys.vectors"),
       "utf8",
     )
     .split("\n")
     .filter((line) => line && !line.startsWith("#"))
-    .map((line) => line.split(/\s+/));
-  return {
-    program: lines.find((f) => f[0] === "program"),
-    providers: lines.filter((f) => f[0] === "provider"),
-    registries: lines.filter((f) => f[0] === "registry"),
-    records: lines.filter((f) => f[0] === "record"),
-  };
-}
+    .map((line) => line.split(" "));
+  const of = (kind) => rows.filter((row) => row[0] === kind);
+  const unhex = (value) => Uint8Array.from(Buffer.from(value, "hex"));
+  const [[, value, sourceId]] = of("payload");
+  const keys = new Map(
+    of("key").map(([, id, , x, y]) => [
+      Number(id),
+      { x: unhex(x), y: unhex(y) },
+    ]),
+  );
+  const registries = new Map(
+    of("registry").map(([, name, version, , nodeCount]) => [
+      name,
+      {
+        version: Number(version),
+        nodeCount: Number(nodeCount),
+        nodes: Array.from({ length: Number(nodeCount) }, () => ({
+          memberId: 0,
+          x: new Uint8Array(32),
+          y: new Uint8Array(32),
+        })),
+      },
+    ]),
+  );
+  for (const [, name, slot, memberId, x, y] of of("record"))
+    registries.get(name).nodes[Number(slot)] = {
+      memberId: Number(memberId),
+      x: unhex(x),
+      y: unhex(y),
+    };
 
-test("member PDAs are the verifier's: [molpha_member, id u32 LE]", () => {
-  const vectors = readVectors();
-  const programId = new PublicKey(vectors.program[1]);
-  assert.equal(hex(programId.toBytes()), vectors.program[2]);
-  assert.ok(vectors.providers.length >= 4);
-  for (const [, id, pda] of vectors.providers) {
-    const [address] = findMemberPda(programId, Number(id));
-    assert.equal(hex(address.toBytes()), pda, `provider ${id}`);
+  const verdicts = { ok: 0, InvalidAggregateSignature: 0 };
+  for (const row of of("case")) {
+    const [, name, registryName, timestamp, required, bitmap] = row;
+    const [providerKeyId, s, commitment, , verdict] = row.slice(6);
+    if (!(verdict in verdicts)) continue;
+    // A scalar out of range is refused before anything is summed.
+    const scalar = etc.bytesToNumberBE(unhex(s));
+    if (scalar === 0n || scalar >= CURVE.n) {
+      assert.equal(verdict, "InvalidAggregateSignature", name);
+      continue;
+    }
+    const registry = registries.get(registryName);
+    const nodeBitmap = BigInt(`0x${bitmap}`);
+    const key = coalitionKeyForSigners(
+      registry,
+      nodeBitmap,
+      keys.get(Number(providerKeyId)),
+    );
+    const message = computeMessageHash({
+      value: unhex(value),
+      sourceId: unhex(sourceId),
+      registryVersion: registry.version,
+      signaturesRequired: Number(required),
+      timestamp: Number(timestamp),
+      nodeBitmap,
+      providerKeyId: Number(providerKeyId),
+    });
+    const point = Point.fromAffine({
+      x: etc.bytesToNumberBE(Uint8Array.from(key.x)),
+      y: etc.bytesToNumberBE(Uint8Array.from(key.y)),
+    });
+    const challenge =
+      etc.bytesToNumberBE(
+        keccak_256(
+          Uint8Array.from([
+            ...key.x,
+            key.y[31] & 1,
+            ...message,
+            ...unhex(commitment),
+          ]),
+        ),
+      ) % CURVE.n;
+    const nonce = Point.BASE.multiply(scalar).add(
+      point.multiply(challenge).negate(),
+    );
+    const address = keccak_256(nonce.toRawBytes(false).subarray(1)).slice(12);
+    assert.equal(hex(address) === commitment, verdict === "ok", name);
+    verdicts[verdict] += 1;
   }
+  assert.ok(verdicts.ok >= 10 && verdicts.InvalidAggregateSignature >= 1);
+});
+
+test("members and provider keys are found by their number alone, u32 LE", () => {
+  const programId = new PublicKey(
+    "dzemhcTeUnUEhDcyUssWP8GfcMCYwKezVg4U1hvdEJe",
+  );
+  const number = 0x0102_0304;
+  const le = Buffer.from([4, 3, 2, 1]);
+  for (const [find, seed] of [
+    [findMemberPda, "molpha_member"],
+    [findProviderKeyPda, "molpha_provider_key"],
+  ]) {
+    const expected = PublicKey.findProgramAddressSync(
+      [Buffer.from(seed), le],
+      programId,
+    )[0];
+    assert.ok(find(programId, number)[0].equals(expected), seed);
+  }
+});
+
+test("a member's active keys are its nonzero key ids", () => {
+  assert.deepEqual(activeKeyIds({ providerKeyIds: [0, 0] }), []);
+  assert.deepEqual(activeKeyIds({ providerKeyIds: [0, 5] }), [5]);
+  assert.deepEqual(activeKeyIds({ providerKeyIds: [2, 5] }), [2, 5]);
 });
 
 test("the key claim is on the x coordinate: a key and its negation share it", () => {
@@ -119,159 +200,25 @@ test("the provider proof of possession is the node one over the authority's node
   );
 });
 
-function member(byte) {
-  return {
-    node: new Uint8Array(32).fill(byte),
-    x: new Uint8Array(32),
-    y: new Uint8Array(32),
-  };
-}
-const hole = () => member(0);
-
-test("node-only helpers ignore the provider table", () => {
-  assert.equal(NODE_SLOTS, 64);
-  assert.equal(PROVIDER_BIT_BASE, 64);
-  // Three node slots (the middle one a hole); provider slots 0 (reserved), 1, 2 (a hole), 3.
-  const members = [member(1), hole(), member(3)];
-  const providers = [hole(), member(0xa1), hole(), member(0xa3)];
-  const registry = { nodeCount: 3, members, providerCount: 4, providers };
-
-  assert.deepEqual(liveSlots(registry), [0, 2]);
-  assert.deepEqual(liveProviderSlots(registry), [1, 3]);
-  assert.equal(nextRegistrySlot(registry), 1);
-  assert.equal(FIRST_PROVIDER_SLOT, 1);
-  assert.equal(nextProviderSlot(registry), 2);
-  assert.equal(registryRecords(registry), 7);
-  // A bit maps into its own table: bit 65 is provider slot 1, bit 3 is past the node table.
-  assert.equal(registryMember(registry, 65).node[0], 0xa1);
-  assert.throws(() => registryMember(registry, 3), /outside node_count/);
-  assert.throws(() => registryMember(registry, 66), /is a hole/);
-  assert.throws(() => registryMember(registry, 68), /outside provider_count/);
-  assert.equal(
-    registrySlotOf(registry, new PublicKey(Uint8Array.from(providers[3].node))),
-    67,
-  );
-});
-
-test("a full node segment and a full provider segment have no next slot", () => {
-  const nodes = Array.from({ length: 64 }, (_, i) => member(i + 1));
-  assert.equal(nextRegistrySlot({ nodeCount: 64, members: nodes }), -1);
-
-  const providers = [hole()];
-  for (let slot = 1; slot < MAX_PROVIDER_SLOTS; slot += 1)
-    providers.push(member(0x80));
-  const full = {
-    nodeCount: 64,
-    members: nodes,
-    providerCount: providers.length,
-    providers,
-  };
-  assert.equal(registryRecords(full), 256);
-  assert.equal(nextRegistrySlot(full), -1);
-  assert.equal(nextProviderSlot(full), -1);
-});
-
-test("selection draws over the node slots and provider records never change it", () => {
-  const nodes = Array.from({ length: 12 }, (_, i) => member(i + 1));
-  // A node table with trailing node slots that would hold providers in a single table: the draw
-  // reads the node count and table only.
-  const withProviders = [...nodes];
-
-  for (let i = 0; i < 16; i += 1) {
-    const source = new Uint8Array(32).fill(i);
-    const timestamp = 1_705_257_421_000 + i * 1_000;
-    const plain = deriveSignersBitmap(
-      source,
-      3,
-      nodes.length,
-      5,
-      2,
-      timestamp,
-      nodes,
-    );
-    const mixed = deriveSignersBitmap(
-      source,
-      3,
-      withProviders.length,
-      5,
-      2,
-      timestamp,
-      withProviders,
-    );
-    // A full node table: the draw stops at 64 node slots.
-    const capped = deriveSignersBitmap(source, 3, 200, 5, 2, timestamp);
-    assert.equal(hex(nodeBitsOf(capped)), hex(capped));
-    assert.equal(hex(mixed), hex(plain), `source ${i}`);
-    assert.equal(hex(nodeBitsOf(mixed)), hex(mixed));
-  }
-});
-
-test("the quorum counts every bit; the node bits are the credited ones", () => {
-  const bitmap = new Uint8Array(32);
-  bitmap[31] = 0b0001_1111; // nodes 0..4
-  bitmap[23] = 0b0000_0010; // bit 65, a provider
-  bitmap[0] = 0b1000_0000; // bit 255, a provider
-  assert.equal(bitmapPopcountEvm(bitmap), 7);
-  assert.equal(nodePopcountEvm(bitmap), 5);
-  assert.equal(hex(nodeBitsOf(bitmap)).replace(/0/g, "").length > 0, true);
-  assert.equal(nodeBitsOf(bitmap)[23], 0);
-  assert.equal(nodeBitsOf(bitmap)[0], 0);
-  assert.equal(nodeBitsOf(bitmap)[31], 0b0001_1111);
-});
-
 test("a provider round is drawn by its node quorum, one less than the wire threshold", () => {
-  const committee = new Uint8Array(32);
-  committee[31] = 0b0001_1111; // nodes 0..4
-  const providerRound = new Uint8Array(32);
-  providerRound[31] = 0b0000_1111; // nodes 0..3
-  providerRound[23] = 0b0000_0010; // bit 65, the provider
-  assert.equal(nodeQuorum(5, committee), 5);
-  assert.equal(nodeQuorum(5, providerRound), 4);
-  // t = 5 counts four nodes and the provider.
-  assert.equal(bitmapPopcountEvm(providerRound), 5);
-});
-
-test("a ticket's committee is the one its signers' node quorum draws", () => {
+  assert.equal(nodeQuorum(5, 0), 5);
+  assert.equal(nodeQuorum(5, 9), 4);
   const sourceId = new Uint8Array(32).fill(2);
   const registry = { nodeCount: 20, redundancyBuffer: 2 };
-  const committee = new Uint8Array(32);
-  committee[31] = 0b0000_1111;
-  const providerRound = Uint8Array.from(committee);
-  providerRound[23] = 0b0000_0010; // bit 65, the provider
   const drawn = (quorum) =>
-    hex(deriveSignersBitmap(sourceId, 3, 20, quorum, 2, 1_700_000_000_000));
-  const selected = (signers) =>
-    hex(
-      attestationSelection(
-        sourceId,
-        3,
-        registry,
-        5,
-        1_700_000_000_000,
-        signers,
-      ),
+    deriveSignersBitmap(sourceId, 3, 20, quorum, 2, 1_700_000_000_000);
+  const selected = (providerKeyId) =>
+    attestationSelection(
+      sourceId,
+      3,
+      registry,
+      5,
+      1_700_000_000_000,
+      providerKeyId,
     );
   assert.notEqual(drawn(4), drawn(5));
-  assert.equal(selected(committee), drawn(5));
-  assert.equal(selected(providerRound), drawn(4));
-});
-
-test("a provider registration needs room for its slots, never padding to bit 64", () => {
-  const nodes = (n) => Array.from({ length: n }, (_, i) => member(i + 1));
-  // The first provider brings reserved slot 0 and its own: two records.
-  assert.equal(
-    providerRegistrationMembers({ nodeCount: 10, members: nodes(10) }, 1),
-    12,
-  );
-  // A freed slot adds none; a new last slot adds one.
-  const registry = {
-    nodeCount: 64,
-    members: nodes(64),
-    providerCount: 42,
-    providers: [hole(), ...Array.from({ length: 41 }, () => member(0x80))],
-  };
-  assert.equal(providerRegistrationMembers(registry, 5), 106);
-  assert.equal(providerRegistrationMembers(registry, 42), 107);
+  assert.equal(selected(0), drawn(5));
+  assert.equal(selected(9), drawn(4));
 });
 
 // A live run found `provider register` sending 32 zero bytes: the CLI named the argument `p2pKey`, but
@@ -334,7 +281,11 @@ const idlFile = path.join(__dirname, "../../target/idl/molpha.json");
 test("one member account serves every kind and every registry instruction", () => {
   if (!fs.existsSync(idlFile)) return; // `anchor build` writes the IDL
   const idl = JSON.parse(fs.readFileSync(idlFile, "utf8"));
-  for (const gone of ["register_molpha_signer", "start_root_chain"])
+  for (const gone of [
+    "register_molpha_signer",
+    "start_root_chain",
+    "extend_registry",
+  ])
     assert.ok(!idl.instructions.some((i) => i.name === gone), gone);
   for (const name of [
     "register_node",
@@ -343,6 +294,8 @@ test("one member account serves every kind and every registry instruction", () =
     "rotate_node_key",
     "update_node_endpoint",
     "deactivate_node",
+    "add_provider_key",
+    "revoke_provider_key",
   ]) {
     const ix = idl.instructions.find((i) => i.name === name);
     const member = ix.accounts.find((a) => a.name === "member");
@@ -352,6 +305,7 @@ test("one member account serves every kind and every registry instruction", () =
   }
   const accounts = idl.accounts.map((a) => a.name);
   assert.ok(accounts.includes("Member"));
+  assert.ok(accounts.includes("ProviderKey"));
   for (const gone of ["Node", "Provider", "PendingAddition", "AdmissionPolicy"])
     assert.ok(!accounts.includes(gone), gone);
   const kinds = idl.types.find((t) => t.name === "MemberKind").type.variants;

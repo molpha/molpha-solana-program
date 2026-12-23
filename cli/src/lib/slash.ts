@@ -1,9 +1,11 @@
 import { keccak_256 } from "@noble/hashes/sha3.js";
 import {
   attestationSelection,
-  nodeBitsOf,
-  RegistryMemberLike,
+  bitmapBits,
+  parseNodeBitmap,
+  RegistryNodeLike,
 } from "./signing/attestation";
+import { bn } from "./utils";
 
 const DOMAIN_EQUIVOCATION = Buffer.from("MOLPHA_EQUIVOCATION_V1");
 const DOMAIN_COMMITMENT_REUSE = Buffer.from("MOLPHA_COMMITMENT_REUSE_V1");
@@ -78,6 +80,26 @@ function numField(value: unknown, label: string): number {
   throw new Error(`Missing ${label}`);
 }
 
+/** Who an attestation says signed it: its node bitmap, and its provider key (0 for none). */
+export type Signers = { nodeBitmap: bigint; providerKeyId: number };
+
+function signersOf(attestation: unknown, label: string): Signers {
+  const signature = asRecord(
+    pick(asRecord(attestation, label), "signature"),
+    `${label}.signature`,
+  );
+  return {
+    nodeBitmap: parseNodeBitmap(
+      pick(signature, "nodeBitmap", "node_bitmap"),
+      `${label} node bitmap`,
+    ),
+    providerKeyId: numField(
+      pick(signature, "providerKeyId", "provider_key_id"),
+      `${label} provider key id`,
+    ),
+  };
+}
+
 function attestationHash(attestation: unknown, label: string): Uint8Array {
   const att = asRecord(attestation, label);
   const payload = asRecord(pick(att, "payload"), `${label}.payload`);
@@ -86,6 +108,7 @@ function attestationHash(attestation: unknown, label: string): Uint8Array {
     pick(payload, "signaturesRequired", "signatures_required"),
     `${label}.signaturesRequired`,
   );
+  const signers = signersOf(attestation, label);
   return keccak_256(
     Buffer.concat([
       Buffer.from(bytesField(pick(payload, "value"), `${label}.value`, 32)),
@@ -114,13 +137,8 @@ function attestationHash(attestation: unknown, label: string): Uint8Array {
       Buffer.from(
         bytesField(pick(signature, "commitment"), `${label}.commitment`, 20),
       ),
-      Buffer.from(
-        bytesField(
-          pick(signature, "signersBitmap", "signers_bitmap"),
-          `${label}.signersBitmap`,
-          32,
-        ),
-      ),
+      u64Be(signers.nodeBitmap),
+      u32Be(signers.providerKeyId),
     ]),
   );
 }
@@ -170,23 +188,6 @@ export function inactivityEvidenceHash(
   const slot = Buffer.alloc(2);
   slot.writeUInt16BE(rosterSlot, 0);
   return keccak_256(Buffer.concat([DOMAIN_INACTIVITY, u64Be(epoch), slot]));
-}
-
-/** Bits set in a Molpha `Bitmap` (`U256` little-endian bit positions, big-endian bytes). */
-export function bitmapBits(bytes: Uint8Array): number[] {
-  let n = 0n;
-  for (const byte of bytes) {
-    n = (n << 8n) | BigInt(byte);
-  }
-  const bits: number[] = [];
-  for (let pos = 0; pos < 256; pos++) {
-    if ((n >> BigInt(pos)) & 1n) bits.push(pos);
-  }
-  return bits;
-}
-
-export function unionBits(a: number[], b: number[]): number[] {
-  return [...new Set([...a, ...b])].sort((x, y) => x - y);
 }
 
 export function offenceVariant(
@@ -326,7 +327,7 @@ export function offenceEvidenceHash(
 /**
  * Registry positions of the guilty nodes, in ascending order: the `Node` accounts `slash_offence`
  * takes. The offence's other signers are not accounts; their keys are read from the evidence
- * registry.
+ * registry. A provider is never slashed.
  *
  * - equivocation and commitment reuse: the signers both attestations share;
  * - unsolicited signing: the signers outside the duty's derived selection (so the evidence
@@ -338,7 +339,7 @@ export function remainingBitsFromOffence(
   registry: {
     nodeCount: number;
     redundancyBuffer: number;
-    members?: RegistryMemberLike[];
+    nodes?: RegistryNodeLike[];
   },
 ): number[] {
   const variant = offenceVariant(offence);
@@ -351,105 +352,66 @@ export function remainingBitsFromOffence(
       pick(attestation, "payload"),
       "attestation.payload",
     );
-    const signature = asRecord(
-      pick(attestation, "signature"),
-      "attestation.signature",
-    );
-    const signersBitmap = bytesField(
-      pick(signature, "signersBitmap", "signers_bitmap"),
-      "signers bitmap",
-      32,
-    );
-    const selection = new Set(
-      bitmapBits(
-        attestationSelection(
-          bytesField(pick(payload, "sourceId", "source_id"), "source id", 32),
-          numField(
-            pick(payload, "registryVersion", "registry_version"),
-            "registry version",
-          ),
-          registry,
-          numField(
-            pick(payload, "signaturesRequired", "signatures_required"),
-            "signatures required",
-          ),
-          numField(pick(payload, "timestamp"), "timestamp"),
-          signersBitmap,
-        ),
+    const signers = signersOf(attestation, "attestation");
+    const selection = attestationSelection(
+      bytesField(pick(payload, "sourceId", "source_id"), "source id", 32),
+      numField(
+        pick(payload, "registryVersion", "registry_version"),
+        "registry version",
       ),
+      registry,
+      numField(
+        pick(payload, "signaturesRequired", "signatures_required"),
+        "signatures required",
+      ),
+      numField(pick(payload, "timestamp"), "timestamp"),
+      signers.providerKeyId,
     );
-    // A provider is not a committee member and is never slashed.
-    return bitmapBits(nodeBitsOf(signersBitmap)).filter(
-      (bit) => !selection.has(bit),
-    );
+    return bitmapBits(signers.nodeBitmap & ~selection);
   }
-  const a = asRecord(
+  const a = signersOf(
     pick(variant, "attestationA", "attestation_a"),
     "attestationA",
   );
-  const b = asRecord(
+  const b = signersOf(
     pick(variant, "attestationB", "attestation_b"),
     "attestationB",
   );
-  const sigA = asRecord(pick(a, "signature"), "attestationA.signature");
-  const sigB = asRecord(pick(b, "signature"), "attestationB.signature");
-  const inB = new Set(
-    bitmapBits(
-      bytesField(
-        pick(sigB, "signersBitmap", "signers_bitmap"),
-        "signers bitmap b",
-        32,
-      ),
-    ),
-  );
-  return bitmapBits(
-    bytesField(
-      pick(sigA, "signersBitmap", "signers_bitmap"),
-      "signers bitmap a",
-      32,
-    ),
-  ).filter((bit) => inB.has(bit));
+  return bitmapBits(a.nodeBitmap & b.nodeBitmap);
 }
 
 /**
- * Signer bitmaps an offence needs coalition keys for, keyed by the (camelCase) key field.
+ * The signers of each attestation an offence verifies, in the order the instruction takes their
+ * provider keys, with the (camelCase) field its coalition key goes in.
  *
  * Inactivity verifies no aggregate, and nonce reuse checks a single node's batch signature
- * against that node's own stored key, so neither carries one.
+ * against that node's own stored key, so neither has one.
  */
-export function offenceCoalitionBitmaps(
+export function offenceSigners(
   offence: Record<string, unknown>,
-): Array<[string, Uint8Array]> {
+): Array<[string, Signers]> {
   const variant = offenceVariant(offence);
-  const bitmapOf = (attestation: unknown, label: string) => {
-    const signature = asRecord(
-      pick(asRecord(attestation, label), "signature"),
-      `${label}.signature`,
-    );
-    return bytesField(
-      pick(signature, "signersBitmap", "signers_bitmap"),
-      `${label} signers bitmap`,
-      32,
-    );
-  };
   switch (variant.kind) {
     case "unsolicitedSigning":
       return [
-        ["coalitionKey", bitmapOf(pick(variant, "attestation"), "attestation")],
+        [
+          "coalitionKey",
+          signersOf(pick(variant, "attestation"), "attestation"),
+        ],
       ];
     case "equivocation":
     case "commitmentReuse":
       return [
         [
           "coalitionKeyA",
-          bitmapOf(
+          signersOf(
             pick(variant, "attestationA", "attestation_a"),
             "attestationA",
           ),
         ],
         [
           "coalitionKeyB",
-          bitmapOf(
+          signersOf(
             pick(variant, "attestationB", "attestation_b"),
             "attestationB",
           ),
@@ -458,6 +420,40 @@ export function offenceCoalitionBitmaps(
     default:
       return [];
   }
+}
+
+/** u64 fields of the evidence, which Anchor encodes from a BN only. */
+const U64_FIELDS = new Set(["timestamp", "epoch", "slot"]);
+
+function evidenceField(key: string, value: unknown): unknown {
+  if (key === "nodeBitmap") return bn(parseNodeBitmap(value), key);
+  if (U64_FIELDS.has(key)) return bn(value as string | number | bigint, key);
+  if (typeof value === "string" && value.startsWith("0x"))
+    return Array.from(bytesField(value, key));
+  if (value instanceof Uint8Array) return Array.from(value);
+  if (Array.isArray(value))
+    return value.map((entry) => evidenceField("", entry));
+  if (value && typeof value === "object") {
+    return Object.fromEntries(
+      Object.entries(value).map(([name, entry]) => {
+        const camel = name.replace(/_([a-z0-9])/g, (_, c) => c.toUpperCase());
+        return [camel, evidenceField(camel, entry)];
+      }),
+    );
+  }
+  return value;
+}
+
+/**
+ * The `slash_offence` argument for `offence`. The on-chain variants are tuples, so Anchor wants the
+ * evidence inside a list: given the bare object, or a field under another name or type, it writes
+ * zeros and reports nothing.
+ */
+export function offenceArg(
+  offence: Record<string, unknown>,
+): Record<string, unknown[]> {
+  const { kind, ...evidence } = offenceVariant(offence);
+  return { [kind]: [evidenceField("", evidence)] };
 }
 
 export function equalBytes(a: Uint8Array, b: Uint8Array): boolean {

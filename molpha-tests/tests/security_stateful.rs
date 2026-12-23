@@ -263,7 +263,7 @@ fn sequence(seed: u64, actions: &[u8]) -> [u32; 22] {
                     for bit in selected {
                         *state.selected.entry(registry.nodes[bit]).or_default() += 1;
                     }
-                    for bit in crypto::bitmap_bits(&signed.signers_bitmap) {
+                    for bit in crypto::bitmap_bits(signed.node_bitmap) {
                         *state.signed.entry(registry.nodes[bit]).or_default() += 1;
                     }
                     effective = true;
@@ -528,7 +528,7 @@ fn sequence(seed: u64, actions: &[u8]) -> [u32; 22] {
                     let duty = p.live_duty(3).source_id(source);
                     let a = p.sign_canonical(duty.value([1; 32]));
                     let b = p.sign_canonical(duty.value([2; 32]));
-                    let guilty = p.node_pdas_for_bitmap(p.current_version(), &a.signers_bitmap);
+                    let guilty = p.node_pdas_for_bitmap(p.current_version(), a.node_bitmap);
                     let evidence = EquivocationEvidence {
                         attestation_a: a.attestation(),
                         attestation_b: b.attestation(),

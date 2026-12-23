@@ -27,9 +27,9 @@ fn phase_protocol() -> Protocol {
 }
 
 fn duty(signers: usize, timestamp: u64) -> Duty {
-    // A selected coalition is quorum + redundancy_buffer (one here). Version 19 is the first with
+    // A selected coalition is quorum + redundancy_buffer (one here). Version 18 is the first with
     // 18 nodes.
-    Duty::new(19, (signers - 1) as u8)
+    Duty::new(18, (signers - 1) as u8)
         .source_id([signers as u8; 32])
         .at_secs(timestamp)
 }
@@ -88,7 +88,7 @@ fn submit_attestation_cu_matrix() {
 fn submit_attestation_18_signer_verifier_phases() {
     let mut protocol = phase_protocol();
     let submitter = protocol.env.keypair();
-    let duty = Duty::new(31, 17)
+    let duty = Duty::new(30, 17)
         .source_id([0x18; 32])
         .at_secs(1_700_010_000);
     let signed = protocol.sign_duty(duty);

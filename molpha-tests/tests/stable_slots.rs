@@ -37,8 +37,8 @@ fn removed_nodes_leave_holes_and_the_others_keep_their_slots() {
 
     let after = p.env.registry(p.current_version());
     assert_eq!(after.node_count as usize, NODE_COUNT);
-    assert_eq!(after.live_nodes(), vec![0, 1, 3, 4, 6, 7]);
-    for slot in after.live_nodes() {
+    assert_eq!(after.live_slots(), vec![0, 1, 3, 4, 6, 7]);
+    for slot in after.live_slots() {
         assert_eq!(after.nodes[slot], before.nodes[slot], "slot {slot} moved");
         assert_eq!(
             after.keys[slot], before.keys[slot],
@@ -77,7 +77,7 @@ fn the_selection_draws_over_live_members_only() {
     remove(&mut p, 2);
     remove(&mut p, 6);
     let version = p.current_version();
-    let live = p.env.registry(version).live_nodes();
+    let live = p.env.registry(version).live_slots();
     assert_eq!(live.len(), NODE_COUNT - 2);
 
     for w in 0..16u64 {
@@ -103,7 +103,7 @@ fn consumers_accept_an_attestation_from_a_registry_with_holes() {
     let submitter = p.env.keypair();
 
     let signed = p.sign_duty(Duty::new(version, 3));
-    assert!(!crypto::bitmap_bits(&signed.signers_bitmap).contains(&1));
+    assert!(!crypto::bitmap_bits(signed.node_bitmap).contains(&1));
     let ix = p.submit_attestation_ix(&submitter.pubkey(), &signed);
     p.env.send_ok(&[ix], &[&submitter]);
 }
@@ -116,10 +116,10 @@ fn a_signer_bit_on_a_hole_is_refused() {
     let signed = p.sign_duty(Duty::new(p.current_version(), 3));
 
     // Move one signer's bit onto the hole: same popcount, so only the hole check can refuse it.
-    let mut bits = crypto::bitmap_bits(&signed.signers_bitmap);
+    let mut bits = crypto::bitmap_bits(signed.node_bitmap);
     bits[0] = 1;
     let mut args = signed.submit_args();
-    args.attestation.signature.signers_bitmap = crypto::bitmap_from_bits(&bits);
+    args.attestation.signature.node_bitmap = crypto::bitmap_from_bits(&bits);
     let ix = p.submit_attestation_ix_with_args(&submitter.pubkey(), args);
     let failed = p.env.send_err(&[ix], &[&submitter]);
     assert_molpha_error(&failed, MolphaError::InvalidSignersBitmap);
@@ -154,16 +154,16 @@ fn a_ticket_over_a_registry_with_holes_counts_the_live_selection() {
     remove(&mut p, 3);
     let gateway = p.register_gateway();
     let submitter = p.env.keypair();
-    let removed = p.nodes[3].pda;
+    let removed = p.nodes[3].id;
 
     let duty = p.live_duty(3);
     let signed = p.sign_canonical(duty);
     p.submit_ticket(&submitter, &gateway, &signed);
 
     let epoch = p.env.epoch(0);
-    let roster: Vec<[u8; 32]> = epoch.roster[..usize::from(epoch.roster_len)].to_vec();
+    let roster: Vec<u32> = epoch.roster[..usize::from(epoch.roster_len)].to_vec();
     assert_eq!(roster.len(), 5);
-    assert!(!roster.contains(&removed.to_bytes()));
+    assert!(!roster.contains(&removed));
     assert_eq!(epoch.tickets, 1);
 }
 
@@ -174,7 +174,7 @@ fn unsolicited_signing_is_still_slashable_over_a_registry_with_holes() {
     let reporter = p.reporter();
     let duty = Duty::new(p.current_version(), 4);
     let selection = p.selection_bits(&duty);
-    let live = p.env.registry(duty.registry_version).live_nodes();
+    let live = p.env.registry(duty.registry_version).live_slots();
     let intruder = *live
         .iter()
         .find(|bit| !selection.contains(bit))
@@ -201,5 +201,5 @@ fn unsolicited_signing_is_still_slashable_over_a_registry_with_holes() {
     assert_eq!(node.status, MemberStatus::Tombstoned);
     let after = p.env.registry(p.current_version());
     assert!(!after.nodes.contains(&intruder_pda));
-    assert_eq!(after.live_nodes().len(), NODE_COUNT - 2);
+    assert_eq!(after.live_slots().len(), NODE_COUNT - 2);
 }

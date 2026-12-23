@@ -10,9 +10,7 @@ use molpha::state::{
 use molpha_tests::crypto;
 use molpha_tests::env::{assert_anchor_error, assert_molpha_error, events, only_event};
 use molpha_tests::pda;
-use molpha_tests::scenario::{
-    intersect_bitmap, Duty, Protocol, SignedAttestation, ZERO_COALITION_KEY,
-};
+use molpha_tests::scenario::{Duty, Protocol, SignedAttestation, ZERO_COALITION_KEY};
 use molpha_verifier::Attestation;
 use solana_keypair::Keypair;
 use solana_signer::Signer;
@@ -28,7 +26,7 @@ struct Case {
 }
 
 fn duty() -> Duty {
-    Duty::new(NODE_COUNT as u32 + 1, SIGS)
+    Duty::new(NODE_COUNT as u32, SIGS)
 }
 
 /// Two overlapping coalitions signing different values for the same duty.
@@ -67,9 +65,9 @@ fn equivocation_evidence_hash(a: &Attestation, b: &Attestation) -> [u8; 32] {
 }
 
 fn guilty_pdas(case: &Case) -> Vec<Pubkey> {
-    let guilty = intersect_bitmap(&case.a.signers_bitmap, &case.b.signers_bitmap);
+    let guilty = case.a.node_bitmap & case.b.node_bitmap;
     case.p
-        .node_pdas_for_bitmap(case.a.duty.registry_version, &guilty)
+        .node_pdas_for_bitmap(case.a.duty.registry_version, guilty)
 }
 
 #[test]
@@ -127,7 +125,7 @@ fn a_proven_equivocation_slashes_tombstones_and_evicts_exactly_the_intersection(
 
     // The guilty are evicted into a fresh snapshot; the evidence snapshot is untouched.
     let after = case.p.env.registry(new_version);
-    assert_eq!(after.live_nodes().len(), NODE_COUNT - guilty.len());
+    assert_eq!(after.live_slots().len(), NODE_COUNT - guilty.len());
     for node in &guilty {
         assert!(!after.nodes.contains(node));
     }
@@ -165,7 +163,7 @@ fn a_proven_equivocation_slashes_tombstones_and_evicts_exactly_the_intersection(
     assert_eq!(record.registry_version, evidence_version);
     assert_eq!(
         record.guilty_bitmap,
-        intersect_bitmap(&case.a.signers_bitmap, &case.b.signers_bitmap)
+        case.a.node_bitmap & case.b.node_bitmap
     );
     assert_eq!(record.guilty_count, guilty.len() as u16);
     assert_eq!(record.slashed_total, expected_slashed);
@@ -370,12 +368,8 @@ fn the_evidence_hash_is_order_independent_but_field_sensitive() {
     assert_ne!(forward, equivocation_evidence_hash(&other_signature, &b));
 
     // Sanity: the two attestations really do differ in their signer sets.
-    assert_ne!(case.a.signers_bitmap, case.b.signers_bitmap);
-    assert!(!crypto::bitmap_bits(&intersect_bitmap(
-        &case.a.signers_bitmap,
-        &case.b.signers_bitmap
-    ))
-    .is_empty());
+    assert_ne!(case.a.node_bitmap, case.b.node_bitmap);
+    assert!(!crypto::bitmap_bits(case.a.node_bitmap & case.b.node_bitmap).is_empty());
 }
 
 /// Different values for two different duties are just two rounds.
@@ -384,7 +378,7 @@ fn attestations_for_different_duties_are_not_equivocation() {
     let mut case = case();
     let reporter = case.reporter.insecure_clone();
     let later = case.b.duty.at(case.b.duty.timestamp + 1);
-    let bits = crypto::bitmap_bits(&case.b.signers_bitmap);
+    let bits = crypto::bitmap_bits(case.b.node_bitmap);
     let b = case.p.sign_duty_with_bits(later, &bits, None);
     let args = args_for(&case, &case.a, &b);
 
@@ -505,7 +499,7 @@ fn a_node_can_be_punished_again_after_surviving_an_earlier_punishment() {
     let args_2 = args_for(&case, &second, &third);
     let guilty_2 = case.p.node_pdas_for_bitmap(
         second.duty.registry_version,
-        &intersect_bitmap(&second.signers_bitmap, &third.signers_bitmap),
+        second.node_bitmap & third.node_bitmap,
     );
 
     if guilty_2.contains(&victim) {

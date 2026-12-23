@@ -28,12 +28,12 @@ pub fn credit_epoch_rewards<'info>(
 
     for (slot, node_ai) in slots.iter().zip(ctx.remaining_accounts.iter()) {
         let slot = usize::from(*slot);
-        require_keys_eq!(
-            node_ai.key(),
-            state.roster_key(slot)?,
+        // Owner and type are checked here, and a member id belongs to one account only.
+        let mut node: Account<Member> = Account::try_from(node_ai)?;
+        require!(
+            node.id == state.roster_id(slot)? && node_ai.is_writable,
             MolphaError::InvalidNodeAccount
         );
-        require!(node_ai.is_writable, MolphaError::InvalidNodeAccount);
 
         let weight = state.weight(slot);
         require!(
@@ -43,7 +43,6 @@ pub fn credit_epoch_rewards<'info>(
         state.mark_credited(slot);
         state.credited_count += 1;
 
-        let mut node: Account<Member> = Account::try_from(node_ai)?;
         node.require_node()?;
         let forfeited = node.status == MemberStatus::Tombstoned;
         let amount = if forfeited { 0 } else { state.payout(weight) };

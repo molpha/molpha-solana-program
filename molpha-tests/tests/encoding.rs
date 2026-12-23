@@ -1,4 +1,4 @@
-//! Encoding pins: instruction argument wire formats, the `Node` and `Feed` account layouts, and
+//! Encoding pins: instruction argument wire formats, the account layouts, and
 //! the attestation mirror of the verifier types.
 //!
 //! Pure unit tests — no VM. Every assertion here guards a shape the CLI, gateway and SDK encode
@@ -24,10 +24,10 @@ const INITIALIZE_IX_DATA_LEN: usize = 118;
 /// Pinned for the same reason as `INITIALIZE_IX_DATA_LEN`: off-chain clients encode this.
 const UPDATE_CONFIG_IX_DATA_LEN: usize = 77;
 
-/// Borsh encoding of `SubmitAttestationArgs` without a raw value: the 161-byte attestation, the
+/// Borsh encoding of `SubmitAttestationArgs` without a raw value: the 141-byte attestation, the
 /// `None` tag and the 64-byte coalition key. A change to it is a breaking change for every
 /// off-chain submitter.
-const SUBMIT_ATTESTATION_ARGS_LEN: usize = 226;
+const SUBMIT_ATTESTATION_ARGS_LEN: usize = 206;
 
 fn initialize_args() -> InitializeArgs {
     InitializeArgs {
@@ -151,7 +151,8 @@ fn attestation() -> Attestation {
         signature: SchnorrSignature {
             agg_sig_s: [0x66; 32],
             commitment: [0x77; 20],
-            signers_bitmap: [0x33; 32],
+            node_bitmap: 0x3132_3334_3536_3738,
+            provider_key_id: 0x4142_4344,
         },
     }
 }
@@ -163,8 +164,8 @@ fn coalition_key() -> CoalitionKey {
     }
 }
 
-/// Borsh `Attestation`: payload (32 + 32 + 4 + 1 + 8) plus signature (32 + 20 + 32).
-const ATTESTATION_LEN: usize = 161;
+/// Borsh `Attestation`: payload (32 + 32 + 4 + 1 + 8) plus signature (32 + 20 + 8 + 4).
+const ATTESTATION_LEN: usize = 141;
 
 /// `submit_ticket` data: epoch, attestation, roster hints, then the coalition key last, the
 /// same trailing-key convention as `submit_attestation`.
@@ -200,6 +201,9 @@ fn submit_attestation_args_are_stable_and_round_trip() {
     let decoded = borsh::from_slice::<SubmitAttestationArgs>(&bytes).expect("deserialize");
     assert_eq!(decoded.attestation, args.attestation);
     assert_eq!(decoded.raw_value, None);
+    // The signer set closes the attestation, little-endian like every borsh integer.
+    assert_eq!(bytes[129..137], 0x3132_3334_3536_3738u64.to_le_bytes());
+    assert_eq!(bytes[137..141], 0x4142_4344u32.to_le_bytes());
     assert_eq!(decoded.coalition_key, coalition_key());
     // The key trails the variable-length raw value: `x` then `y`, both big-endian.
     assert_eq!(bytes[SUBMIT_ATTESTATION_ARGS_LEN - 64..][..32], [0x2a; 32]);
@@ -246,7 +250,7 @@ fn rotate_node_key_args_wire_format_is_pinned() {
 /// Off-chain clients read `Member` by offset. Every field is at a fixed one.
 #[test]
 fn member_layout_is_pinned() {
-    assert_eq!(Member::SPACE, 206);
+    assert_eq!(Member::SPACE, 214);
     let member = Member {
         id: 0x0a0b_0c0d,
         kind: MemberKind::MolphaSigner,
@@ -266,6 +270,7 @@ fn member_layout_is_pinned() {
         claimable_rewards: 0x0501_0101_0101_0106,
         withdrawable_slot: 0x0601_0101_0101_0107,
         frozen_until: 0x0701_0101_0101_0108,
+        provider_key_ids: [0x0801_0109, 0x0901_010a],
     };
     let mut data = Member::DISCRIMINATOR.to_vec();
     member.serialize(&mut data).unwrap();
@@ -285,44 +290,74 @@ fn member_layout_is_pinned() {
     assert_eq!(data[182..190], member.claimable_rewards.to_le_bytes());
     assert_eq!(data[190..198], member.withdrawable_slot.to_le_bytes());
     assert_eq!(data[198..206], member.frozen_until.to_le_bytes());
+    assert_eq!(data[206..210], member.provider_key_ids[0].to_le_bytes());
+    assert_eq!(data[210..214], member.provider_key_ids[1].to_le_bytes());
     // The seed is the id.
     let (address, _) =
         Pubkey::find_program_address(&[b"molpha_member", &member.id.to_le_bytes()], &molpha::ID);
     assert_eq!(Member::find_address(member.id).0, address);
 }
 
-/// The shared verifier reads signer keys out of the `Registry` account by offset: a 72-byte header
+/// The shared verifier reads a provider's key by offset, and so do the relayer and the clients.
+#[test]
+fn provider_key_layout_matches_the_verifier() {
+    use molpha::state::ProviderKey;
+    use molpha_verifier::solana::PROVIDER_KEY_ACCOUNT_LEN;
+
+    assert_eq!(ProviderKey::SPACE, 105);
+    assert_eq!(ProviderKey::SPACE, PROVIDER_KEY_ACCOUNT_LEN);
+    let key = ProviderKey {
+        key_id: 0x0102_0304,
+        member_id: 0x1112_1314,
+        x: [0x21; 32],
+        y: [0x31; 32],
+        active_from: 0x4142_4344_4546_4748,
+        revoked_at: 0x5152_5354_5556_5758,
+        added_seq: 0x6162_6364,
+        revoked_seq: 0x7172_7374,
+        bump: 0x7f,
+    };
+    let mut data = ProviderKey::DISCRIMINATOR.to_vec();
+    key.serialize(&mut data).unwrap();
+    assert_eq!(data.len(), ProviderKey::SPACE);
+    assert_eq!(data[8..12], key.key_id.to_le_bytes());
+    assert_eq!(data[12..16], key.member_id.to_le_bytes());
+    assert_eq!(data[16..48], [0x21; 32]);
+    assert_eq!(data[48..80], [0x31; 32]);
+    assert_eq!(data[80..88], key.active_from.to_le_bytes());
+    assert_eq!(data[88..96], key.revoked_at.to_le_bytes());
+    assert_eq!(data[96..100], key.added_seq.to_le_bytes());
+    assert_eq!(data[100..104], key.revoked_seq.to_le_bytes());
+    assert_eq!(data[104], 0x7f);
+    let (address, _) = Pubkey::find_program_address(
+        &[b"molpha_provider_key", &key.key_id.to_le_bytes()],
+        &molpha::ID,
+    );
+    assert_eq!(ProviderKey::find_address(key.key_id).0, address);
+}
+
+/// The shared verifier reads node keys out of the `Registry` account by offset: a 64-byte header
 /// (discriminator, `grace_active_until`, `active_from`, `version`, `node_count`,
-/// `provider_count`, `redundancy_buffer`, `bump`, `root`, `min_signatures` and 7 bytes of padding),
-/// then one 96-byte `(node, x, y)` record per member. The account is
-/// exactly as long as its members need, and both sides compute that length the same way.
+/// `redundancy_buffer`, `bump`, `min_signatures` and `root`), then one 68-byte
+/// `(member_id, x, y)` record per slot. The account is exactly as long as its slots need, and both
+/// sides compute that length the same way.
 #[test]
 fn registry_layout_matches_the_verifier() {
-    use anchor_lang::__private::bytemuck;
-    use molpha::state::{Registry, RegistryMember, MAX_REGISTRY_NODES};
-    use molpha_verifier::solana::{
-        registry_account_len, REGISTRY_HEADER_LEN, REGISTRY_MEMBER_LEN, REGISTRY_NODES_OFFSET,
-    };
+    use molpha::state::{Registry, RegistryNode, NODE_SLOTS};
+    use molpha_verifier::solana::{registry_account_len, REGISTRY_HEADER_LEN, REGISTRY_NODE_LEN};
 
     assert_eq!(Registry::HEADER_SPACE, REGISTRY_HEADER_LEN);
-    assert_eq!(REGISTRY_NODES_OFFSET, REGISTRY_HEADER_LEN);
-    assert_eq!(RegistryMember::LEN, REGISTRY_MEMBER_LEN);
-    assert_eq!(REGISTRY_MEMBER_LEN, molpha_verifier::NodeEntry::LEN);
-    assert_eq!(MAX_REGISTRY_NODES, molpha_verifier::MAX_REGISTRY_NODES);
-    for members in [0, 1, 12, 105, 106, MAX_REGISTRY_NODES] {
-        assert_eq!(Registry::space(members), registry_account_len(members));
-        assert_eq!(
-            Registry::capacity_of(Registry::space(members)),
-            Some(members)
-        );
+    assert_eq!(RegistryNode::LEN, REGISTRY_NODE_LEN);
+    assert_eq!(REGISTRY_NODE_LEN, molpha_verifier::NodeEntry::LEN);
+    for slots in [0, 1, 12, 30, NODE_SLOTS] {
+        assert_eq!(Registry::space(slots), registry_account_len(slots));
+        assert_eq!(Registry::capacity_of(Registry::space(slots)), Some(slots));
     }
-    assert_eq!(Registry::space(0), 72);
-    assert_eq!(Registry::space(1), 168);
-    // One instruction can create up to 10 KiB: a snapshot of 105 members, and no more.
-    assert_eq!(Registry::space(105), 10_152);
-    assert_eq!(Registry::space(MAX_REGISTRY_NODES), 24_648);
+    assert_eq!(Registry::space(0), 64);
+    assert_eq!(Registry::space(1), 132);
+    assert_eq!(Registry::space(NODE_SLOTS), 4_416);
     // A length that is not a header plus whole records is not a registry.
-    for len in [0, 32, 71, 73, 167, 169] {
+    for len in [0, 32, 63, 65, 131, 133] {
         assert_eq!(Registry::capacity_of(len), None, "length {len}");
     }
 
@@ -330,13 +365,11 @@ fn registry_layout_matches_the_verifier() {
         grace_active_until: 0x1111,
         active_from: 0x2222,
         version: 0x0a0b_0c0d,
-        node_count: 0x02,
-        provider_count: 0x01,
+        node_count: 2,
         redundancy_buffer: 3,
         bump: 4,
-        root: [5; 32],
         min_signatures: 6,
-        _padding: [0; 7],
+        root: [5; 32],
     };
     // After the 8-byte discriminator, which Anchor writes.
     let body = bytemuck::bytes_of(&header);
@@ -344,49 +377,35 @@ fn registry_layout_matches_the_verifier() {
     assert_eq!(body[..8], 0x1111i64.to_le_bytes());
     assert_eq!(body[8..16], 0x2222i64.to_le_bytes());
     assert_eq!(body[16..20], 0x0a0b_0c0du32.to_le_bytes());
-    assert_eq!(body[20], 0x02);
-    assert_eq!(body[21], 0x01);
-    assert_eq!(body[22], 3);
-    assert_eq!(body[23], 4);
+    assert_eq!(body[20..24], [2, 3, 4, 6]);
     assert_eq!(body[24..56], [5; 32]);
-    assert_eq!(body[56], 6);
-    assert_eq!(body[57..], [0; 7]);
 
-    // A member record is the verifier's `NodeEntry`, byte for byte.
-    let members = [
-        RegistryMember {
-            node: [0x51; 32],
-            x: [0x52; 32],
-            y: [0x53; 32],
-        },
-        RegistryMember {
-            node: [0x61; 32],
-            x: [0x62; 32],
-            y: [0x63; 32],
-        },
+    // A node record is the verifier's `NodeEntry`, byte for byte.
+    let nodes = [
+        RegistryNode::new(0x0102_0304, ([0x52; 32], [0x53; 32])),
+        RegistryNode::new(0x1112_1314, ([0x62; 32], [0x63; 32])),
     ];
-    let table: &[u8] = bytemuck::cast_slice(&members);
-    assert_eq!(table[..32], [0x51; 32]);
-    assert_eq!(table[32..64], [0x52; 32]);
-    assert_eq!(table[64..96], [0x53; 32]);
+    let table: &[u8] = bytemuck::cast_slice(&nodes);
+    assert_eq!(table[..4], [4, 3, 2, 1]);
+    assert_eq!(table[4..36], [0x52; 32]);
+    assert_eq!(table[36..68], [0x53; 32]);
     let entries = molpha_verifier::NodeEntry::slice_from_bytes(table).unwrap();
     assert_eq!(entries.len(), 2);
-    assert_eq!(entries[1].account, [0x61; 32]);
+    assert_eq!(entries[1].id, 0x1112_1314u32.to_le_bytes());
     assert_eq!(entries[1].xy(), ([0x62; 32], [0x63; 32]));
 }
 
 /// Off-chain clients read `EpochState` as raw zero-copy bytes and derive roster hints from it.
 #[test]
 fn epoch_and_ticket_layouts_are_pinned() {
-    assert_eq!(EpochState::SPACE, 9_384);
-    assert_eq!(molpha::state::Registry::space(0), 72);
+    assert_eq!(EpochState::SPACE, 8 + 2_208);
     assert_eq!(TicketMarker::SPACE, 8 + 8 + 32 + 1);
 }
 
 /// Off-chain readers decode `Feed` directly; `value` is a fixed 32-byte slot in either kind.
 #[test]
 fn feed_layout_is_pinned() {
-    assert_eq!(Feed::INIT_SPACE, 32 + 32 + 1 + 8 + 32 + 1 + 32 + 4 + 1);
+    assert_eq!(Feed::INIT_SPACE, 32 + 32 + 1 + 8 + 32 + 1 + 8 + 4 + 4 + 1);
     assert_eq!(borsh::to_vec(&FeedValueKind::Value).unwrap(), vec![0]);
     assert_eq!(borsh::to_vec(&FeedValueKind::Hash).unwrap(), vec![1]);
 }

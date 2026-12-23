@@ -3,34 +3,36 @@ use solana_keccak_hasher::hashv;
 
 pub const NODE_ID_PREFIX: &[u8] = b"MOLPHA_NODE_ID_V1";
 
-/// A member of the registry: a node, a provider signer or the Molpha signer. Permanent; never
-/// closed.
+/// A member: a node, a provider or the Molpha signer. Permanent; never closed.
 ///
-/// PDA `["molpha_member", id.to_le_bytes()]`, which is also the `account` of the member's registry
-/// record. `id` comes from `RegistryState.next_member_id` and is never reused, so consumers bind a
-/// source to a provider's id rather than to a slot, and a slot handed to another provider later
-/// transfers no trust.
+/// PDA `["molpha_member", id.to_le_bytes()]`. `id` comes from `RegistryState.next_member_id` and is
+/// never reused, so registry records and provider keys name their member by it, and consumers bind a
+/// source to a provider's id.
 ///
-/// `x`, `y` is the current signing key, affine and big-endian. Rotating it publishes a registry
-/// version that names the new key; versions already published keep the key they were created with,
-/// so nothing signed under them stops verifying.
+/// Where the signing key lives depends on the kind. A node has one, in `x`, `y` (affine, big-endian)
+/// and in every registry version since; rotating it publishes a version that names the new key, and
+/// versions already published keep the old one. A provider or the Molpha signer has up to
+/// [`Member::MAX_PROVIDER_KEYS`] active ones, each a [`crate::state::ProviderKey`] listed in
+/// `provider_key_ids`.
 ///
-/// Every field has a fixed offset. The last four are a node's deposit and rewards: nothing locks,
-/// slashes or rewards the other kinds, so theirs stay `0`.
+/// Every field has a fixed offset. `locked_amount` to `frozen_until` are a node's deposit and
+/// rewards: nothing locks, slashes or rewards the other kinds, so theirs stay `0`.
 #[account]
 #[derive(InitSpace)]
 pub struct Member {
     pub id: u32,
     pub kind: MemberKind,
     pub status: MemberStatus,
-    /// The slot in the member's registry table: a node signs at bit `slot`, a provider or the
-    /// Molpha signer at bit `64 + slot`. [`Member::NO_SLOT`] until a version holds the member. One
-    /// that left keeps the slot it last held, for reference only.
+    /// A node's registry slot, the bit it signs at. [`Member::NO_SLOT`] until a version holds it,
+    /// and always for the other kinds. A node that left keeps the slot it last held, for reference
+    /// only.
     pub slot: u8,
     pub bump: u8,
     /// Registers the member (with the protocol authority), withdraws it, rotates its key. Never
     /// signs rounds.
     pub authority: Pubkey,
+    /// A node's current signing key. For the other kinds only the key that waits out the admission
+    /// delay, zero once it has its `ProviderKey`.
     pub x: [u8; 32],
     pub y: [u8; 32],
     /// A node's public address; zero for the other kinds.
@@ -43,27 +45,29 @@ pub struct Member {
     /// When a `Pending` member may be activated, unix seconds. Fixed at registration: later
     /// changes to the admission delay do not move it.
     pub matures_at: i64,
-    /// When the signing key was last rotated; `0` if it never was.
+    /// When a node last rotated its signing key; `0` if it never did.
     pub key_rotated_at: i64,
     pub locked_amount: u64,
     pub claimable_rewards: u64,
     pub withdrawable_slot: u64,
     pub frozen_until: i64,
+    /// Ids of the active keys of a provider or the Molpha signer; `0` marks a free place. Zero for a
+    /// node.
+    pub provider_key_ids: [u32; Member::MAX_PROVIDER_KEYS],
 }
 
-const _: () = assert!(Member::SPACE == 206);
+const _: () = assert!(Member::SPACE == 214);
 
 #[derive(AnchorSerialize, AnchorDeserialize, Clone, Copy, PartialEq, Eq, InitSpace, Debug)]
 pub enum MemberKind {
     /// Locks a deposit, is drawn into committees, earns rewards and can be slashed.
     Node,
     /// A data provider whose key co-signs the committee's aggregate, proving that it signed that
-    /// exact attestation. Its bit counts toward `signatures_required` like a node's (at most one
-    /// provider bit per attestation), so a provider round is `signatures_required - 1` nodes plus
-    /// the provider.
+    /// exact attestation. It counts toward `signatures_required` like a node (at most one per
+    /// attestation), so a provider round is `signatures_required - 1` nodes plus the provider.
     Provider,
-    /// The first member, in the reserved provider slot 0. Every mirror requires its signature on a
-    /// registry sync, so it never leaves; its key can rotate.
+    /// The first member, id 0. Every mirror requires its signature on a sync, so it never leaves;
+    /// its key can rotate.
     MolphaSigner,
 }
 
@@ -71,7 +75,7 @@ pub enum MemberKind {
     AnchorSerialize, AnchorDeserialize, Clone, Copy, PartialEq, Eq, InitSpace, Default, Debug,
 )]
 pub enum MemberStatus {
-    /// In the registry.
+    /// In the registry, or a provider with at least one active key.
     #[default]
     Active,
     /// Left by its own decision, or cancelled while it was pending. Terminal.
@@ -81,7 +85,7 @@ pub enum MemberStatus {
     Frozen,
     /// Evicted from the registry by a punishment with `MembershipAction::Tombstone`. Terminal.
     Tombstoned,
-    /// Registered, waiting out the admission delay: in no registry version yet.
+    /// Registered, waiting out the admission delay: its key can sign nothing yet.
     Pending,
 }
 
@@ -126,10 +130,12 @@ impl Member {
     pub const SPACE: usize = 8 + Self::INIT_SPACE;
     /// The id of the Molpha signer: it registers first.
     pub const MOLPHA_SIGNER_ID: u32 = 0;
-    /// `slot` of a member that does not have one yet. Provider slots end at 191.
+    /// `slot` of a member that has none. Node slots end at 63.
     pub const NO_SLOT: u8 = u8::MAX;
+    /// Active keys a provider can have at once: the old one and the new one of a rotation.
+    pub const MAX_PROVIDER_KEYS: usize = 2;
 
-    /// A new member is `Pending` until a registry version holds it.
+    /// A new member is `Pending` until its key is admitted.
     #[allow(clippy::too_many_arguments)]
     pub fn init(
         &mut self,
@@ -157,6 +163,7 @@ impl Member {
         self.claimable_rewards = 0;
         self.withdrawable_slot = 0;
         self.frozen_until = 0;
+        self.provider_key_ids = [0; Self::MAX_PROVIDER_KEYS];
     }
 
     /// Refuse anything but a node. Only nodes are slashed, rewarded or reinstated.
@@ -168,10 +175,51 @@ impl Member {
         Ok(())
     }
 
-    /// A registry version now holds the member at `slot`.
-    pub fn activate(&mut self, slot: u8) {
+    /// Refuse a node. Only a provider and the Molpha signer have `ProviderKey`s.
+    pub fn require_provider(&self) -> Result<()> {
+        require!(
+            self.kind != MemberKind::Node,
+            crate::error::MolphaError::MemberKindMismatch
+        );
+        Ok(())
+    }
+
+    /// A registry version now holds the node at `slot`.
+    pub fn activate_node(&mut self, slot: u8) {
         self.slot = slot;
         self.status = MemberStatus::Active;
+    }
+
+    /// The provider's first key now has its own `ProviderKey`.
+    pub fn activate_provider(&mut self) {
+        (self.x, self.y) = Default::default();
+        self.status = MemberStatus::Active;
+    }
+
+    pub fn active_provider_keys(&self) -> usize {
+        self.provider_key_ids.iter().filter(|id| **id != 0).count()
+    }
+
+    pub fn push_provider_key(&mut self, key_id: u32) -> Result<()> {
+        let free = self
+            .provider_key_ids
+            .iter_mut()
+            .find(|id| **id == 0)
+            .ok_or(error!(crate::error::MolphaError::TooManyProviderKeys))?;
+        *free = key_id;
+        Ok(())
+    }
+
+    /// Drop `key_id` from the active keys. One that is not among them was revoked already, or
+    /// belongs to another member.
+    pub fn drop_provider_key(&mut self, key_id: u32) -> Result<()> {
+        let held = self
+            .provider_key_ids
+            .iter_mut()
+            .find(|id| **id == key_id)
+            .ok_or(error!(crate::error::MolphaError::ProviderKeyRevoked))?;
+        *held = 0;
+        Ok(())
     }
 
     pub fn xy(&self) -> ([u8; 32], [u8; 32]) {

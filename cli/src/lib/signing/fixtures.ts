@@ -19,7 +19,8 @@ export type VerifyAttestationFixture = {
   schnorrSignature: {
     signature: string;
     commitment: string;
-    signersBitmap: number;
+    nodeBitmap: number | string;
+    providerKeyId?: number;
   };
 };
 

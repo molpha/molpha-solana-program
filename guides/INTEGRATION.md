@@ -42,6 +42,9 @@ build its provider even though a read sends no transaction; use a disposable one
 4. **Encoding.** `value` is 32 bytes whose meaning is agreed per source. When `value_kind` is
    `Hash`, obtain the preimage and check `keccak256(preimage) == value`.
 5. **Registry.** `registry_version` tells you which node set signed.
+6. **Provider.** `provider_key_id` is the data provider's key that signed too, `0` for none. A valid
+   feed can name any registered provider. If you need one in particular, read the `ProviderKey` at
+   `[molpha_provider_key, provider_key_id as u32 LE]` and check its `provider_id`.
 
 A valid signature shows that a quorum of registered nodes signed the value. It does not make the
 value fresh or correct for your use; those checks are yours.

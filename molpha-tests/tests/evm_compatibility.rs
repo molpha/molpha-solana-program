@@ -5,7 +5,12 @@
 //! agree across chains for a Molpha attestation to be portable — the deterministic selection
 //! derivation and the attestation message hash — and both are pinned here.
 //!
-//! The fixture's recorded `messageHash` is the digest the EVM validator signs and verifies for
+//! `fixtures/verify-answer-v2.json` has the `MOLPHA_MESSAGE_V2` digest and signature of the same
+//! duty. They are in a file of their own because the first one holds test secret keys, and the secret
+//! scan accepts it only byte for byte as published; the `messageHash` and `schnorrSignature` in it
+//! are from the previous encoding and are not read.
+//!
+//! The recorded `messageHash` is the digest the EVM validator signs and verifies for
 //! this duty; [`FIXTURE_MESSAGE_HASH`] pins the same value on the Solana side, and the test
 //! below checks the two agree. The key material, duty and coalition are live inputs.
 
@@ -25,8 +30,8 @@ const REDUNDANCY_BUFFER: u8 = 2;
 /// The EVM validator must produce this same digest for the same inputs; a change on either side
 /// is a cross-chain break, not a local refactor.
 const FIXTURE_MESSAGE_HASH: [u8; 32] = [
-    0x58, 0x48, 0x9d, 0x3d, 0xed, 0x5f, 0x12, 0x9c, 0x6f, 0xca, 0x09, 0xa1, 0x74, 0xff, 0x0d, 0xcf,
-    0x35, 0xc5, 0x8f, 0x70, 0xc5, 0x60, 0xe2, 0xd5, 0xce, 0x53, 0x8e, 0xf1, 0x0c, 0x3b, 0xbb, 0x3e,
+    0x0c, 0xcb, 0xa4, 0x77, 0xa7, 0xf8, 0xfa, 0x4b, 0x75, 0x59, 0xf9, 0x2c, 0x89, 0x48, 0xad, 0x76,
+    0x06, 0x18, 0x13, 0xae, 0x55, 0xbc, 0x42, 0xfd, 0xfe, 0xaf, 0xdf, 0x22, 0x6e, 0x2d, 0x4a, 0x57,
 ];
 
 struct Fixture {
@@ -37,8 +42,8 @@ struct Fixture {
     value: [u8; 32],
     /// `messageHash` as recorded in the fixture file.
     recorded_message_hash: [u8; 32],
-    /// The coalition recorded in the fixture, as a 256-bit signer bitmap.
-    signers_bitmap: [u8; 32],
+    /// The coalition recorded in the fixture, as a node bitmap.
+    node_bitmap: u64,
     keys: Vec<NodeKey>,
 }
 
@@ -73,6 +78,8 @@ fn decimal_to_bytes32(text: &str) -> [u8; 32] {
 fn load() -> Fixture {
     let raw = include_str!("../fixtures/verify-answer-evm.json");
     let json: Value = serde_json::from_str(raw).expect("fixture is valid JSON");
+    let v2: Value = serde_json::from_str(include_str!("../fixtures/verify-answer-v2.json"))
+        .expect("fixture is valid JSON");
     let attestation = &json["attestation"];
 
     let keys: Vec<NodeKey> = json["secretKeys"]
@@ -97,11 +104,10 @@ fn load() -> Fixture {
         "fixture disagrees with itself about the registry version"
     );
 
-    let bitmap_value = json["schnorrSignature"]["signersBitmap"]
+    let node_bitmap = v2["schnorrSignature"]["nodeBitmap"]
         .as_u64()
         .expect("bitmap");
-    let mut signers_bitmap = [0u8; 32];
-    signers_bitmap[24..32].copy_from_slice(&bitmap_value.to_be_bytes());
+    assert_eq!(v2["schnorrSignature"]["providerKeyId"], 0);
 
     // `nodeIndexesOneBased` is the human-readable view of the same coalition.
     let indexes: Vec<usize> = json["nodeIndexesOneBased"]
@@ -111,7 +117,7 @@ fn load() -> Fixture {
         .map(|v| v.as_u64().unwrap() as usize)
         .collect();
     assert_eq!(
-        crypto::bitmap_bits(&signers_bitmap)
+        crypto::bitmap_bits(node_bitmap)
             .into_iter()
             .map(|bit| bit + 1)
             .collect::<Vec<_>>(),
@@ -124,8 +130,8 @@ fn load() -> Fixture {
         timestamp: attestation["timestamp"].as_u64().unwrap(),
         source_id: hex32(attestation["sourceId"].as_str().unwrap()),
         value: hex32(attestation["value"].as_str().unwrap()),
-        recorded_message_hash: hex32(json["messageHash"].as_str().unwrap()),
-        signers_bitmap,
+        recorded_message_hash: hex32(v2["messageHash"].as_str().unwrap()),
+        node_bitmap,
         keys,
     }
 }
@@ -139,21 +145,19 @@ impl Fixture {
     }
 
     fn signer_bits(&self) -> Vec<usize> {
-        crypto::bitmap_bits(&self.signers_bitmap)
+        crypto::bitmap_bits(self.node_bitmap)
     }
 }
 
 #[test]
 fn the_fixture_coalition_is_exactly_the_selection_the_program_derives() {
     let fixture = load();
-    // Selection reads the version, node count and buffer only, so the member table is empty.
+    // Selection reads the version, node count and buffer only, so the node table is empty.
     let registry = RegistryView {
         version: fixture.registry_version,
-        node_count: fixture.keys.len() as u16,
-        provider_count: 0,
+        node_count: fixture.keys.len() as u8,
         redundancy_buffer: REDUNDANCY_BUFFER,
         nodes: &[],
-        providers: &[],
     };
     let derived = molpha_verifier::derive_selection_bitmap(
         &fixture.source_id,
@@ -164,8 +168,8 @@ fn the_fixture_coalition_is_exactly_the_selection_the_program_derives() {
     .expect("selection derives");
 
     assert_eq!(
-        derived.to_bytes(),
-        fixture.signers_bitmap,
+        derived.bits(),
+        fixture.node_bitmap,
         "the two chains no longer agree on who a duty selects"
     );
     assert_eq!(
@@ -178,7 +182,7 @@ fn the_fixture_coalition_is_exactly_the_selection_the_program_derives() {
 fn the_message_hash_for_the_fixture_duty_is_pinned() {
     let fixture = load();
     assert_eq!(
-        fixture.duty().message_hash(fixture.signers_bitmap),
+        fixture.duty().message_hash(fixture.node_bitmap, 0),
         FIXTURE_MESSAGE_HASH,
         "the attestation message encoding changed; the EVM validator must be updated in step"
     );
@@ -197,21 +201,13 @@ fn the_program_accepts_an_attestation_from_the_fixture_coalition() {
     for key in &fixture.keys {
         p.register_node_with_key(key.clone());
     }
-    // The fixture's coalition signed one version per node, counted from an empty registry. Here
-    // the Molpha signer took version 1, so the version that holds all of them is one later: put
-    // its member table under the version the fixture signed.
-    assert_eq!(p.current_version(), fixture.registry_version + 1);
-    let signed_version = pda::registry(fixture.registry_version);
-    let header = p.env.account_data(&signed_version);
-    let mut data = p.env.account_data(&pda::registry(p.current_version()));
-    data[8..28].copy_from_slice(&header[8..28]); // the live window and the version
-    data[31] = header[31]; // the bump
-    p.env.overwrite_account(&signed_version, data);
+    // The fixture's coalition signed under one version per node, counted from an empty registry.
+    assert_eq!(p.current_version(), fixture.registry_version);
 
     // Registry rows carry the fixture's keys in the fixture's own order, so bit `i` of the
     // fixture bitmap really does mean `nodePubkeys[i]`.
     let registry = p.env.registry(fixture.registry_version);
-    for (bit, node_pda) in registry.node_table().iter().enumerate() {
+    for (bit, node_pda) in registry.nodes.iter().enumerate() {
         let node: Member = p.env.get(node_pda);
         assert_eq!(node.x, fixture.keys[bit].x);
         assert_eq!(node.y, fixture.keys[bit].y);
@@ -223,7 +219,7 @@ fn the_program_accepts_an_attestation_from_the_fixture_coalition() {
     }
 
     let attestation = p.sign_duty(fixture.duty());
-    assert_eq!(attestation.signers_bitmap, fixture.signers_bitmap);
+    assert_eq!(attestation.node_bitmap, fixture.node_bitmap);
     assert_eq!(attestation.message_hash, FIXTURE_MESSAGE_HASH);
 
     let submitter = p.env.keypair();
@@ -237,5 +233,5 @@ fn the_program_accepts_an_attestation_from_the_fixture_coalition() {
     ));
     assert_eq!(feed.value, fixture.value);
     assert_eq!(feed.timestamp, fixture.timestamp);
-    assert_eq!(feed.signers_bitmap, fixture.signers_bitmap);
+    assert_eq!(feed.node_bitmap, fixture.node_bitmap);
 }

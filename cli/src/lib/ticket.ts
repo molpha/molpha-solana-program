@@ -1,15 +1,11 @@
 import { keccak_256 } from "@noble/hashes/sha3.js";
 import { PublicKey } from "@solana/web3.js";
-import {
-  evmBitmapBitSet,
-  RegistryLike,
-  registryNode,
-} from "./signing/attestation";
+import { bitmapBits, RegistryLike, registryNode } from "./signing/attestation";
 
 export const DOMAIN_TICKET = Buffer.from("MOLPHA_TICKET_V1");
 export const DOMAIN_TICKET_ID = Buffer.from("MOLPHA_TICKET_ID_V1");
 export const DOMAIN_DISPATCH = Buffer.from("MOLPHA_DISPATCH_V1");
-/** Mirrors `MAX_REGISTRY_NODES`: the roster holds at most this many nodes. */
+/** Mirrors `MAX_EPOCH_ROSTER`: the roster holds at most this many nodes. */
 export const MAX_ROSTER = 256;
 
 function u8(value: number, label: string): Buffer {
@@ -101,32 +97,23 @@ export function deriveDispatchMessage(
 }
 
 /**
- * Roster slot hints for a ticket: for each selected registry position in ascending bit order,
- * the node's existing epoch roster slot, or the next free slot for a node the epoch has not seen.
+ * Roster slot hints for a ticket: for each selected registry slot in ascending order, the node's
+ * existing epoch roster slot, or the next free one for a node the epoch has not seen. The roster
+ * holds member ids.
  */
 export function rosterSlots(
-  epoch: { rosterLen: number; roster: Array<number[] | Uint8Array> },
+  epoch: { rosterLen: number; roster: number[] },
   registry: RegistryLike,
-  selectionBitmap: Uint8Array,
+  selection: bigint,
 ): number[] {
-  const roster = epoch.roster
-    .slice(0, Number(epoch.rosterLen))
-    .map((key) => new PublicKey(Uint8Array.from(key)).toBase58());
-  const slots: number[] = [];
-  for (let bit = 0; bit < Number(registry.nodeCount); bit += 1) {
-    if (!evmBitmapBitSet(selectionBitmap, bit)) continue;
-    const node = registryNode(registry, bit).toBase58();
-    const existing = roster.indexOf(node);
-    if (existing >= 0) {
-      slots.push(existing);
-    } else if (roster.length >= MAX_ROSTER) {
-      slots.push(MAX_ROSTER);
-    } else {
-      roster.push(node);
-      slots.push(roster.length - 1);
-    }
-  }
-  return slots;
+  const roster = epoch.roster.slice(0, Number(epoch.rosterLen)).map(Number);
+  return bitmapBits(selection).map((slot) => {
+    const id = Number(registryNode(registry, slot).memberId);
+    const existing = roster.indexOf(id);
+    if (existing >= 0) return existing;
+    if (roster.length >= MAX_ROSTER) return MAX_ROSTER;
+    return roster.push(id) - 1;
+  });
 }
 
 /** The decoded `EpochState` fields payout helpers read. */

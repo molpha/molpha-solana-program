@@ -8,7 +8,7 @@ export const NODE_KEY_ROTATION_PREFIX = Buffer.from(
   "MOLPHA_NODE_KEY_ROTATION_V1",
 );
 
-/** Anchor `KeyRotationProof`, the one argument of `rotate_node_key`. */
+/** Anchor `KeyRotationProof`, the one argument of `rotate_node_key` and `add_provider_key`. */
 export type KeyRotationProofArgs = {
   newPublicKeyCompressed: number[];
   oldKeySigS: number[];
@@ -18,7 +18,7 @@ export type KeyRotationProofArgs = {
 };
 
 /**
- * The digest both keys sign to rotate `node`'s signing key to `newKeyCompressed`:
+ * The digest the current and the new key sign when `node`, any member, takes `newKeyCompressed`:
  * `keccak256("MOLPHA_NODE_KEY_ROTATION_V1" ‖ program_id ‖ node ‖ new_key_compressed)`.
  *
  * `node` is the member account address (`findMemberPda`), not its authority.
@@ -104,7 +104,7 @@ export function signKeyRotation(params: {
   });
 }
 
-/** Validate and shape the `rotate_node_key` argument from raw signature bytes. */
+/** Validate and shape a `KeyRotationProofArgs` from raw signature bytes. */
 export function buildKeyRotationArgs(params: {
   newPublicKeyCompressed: Uint8Array;
   oldKeySigS: Uint8Array;

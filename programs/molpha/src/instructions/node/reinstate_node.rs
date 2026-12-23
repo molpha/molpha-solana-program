@@ -22,7 +22,7 @@ pub fn reinstate_node(ctx: Context<ReinstateNode>) -> Result<()> {
     let accounts = ctx.accounts;
     // The node re-enters the registry with the key it holds, in the lowest free slot.
     let node = &mut accounts.member;
-    let slot = accounts.registry_state.insert_member(
+    let slot = accounts.registry_state.insert_node(
         &RegistryTransition {
             current: &accounts.current_registry,
             next: &accounts.new_registry,
@@ -33,11 +33,10 @@ pub fn reinstate_node(ctx: Context<ReinstateNode>) -> Result<()> {
             now,
             bump: ctx.bumps.new_registry,
         },
-        node.kind,
-        node.key(),
+        node.id,
         node.xy(),
     )?;
-    node.activate(slot);
+    node.activate_node(slot);
 
     emit!(NodeReinstated {
         node: node.key(),
@@ -76,8 +75,7 @@ pub struct ReinstateNode<'info> {
     )]
     pub current_registry: AccountLoader<'info, Registry>,
 
-    /// CHECK: the next registry version's PDA. The handler creates it, or takes over one that
-    /// `extend_registry` allocated, and writes the snapshot.
+    /// CHECK: the next registry version's PDA, created and written by the handler.
     #[account(
         mut,
         seeds = [Registry::SEED_PREFIX, registry_state.next_version.to_le_bytes().as_ref()],

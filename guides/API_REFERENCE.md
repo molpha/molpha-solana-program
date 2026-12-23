@@ -14,12 +14,13 @@ Entrypoints are declared in `programs/molpha/src/lib.rs`.
 | ------------- | ----------------------------------------------------------------------------------------------- | ------------------------------------------------- |
 | Configuration | `initialize`                                                                                    | Program upgrade authority, who becomes authority  |
 | Configuration | `update_config`, `update_registry_policy`                                                       | Authority                                         |
-| Registry      | `extend_registry`                                                                               | Anyone                                            |
 | Registry      | `set_admission_delay`                                                                           | Authority                                         |
 | Members       | `register_node` (a node, a provider or the Molpha signer)                                       | The member's owner and authority, both signing    |
 | Members       | `activate_addition`                                                                             | Anyone after the admission delay                  |
 | Members       | `cancel_addition`                                                                               | Authority, or the waiting member's owner          |
-| Members       | `rotate_node_key`                                                                               | The member's owner, with its current signing key  |
+| Nodes         | `rotate_node_key`                                                                               | Node owner, with the node's current signing key   |
+| Providers     | `add_provider_key`                                                                              | The provider's owner, with its current key        |
+| Providers     | `revoke_provider_key` (not the last key)                                                        | The provider's owner                              |
 | Members       | `update_node_endpoint`                                                                          | The member's owner                                |
 | Members       | `deactivate_node` (not the Molpha signer)                                                       | The member's owner                                |
 | Nodes         | `reinstate_node`                                                                                | Anyone after the freeze window; authority earlier |
@@ -51,7 +52,8 @@ ID, the one-byte quorum and the submitter's public key.
 | `submitter`           | Submitter public key; part of the PDA identity                             |
 | `timestamp`           | Unix milliseconds, strictly increasing across updates                      |
 | `signatures_required` | Quorum, `u8`                                                               |
-| `signers_bitmap`      | 32-byte signer bitmap                                                      |
+| `node_bitmap`         | `u64`, bit `i` for node slot `i` of the registry version                   |
+| `provider_key_id`     | `u32`, the provider key that signed too, `0` for none                      |
 | `registry_version`    | `u32` registry snapshot version                                            |
 | `bump`                | Canonical PDA bump                                                         |
 
@@ -67,12 +69,12 @@ comparing it with them.
   `slash_offence` takes the guilty nodes' `Member` accounts. Evidence against a superseded registry
   version must be filed within `max_settlement_delay_seconds` of that version's grace ending
   (`EvidenceExpired`).
-- The `Registry` account in the IDL is a snapshot's 72-byte header. Its members follow in the same
-  account as two tables of 96-byte `(account, x, y)` records: `node_count` node records, then
-  `provider_count` provider records (provider slot `p` signs at bit `64 + p`), and the account holds
-  exactly those. See [docs/provider-accounts.md](../docs/provider-accounts.md). `extend_registry` allocates the next version ahead of the instruction that publishes it,
-  which is needed only for a registry of more than 105 members: see
-  [Registry snapshots](ARCHITECTURE.md#registry-snapshots).
+- The `Registry` account in the IDL is a snapshot's 64-byte header. Its `node_count` slots follow in
+  the same account as 68-byte `(member_id, x, y)` records, the id in little-endian. A slot whose `x`
+  is zero is a hole. See [Registry snapshots](ARCHITECTURE.md#registry-snapshots).
+- `submit_attestation` and `submit_ticket` take the `ProviderKey` of the key the attestation names,
+  and refuse one when it names none (`UnexpectedProviderKey`). See
+  [Provider keys](ARCHITECTURE.md#provider-keys).
 - Errors: `programs/molpha/src/error.rs`. Events: `programs/molpha/src/events.rs`.
 - Command-line equivalents: [`cli/README.md`](../cli/README.md).
 - Executable examples: [`molpha-tests/README.md`](../molpha-tests/README.md).

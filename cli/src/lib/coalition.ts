@@ -1,10 +1,14 @@
 import { etc, Point } from "@noble/secp256k1";
-import { bytesField, offenceCoalitionBitmaps } from "./slash";
+import { bytesField, offenceSigners } from "./slash";
 import {
+  bitmapBits,
   CoalitionKeyArgs,
   RegistryLike,
-  signerMembers,
+  registryNode,
 } from "./signing/attestation";
+
+/** A signing key as an account stores it: affine, big-endian. */
+export type KeyXy = { x: number[] | Uint8Array; y: number[] | Uint8Array };
 
 export function coalitionKeyFromPoint(point: Point): CoalitionKeyArgs {
   if (point.is0())
@@ -32,23 +36,28 @@ export function parseCoalitionKey(
 }
 
 /**
- * Coalition key for `signersBitmap`, summed from the signers' keys in the registry snapshot.
+ * Coalition key of a round: the sum of its nodes' keys in the registry snapshot, and of the provider
+ * key when one signed.
  *
  * Every verifying instruction takes it as an untrusted input and checks it against its own sum,
  * so it only has to be the plain point sum (any order, any library).
  */
 export function coalitionKeyForSigners(
   registry: RegistryLike,
-  signersBitmap: number[] | Uint8Array,
+  nodeBitmap: bigint,
+  providerKey?: KeyXy | null,
 ): CoalitionKeyArgs {
-  const members = signerMembers(registry, signersBitmap);
-  if (members.length === 0) throw new Error("signers bitmap is empty");
+  const keys: KeyXy[] = bitmapBits(nodeBitmap).map((slot) =>
+    registryNode(registry, slot),
+  );
+  if (providerKey) keys.push(providerKey);
+  if (keys.length === 0) throw new Error("no signers");
   let sum = Point.ZERO;
-  for (const member of members) {
+  for (const key of keys) {
     sum = sum.add(
       Point.fromAffine({
-        x: etc.bytesToNumberBE(Uint8Array.from(member.x)),
-        y: etc.bytesToNumberBE(Uint8Array.from(member.y)),
+        x: etc.bytesToNumberBE(Uint8Array.from(key.x)),
+        y: etc.bytesToNumberBE(Uint8Array.from(key.y)),
       }),
     );
   }
@@ -56,30 +65,35 @@ export function coalitionKeyForSigners(
 }
 
 /**
- * `offence` with every coalition key it needs, summed from the evidence registry for the ones it
- * does not carry.
+ * `offence` with every coalition key it needs, summed from the evidence registry and
+ * `providerKeys` (by key id) for the ones it does not carry.
  *
  * Keys are verification inputs, not evidence: they do not enter the evidence hash.
  */
 export function withOffenceCoalitionKeys(
   registry: RegistryLike,
   offence: Record<string, unknown>,
+  providerKeys: Map<number, KeyXy> = new Map(),
 ): Record<string, unknown> {
-  const needed = offenceCoalitionBitmaps(offence);
+  const needed = offenceSigners(offence);
   if (needed.length === 0) return offence;
   const [variantName, body] = Object.entries(offence)[0] as [
     string,
     Record<string, unknown>,
   ];
   const filled: Record<string, unknown> = { ...body };
-  for (const [field, bitmap] of needed) {
+  for (const [field, { nodeBitmap, providerKeyId }] of needed) {
     const snake = field.replace(/[A-Z]/g, (c) => `_${c.toLowerCase()}`);
     const supplied = filled[field] ?? filled[snake];
     delete filled[snake];
-    filled[field] =
-      supplied !== undefined
-        ? parseCoalitionKey(supplied, field)
-        : coalitionKeyForSigners(registry, bitmap);
+    if (supplied !== undefined) {
+      filled[field] = parseCoalitionKey(supplied, field);
+      continue;
+    }
+    const providerKey = providerKeys.get(providerKeyId);
+    if (providerKeyId !== 0 && !providerKey)
+      throw new Error(`provider key ${providerKeyId} is unknown`);
+    filled[field] = coalitionKeyForSigners(registry, nodeBitmap, providerKey);
   }
   return { [variantName]: filled };
 }

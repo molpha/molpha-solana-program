@@ -10,69 +10,48 @@ use molpha::instructions::{
 use molpha::state::{
     CommitmentReuseEvidence, EpochState, EquivocationEvidence, InactivityEvidence, Member,
     MemberEndpoint, NonceReuseEvidence, Offence, PlanConfig, ProtocolConfig, Registry,
-    RegistryMember, RegistryRef, UnsolicitedSigningEvidence, TAU_MIN,
+    RegistryNode, RegistryRef, UnsolicitedSigningEvidence, TAU_MIN,
 };
 use molpha_verifier::{Attestation, CoalitionKey, KeyRotationProof};
 
 fn exercise_registry(registry: &RegistryRef<'_>) {
-    assert!(registry.records().len() <= 256);
     assert!(registry.nodes().len() <= 64);
-    assert_eq!(
-        registry.live_count(),
-        registry
-            .records()
-            .iter()
-            .filter(|member| !member.is_vacant())
-            .count()
-    );
-    assert_eq!(
-        registry.live_node_count(),
-        registry
-            .nodes()
-            .iter()
-            .filter(|member| !member.is_vacant())
-            .count()
-    );
-    let _ = registry.providers();
+    let live = registry.nodes().iter().filter(|node| !node.is_vacant());
+    assert_eq!(registry.live_count(), live.count());
     let view = registry.view();
     assert_eq!(usize::from(view.node_count), registry.nodes().len());
-    assert_eq!(usize::from(view.provider_count), registry.providers().len());
     for bit in 0..256 {
-        let member = registry.member(bit);
-        let node = registry.node(bit);
-        assert_eq!(member.is_ok(), node.is_ok());
-        if let Ok(member) = member {
-            let key = Pubkey::new_from_array(member.node);
-            assert_eq!(registry.get_index(key).unwrap(), bit);
-            assert!(registry.is_node_in_registry(key));
-            let _ = member.xy();
+        if let Ok(node) = registry.node(bit) {
+            assert_eq!(
+                bytemuck::bytes_of(&node),
+                bytemuck::bytes_of(&registry.nodes()[bit])
+            );
+            assert!(!node.is_vacant());
+            // The first record of a member, should untrusted bytes repeat one.
+            assert!(registry.slot_of(node.member_id()).unwrap() <= bit);
+            let _ = node.xy();
         }
     }
-    assert!(registry.get_index(Pubkey::default()).is_err());
-    assert!(!registry.is_node_in_registry(Pubkey::default()));
+    // A hole's record reads as member 0, and must not be found as that member.
+    if let Some(slot) = registry.slot_of(0) {
+        assert!(!registry.nodes()[slot].is_vacant());
+    }
 }
 
 fn constructed_registry(input: &[u8]) -> Vec<u8> {
-    let node_count = input.first().copied().unwrap_or(0) % 5;
-    let provider_count = input.get(1).copied().unwrap_or(0) % 5;
-    let records = usize::from(node_count) + usize::from(provider_count);
-    let mut data = vec![0; Registry::space(records)];
+    let node_count = input.first().copied().unwrap_or(0) % 9;
+    let mut data = vec![0; Registry::space(usize::from(node_count))];
     data[..8].copy_from_slice(Registry::DISCRIMINATOR);
     let mut header: Registry = bytemuck::Zeroable::zeroed();
     header.version = 7;
     header.node_count = node_count;
-    header.provider_count = provider_count;
     header.redundancy_buffer = 2;
     data[8..Registry::HEADER_SPACE].copy_from_slice(bytemuck::bytes_of(&header));
-    let table: &mut [RegistryMember] =
-        bytemuck::cast_slice_mut(&mut data[Registry::HEADER_SPACE..]);
-    for (index, member) in table.iter_mut().enumerate() {
-        let live = input.get(index + 2).copied().unwrap_or(index as u8) & 1 == 1;
+    let table: &mut [RegistryNode] = bytemuck::cast_slice_mut(&mut data[Registry::HEADER_SPACE..]);
+    for (index, node) in table.iter_mut().enumerate() {
+        let live = input.get(index + 1).copied().unwrap_or(index as u8) & 1 == 1;
         if live {
-            let mut key = [0; 32];
-            key[0] = index as u8 + 1;
-            *member =
-                RegistryMember::new(Pubkey::new_from_array(key), ([index as u8; 32], [1; 32]));
+            *node = RegistryNode::new(index as u32 + 1, ([index as u8; 32], [1; 32]));
         }
     }
     data
@@ -98,7 +77,7 @@ pub fn registry_bytes(input: &[u8]) {
         exercise_registry(&registry);
     };
 
-    // Valid snapshots with independently controlled node/provider holes ensure arbitrary-byte
+    // Valid snapshots with independently controlled holes ensure arbitrary-byte
     // fuzzing does not spend all of its time at the discriminator and shape checks.
     let mut lamports = 1_000_000;
     let mut data = constructed_registry(payload);

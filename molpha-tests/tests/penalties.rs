@@ -25,6 +25,7 @@ fn node_fixture(locked: u64, rewards: u64, status: MemberStatus) -> Member {
         claimable_rewards: rewards,
         withdrawable_slot: 0,
         frozen_until: 0,
+        provider_key_ids: [0; 2],
     }
 }
 

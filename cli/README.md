@@ -28,6 +28,7 @@ You also need a funded wallet and a reachable RPC. Global options, with their de
 |---|---|
 | `init` | initialize protocol |
 | `registry` | `register` \| `rotate-key` \| `rotation-digest` \| `update-endpoint` \| `deactivate` \| `withdraw-deposit` \| `set-buffer` \| `reinstate` \| `set-admission-delay` \| `activate` \| `cancel` |
+| `provider` | `register` \| `pop` \| `add-key` \| `revoke-key` \| `rotation-digest` \| `p2p-key` \| `eject` \| `show` \| `list` |
 | `plan` | `add` \| `update` \| `show` |
 | `subscription` | `subscribe` \| `extend` |
 | `delegate` | `add` \| `remove` |
@@ -39,7 +40,7 @@ You also need a funded wallet and a reachable RPC. Global options, with their de
 | `attestation` | `sign` \| `submit` |
 | `slash` | `inactivity` \| `offence` |
 | `admin` | `update-config` |
-| `account` | `protocol-config` \| `registry` \| `registry-version` \| `member` \| `plan` \| `subscription` \| `feed` \| `delegate` \| `gateway` \| `epoch` \| `ticket-marker` \| `secp-key` \| `punishment-case` |
+| `account` | `protocol-config` \| `registry` \| `registry-version` \| `member` \| `provider-key` \| `plan` \| `subscription` \| `feed` \| `delegate` \| `gateway` \| `epoch` \| `ticket-marker` \| `secp-key` \| `punishment-case` |
 
 ## Example Flow
 
@@ -112,7 +113,7 @@ yarn molpha plan add \
 yarn molpha subscription subscribe --plan-id 1
 ```
 
-Register the Molpha signer, which is a registry's first member (id 0), then a node, and submit an
+Register the Molpha signer, which is the first member (id 0), then a node, and submit an
 attestation. The first submit lazy-inits the feed:
 
 ```bash
@@ -128,7 +129,7 @@ yarn molpha registry register \
 
 yarn molpha attestation submit \
   --source-id <SOURCE_ID_HEX> \
-  --registry-version 2 \
+  --registry-version 1 \
   --value <32_BYTE_HEX> \
   --timestamp 1700000123000 \
   --signer-count 1 \
@@ -141,9 +142,11 @@ value pass `--raw-value <hex>` (<= 256 bytes) instead: the CLI signs `keccak256(
 submits the preimage as `raw_value`, and the feed stores the hash as `value_kind = Hash`.
 `attestation submit --args <path>` takes the `SubmitAttestationArgs` JSON that `attestation sign`
 prints under `submitArgs` (`{ attestation: { payload, signature }, rawValue, coalitionKey }`).
+The signature is `{ nodeBitmap, providerKeyId, aggSigS, commitment }`: the bitmap in decimal or `0x`
+hex, bit `i` for node slot `i`, and the provider key that signed too, `0` for none.
 `coalitionKey` is the affine sum of the signers' secp256k1 keys. When it is missing, `submit` sums it
-from the signers' keys in the registry snapshot the attestation names, which carries every member's
-key, so no signer accounts are passed. `ticket submit` always derives it that way, and
+from the nodes' keys in the registry snapshot the attestation names and the key in the `ProviderKey`
+it names. `ticket submit` always derives it that way, and
 `slash offence` does too unless the offence JSON already carries `coalitionKeyA` / `coalitionKeyB`
 (pair offences) or `coalitionKey` (unsolicited signing). A slash filing's accounts are the guilty
 nodes only: the signers both attestations share, or the signers outside the selection.
@@ -168,17 +171,30 @@ yarn molpha registry rotate-key \
   --pop-sig-s <32_BYTE_RESPONSE_SCALAR_HEX>
 ```
 
-Commands that publish a registry version (`register`, `activate`, `rotate-key`, `deactivate`,
-`reinstate`, `slash`, `admin update-config --min-signers`) add the `extend_registry` instructions a registry of more than 105 members
-needs, in the same transaction, paid by the wallet. `account registry-version` prints a snapshot's
-members, which the IDL does not describe: they are decoded from the raw account
-(`lib/registry.ts`).
+`account registry-version` prints a snapshot's nodes, which the IDL does not describe: they are
+decoded from the raw account (`lib/registry.ts`).
 
 The signer must be the node owner (`--node-owner-wallet` for a separate keypair). Commands that act
 on a node find it by its owner; `--id` names one by member id, and is needed when an owner runs
 several. A node can rotate once per `max_settlement_delay_seconds`; each rotation creates a new registry version, so peers
-that cache the node list must refresh. `registry show` prints, for each member, the key that
+that cache the node list must refresh. `registry show` prints, for each node, the key that
 version verifies it with (`signingKey`); `registry node` prints the key it holds now.
+
+Change a provider's key, or the Molpha signer's (`--id 0`), in two steps. The digest and signatures
+are made as for a node; the wallet is the provider's authority:
+
+```bash
+yarn molpha provider rotation-digest --id <MEMBER_ID> --new-secp-pubkey <NEW_COMPRESSED_SECP256K1_PUBKEY>
+yarn molpha provider add-key --id <MEMBER_ID> \
+  --new-secp-pubkey <NEW_COMPRESSED_SECP256K1_PUBKEY> \
+  --old-sig-s <32_BYTE_HEX> --old-sig-commitment <20_BYTE_HEX> \
+  --pop-sig-r <32_BYTE_EVEN_NONCE_X_HEX> --pop-sig-s <32_BYTE_RESPONSE_SCALAR_HEX>
+
+# Both keys work now. Once every chain has the new key and the signer uses it:
+yarn molpha provider revoke-key --id <MEMBER_ID> --key-id <OLD_KEY_ID>
+```
+
+For a stolen key, `add-key --revoke-current` does both in one transaction.
 
 Inspect accounts:
 
@@ -258,10 +274,10 @@ Deactivation stops the gateway's dispatch signatures from admitting tickets imme
 ### Admission delay
 
 ```bash
-# How long a registration waits. 0 (the default) publishes at once.
+# How long a registration waits. 0 (the default) admits at once.
 yarn molpha registry set-admission-delay --seconds 172800
 
-# With a delay: anyone puts a waiting member in the registry once its time has passed; its owner or
+# With a delay: anyone admits a waiting member once its time has passed; its owner or
 # the protocol authority can withdraw it before that.
 yarn molpha registry activate --id <MEMBER_ID>
 yarn molpha registry cancel --id <MEMBER_ID>

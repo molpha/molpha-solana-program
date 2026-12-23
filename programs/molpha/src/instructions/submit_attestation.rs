@@ -20,8 +20,8 @@ pub struct SubmitAttestationArgs {
     /// signed value must be `keccak256(raw_value)` and the feed stores it as
     /// [`FeedValueKind::Hash`].
     pub raw_value: Option<Vec<u8>>,
-    /// Affine sum of the signers' secp256k1 keys (`molpha_verifier::coalition_key`, or any
-    /// library's point sum over their registry member keys). Unsigned and untrusted: the verifier
+    /// Affine sum of the signers' secp256k1 keys, the provider's included
+    /// (`molpha_verifier::coalition_key`, or any library's point sum). Unsigned and untrusted: the verifier
     /// checks it projectively against its own sum instead of inverting. A wrong key only fails
     /// the instruction.
     pub coalition_key: CoalitionKey,
@@ -68,14 +68,15 @@ pub fn submit_attestation(
     if ctx.accounts.feed.source_id != [0u8; 32] {
         ctx.accounts.feed.check_newer(&attestation)?;
     }
-    // Signer keys come from the registry version; a caller still passing signer accounts is
-    // building for the previous interface.
+    // Node keys come from the registry version; a caller still passing signer accounts is
+    // building for an earlier interface.
     require!(
         ctx.remaining_accounts.is_empty(),
         MolphaError::UnexpectedSignerAccounts
     );
     verify_attestation_core(
         &ctx.accounts.registry,
+        ctx.accounts.provider_key.as_deref(),
         redundancy_buffer,
         ctx.accounts.protocol_config.min_signers,
         &attestation,
@@ -100,7 +101,8 @@ pub fn submit_attestation(
         timestamp: feed.timestamp,
         value: feed.value,
         value_kind,
-        signers_bitmap: feed.signers_bitmap,
+        node_bitmap: feed.node_bitmap,
+        provider_key_id: feed.provider_key_id,
         last_updated_slot: clock.slot,
     });
 
@@ -118,6 +120,10 @@ pub struct SubmitAttestation<'info> {
         bump = registry.load()?.bump,
     )]
     pub registry: AccountLoader<'info, Registry>,
+
+    /// CHECK: the `ProviderKey` the attestation names, omitted when it names none. The verifier
+    /// checks the owner, the type and the key id inside.
+    pub provider_key: Option<UncheckedAccount<'info>>,
 
     #[account(
         init_if_needed,

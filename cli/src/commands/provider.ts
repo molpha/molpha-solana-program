@@ -13,29 +13,22 @@ import {
   findKeyXClaimPda,
   findMemberPda,
   findProtocolConfigPda,
-  findRegistryPda,
+  findProviderKeyPda,
   findRegistryStatePda,
 } from "../lib/pdas";
 import {
   MemberAccount,
-  NO_SLOT,
   isNodeMember,
   loadMember,
   loadMembers,
   variantName,
 } from "../lib/members";
 import {
-  currentAdmissionDelay,
-  fetchRegistry,
-  providerRegistrationMembers,
-  registryExtendInstructions,
-} from "../lib/registry";
-import {
-  PROVIDER_BIT_BASE,
-  nextProviderSlot,
-  registryMember,
-  registryRecords,
-} from "../lib/signing/attestation";
+  activeKeyIds,
+  loadProviderKeys,
+  ProviderKeyAccount,
+} from "../lib/provider-keys";
+import { currentAdmissionDelay } from "../lib/registry";
 import {
   buildKeyRotationArgs,
   deriveKeyRotationDigest,
@@ -86,25 +79,31 @@ export function registerProviderArgs(a: {
   };
 }
 
-function formatProvider({ address, id, member }: MemberAccount) {
-  const slot = Number(member.slot);
+function formatKey({ address, keyId, key }: ProviderKeyAccount) {
+  return {
+    keyId,
+    address: address.toBase58(),
+    x: Buffer.from(key.x).toString("hex"),
+    y: Buffer.from(key.y).toString("hex"),
+    activeFrom: key.activeFrom.toString(),
+    revokedAt: key.revokedAt.isZero() ? null : key.revokedAt.toString(),
+  };
+}
+
+function formatProvider(
+  { address, id, member }: MemberAccount,
+  keys: ProviderKeyAccount[],
+) {
   return {
     address: address.toBase58(),
     id,
     kind: variantName(member.kind),
     authority: member.authority.toBase58(),
     status: variantName(member.status),
-    // The bit it signs with while active; a removed provider keeps the slot it last held, and one
-    // still waiting to be admitted has none.
-    slot: slot === NO_SLOT ? null : slot,
-    bit: slot === NO_SLOT ? null : PROVIDER_BIT_BASE + slot,
-    signingKey: {
-      x: Buffer.from(member.x).toString("hex"),
-      y: Buffer.from(member.y).toString("hex"),
-    },
+    // The keys it can sign with now; none before it is admitted or after it has left.
+    keys: keys.map(formatKey),
     // Anchor camel-cases the IDL field `p2p_key` to `p2PKey` (a digit starts a new word).
     p2pKey: Buffer.from(member.p2PKey).toString("hex"),
-    keyRotatedAt: member.keyRotatedAt.toString(),
   };
 }
 
@@ -119,37 +118,22 @@ async function loadProvider(
   return loaded;
 }
 
-async function loadRegistryContext(ctx: CliContext) {
-  const [registryState] = findRegistryStatePda(ctx.programId);
-  const [protocolConfig] = findProtocolConfigPda(ctx.programId);
+async function loadRegistryState(ctx: CliContext) {
+  const [address] = findRegistryStatePda(ctx.programId);
   const state = await fetchAccountOrNull<any>(
     ctx.program,
     "registryState",
-    registryState,
+    address,
   );
   if (!state) throw new Error("Registry state is not initialized");
-  const currentVersion = Number(state.currentVersion);
-  const [currentRegistry] = findRegistryPda(ctx.programId, currentVersion);
-  const [newRegistry] = findRegistryPda(ctx.programId, currentVersion + 1);
-  const current = await fetchRegistry(ctx.program, currentRegistry);
-  if (!current)
-    throw new Error(`Current registry ${currentVersion} is missing`);
-  return {
-    state,
-    registryState,
-    protocolConfig,
-    currentVersion,
-    currentRegistry,
-    newRegistry,
-    current,
-  };
+  return { address, state };
 }
 
 export function registerProviderCommands(program: Command): void {
   const provider = program
     .command("provider")
     .description(
-      "Provider signers: register (with the protocol authority, through register_node), eject, rotate keys. A provider co-signs at bit 64 + slot and counts toward the quorum like a node (at most one per attestation).",
+      "Provider signers: register (with the protocol authority, through register_node), eject, add and revoke keys. An attestation names a provider key by its id; at most one signs per attestation, and it counts toward the quorum like a node.",
     );
 
   provider
@@ -200,7 +184,7 @@ export function registerProviderCommands(program: Command): void {
   provider
     .command("register")
     .description(
-      "Register a provider signer through register_node, co-signed by the protocol authority (the wallet). It enters the registry at once, or after the admission delay if one is set, at 64 + the lowest free provider slot. No deposit.",
+      "Register a provider signer through register_node, co-signed by the protocol authority (the wallet). Its key can sign at once, or after the admission delay if one is set. No registry version, no deposit.",
     )
     .requiredOption(
       "--secp-pubkey <hex>",
@@ -216,15 +200,13 @@ export function registerProviderCommands(program: Command): void {
     .option("--authority-wallet <path>", "separate provider authority keypair")
     .option(
       "--molpha-signer",
-      "register the Molpha signer instead: the first member of a registry (id 0), in the reserved provider slot 0",
+      "register the Molpha signer instead: the first member (id 0), before any node or provider",
     )
     .action(async (options, command: Command) => {
       const ctx = await getCliContext(command);
-      const r = await loadRegistryContext(ctx);
+      const { address: registryState, state } = await loadRegistryState(ctx);
       const molphaSigner = Boolean(options.molphaSigner);
-      const id = Number(r.state.nextMemberId);
-      const slot = molphaSigner ? 0 : nextProviderSlot(r.current);
-      if (slot < 0) throw new Error("All provider slots are taken");
+      const id = Number(state.nextMemberId);
       const authority = options.authorityWallet
         ? loadKeypair(options.authorityWallet)
         : ctx.payer;
@@ -243,16 +225,19 @@ export function registerProviderCommands(program: Command): void {
         popSigS: hexToBytes(options.popSigS, 32, "PoP s"),
         molphaSigner,
       });
-      const delaySeconds = currentAdmissionDelay(r.state);
+      const delaySeconds = currentAdmissionDelay(state);
+      const providerKeyId = Number(state.nextProviderKeyId);
+      const [providerKey] = findProviderKeyPda(ctx.programId, providerKeyId);
       const builder = (ctx.program.methods as any)
         .registerNode(args)
         .accountsPartial({
           authority: ctx.wallet.publicKey,
           nodeOwner: authority.publicKey,
-          protocolConfig: r.protocolConfig,
-          registryState: r.registryState,
-          currentRegistry: r.currentRegistry,
-          newRegistry: r.newRegistry,
+          protocolConfig: findProtocolConfigPda(ctx.programId)[0],
+          registryState,
+          currentRegistry: null,
+          newRegistry: null,
+          providerKey: delaySeconds > 0 ? null : providerKey,
           member,
           keyXClaim,
           ownerUsdc: null,
@@ -263,13 +248,6 @@ export function registerProviderCommands(program: Command): void {
         .preInstructions([
           // The proof of possession is a Schnorr verification: more than the default 200k units.
           ComputeBudgetProgram.setComputeUnitLimit({ units: 600_000 }),
-          // The provider table grows by the slots up to this one (slot 0 too, the first time).
-          ...(await registryExtendInstructions(
-            ctx.program,
-            ctx.wallet.publicKey,
-            r.currentVersion,
-            providerRegistrationMembers(r.current, slot),
-          )),
         ]);
       if (!authority.publicKey.equals(ctx.wallet.publicKey))
         builder.signers([authority]);
@@ -280,66 +258,47 @@ export function registerProviderCommands(program: Command): void {
         provider: member.toBase58(),
         authority: authority.publicKey.toBase58(),
         ...(delaySeconds > 0
-          ? // `registry activate` publishes the version once the delay has passed.
+          ? // `registry activate` gives it its key once the delay has passed.
             { admissionDelaySeconds: delaySeconds }
-          : {
-              slot,
-              bit: PROVIDER_BIT_BASE + slot,
-              registryVersion: r.currentVersion + 1,
-            }),
+          : { providerKeyId, providerKey: providerKey.toBase58() }),
       });
     });
 
   provider
     .command("eject")
     .description(
-      "Eject the provider (its authority only; no one else can remove a provider) through deactivate_node: creates the next registry version without it.",
+      "Eject the provider (its authority only; no one else can remove a provider) through deactivate_node: revokes its keys at once.",
     )
     .requiredOption("--id <number>", "member id")
     .action(async (options, command: Command) => {
       const ctx = await getCliContext(command);
       const id = parseInteger(options.id, "id");
       const { address, member } = await loadProvider(ctx, id);
-      const r = await loadRegistryContext(ctx);
+      const keyIds = activeKeyIds(member);
+      const [providerKey = null, otherProviderKey = null] = keyIds.map(
+        (keyId) => findProviderKeyPda(ctx.programId, keyId)[0],
+      );
       const signature = await (ctx.program.methods as any)
         .deactivateNode()
         .accountsPartial({
           authority: ctx.wallet.publicKey,
-          protocolConfig: r.protocolConfig,
-          registryState: r.registryState,
-          currentRegistry: r.currentRegistry,
-          newRegistry: r.newRegistry,
+          protocolConfig: findProtocolConfigPda(ctx.programId)[0],
+          registryState: findRegistryStatePda(ctx.programId)[0],
+          currentRegistry: null,
+          newRegistry: null,
+          providerKey,
+          otherProviderKey,
           member: address,
           systemProgram: SystemProgram.programId,
         })
-        // The handler copies every current record before it drops one.
-        .preInstructions(
-          await registryExtendInstructions(
-            ctx.program,
-            ctx.wallet.publicKey,
-            r.currentVersion,
-            registryRecords(r.current),
-          ),
-        )
         .rpc();
-      writeJson({
-        signature,
-        id,
-        wasActive: variantName(member.status) === "active",
-        registryVersion: (
-          await fetchAccountOrNull<any>(
-            ctx.program,
-            "registryState",
-            r.registryState,
-          )
-        )?.currentVersion,
-      });
+      writeJson({ signature, id, revokedKeyIds: keyIds });
     });
 
   provider
     .command("rotation-digest")
     .description(
-      "Print the digest the provider's current and new signing keys both sign to rotate the key",
+      "Print the digest the provider's current and new signing keys both sign for add-key",
     )
     .requiredOption("--id <number>", "member id")
     .requiredOption(
@@ -360,9 +319,9 @@ export function registerProviderCommands(program: Command): void {
     });
 
   provider
-    .command("rotate-key")
+    .command("add-key")
     .description(
-      "Replace the provider's signing key through rotate_node_key (its authority, and the current key's signature) and create the next registry version",
+      "Add a second signing key through add_provider_key (the provider's authority, and the current key's signature). Both keys work until revoke-key; wait for the other chains to have the new one before you switch the signer over",
     )
     .requiredOption("--id <number>", "member id")
     .requiredOption(
@@ -379,11 +338,23 @@ export function registerProviderCommands(program: Command): void {
     )
     .requiredOption("--pop-sig-r <hex>", "32-byte even-Y Schnorr nonce x")
     .requiredOption("--pop-sig-s <hex>", "32-byte Schnorr response scalar")
+    .option(
+      "--revoke-current",
+      "revoke the current key in the same transaction, for a stolen key: rounds it signs stop verifying at once",
+    )
     .action(async (options, command: Command) => {
       const ctx = await getCliContext(command);
       const id = parseInteger(options.id, "id");
-      const { address } = await loadProvider(ctx, id);
-      const r = await loadRegistryContext(ctx);
+      const { address, member } = await loadProvider(ctx, id);
+      const keyIds = activeKeyIds(member);
+      if (keyIds.length !== 1)
+        throw new Error(
+          `Member ${id} has ${keyIds.length} active keys (${keyIds.join(", ")}); add-key needs exactly one`,
+        );
+      const { address: registryState, state } = await loadRegistryState(ctx);
+      const [currentKey] = findProviderKeyPda(ctx.programId, keyIds[0]);
+      const providerKeyId = Number(state.nextProviderKeyId);
+      const [providerKey] = findProviderKeyPda(ctx.programId, providerKeyId);
       const proof = buildKeyRotationArgs({
         newPublicKeyCompressed: hexToBytes(
           options.newSecpPubkey,
@@ -403,42 +374,59 @@ export function registerProviderCommands(program: Command): void {
         ctx.programId,
         Uint8Array.from(proof.newPublicKeyCompressed),
       );
-      const signature = await (ctx.program.methods as any)
-        .rotateNodeKey(proof)
+      const builder = (ctx.program.methods as any)
+        .addProviderKey(proof)
         .accountsPartial({
-          // The signer is the provider authority.
-          nodeOwner: ctx.wallet.publicKey,
-          protocolConfig: r.protocolConfig,
-          registryState: r.registryState,
-          currentRegistry: r.currentRegistry,
-          newRegistry: r.newRegistry,
+          authority: ctx.wallet.publicKey,
+          registryState,
           member: address,
+          currentKey,
+          providerKey,
           keyXClaim,
           systemProgram: SystemProgram.programId,
         })
         .preInstructions([
           // Two signature checks, one of them a proof of possession: close to a registration.
           ComputeBudgetProgram.setComputeUnitLimit({ units: 600_000 }),
-          ...(await registryExtendInstructions(
-            ctx.program,
-            ctx.wallet.publicKey,
-            r.currentVersion,
-            registryRecords(r.current),
-          )),
-        ])
-        .rpc();
+        ]);
+      if (options.revokeCurrent)
+        builder.postInstructions([
+          await revokeKeyBuilder(ctx, address, currentKey).instruction(),
+        ]);
+      const signature = await builder.rpc();
       writeJson({
         signature,
         id,
-        provider: address.toBase58(),
-        registryVersion: r.currentVersion + 1,
+        providerKeyId,
+        providerKey: providerKey.toBase58(),
+        revokedKeyId: options.revokeCurrent ? keyIds[0] : null,
       });
+    });
+
+  provider
+    .command("revoke-key")
+    .description(
+      "Revoke one of the provider's two active keys through revoke_provider_key (its authority only). Rounds stamped before now keep verifying. The last key cannot be revoked: eject the provider instead",
+    )
+    .requiredOption("--id <number>", "member id")
+    .requiredOption("--key-id <number>", "provider key id")
+    .action(async (options, command: Command) => {
+      const ctx = await getCliContext(command);
+      const id = parseInteger(options.id, "id");
+      const keyId = parseInteger(options.keyId, "key id");
+      const { address } = await loadProvider(ctx, id);
+      const signature = await revokeKeyBuilder(
+        ctx,
+        address,
+        findProviderKeyPda(ctx.programId, keyId)[0],
+      ).rpc();
+      writeJson({ signature, id, revokedKeyId: keyId });
     });
 
   provider
     .command("p2p-key")
     .description(
-      "Replace the provider's p2p identity through update_node_endpoint (its authority only); no registry version",
+      "Replace the provider's p2p identity through update_node_endpoint (its authority only)",
     )
     .requiredOption("--id <number>", "member id")
     .requiredOption("--p2p-key <hex|base58>", "new ed25519 libp2p identity")
@@ -461,18 +449,17 @@ export function registerProviderCommands(program: Command): void {
 
   provider
     .command("show")
-    .description("Fetch a provider and whether the current registry holds it")
+    .description("Fetch a provider and its active signing keys")
     .requiredOption("--id <number>", "member id")
     .action(async (options, command: Command) => {
       const ctx = await getCliContext(command);
-      const id = parseInteger(options.id, "id");
-      const loaded = await loadProvider(ctx, id);
-      const r = await loadRegistryContext(ctx);
-      writeJson({
-        ...formatProvider(loaded),
-        inCurrentRegistry: inRegistry(r.current, loaded),
-        currentRegistryVersion: r.currentVersion,
-      });
+      const loaded = await loadProvider(ctx, parseInteger(options.id, "id"));
+      writeJson(
+        formatProvider(
+          loaded,
+          await loadProviderKeys(ctx, activeKeyIds(loaded.member)),
+        ),
+      );
     });
 
   provider
@@ -482,35 +469,35 @@ export function registerProviderCommands(program: Command): void {
     )
     .action(async (_options, command: Command) => {
       const ctx = await getCliContext(command);
-      const r = await loadRegistryContext(ctx);
-      const providers = (await loadMembers(ctx))
-        .filter(({ member }) => !isNodeMember(member))
-        .map((loaded) => ({
-          ...formatProvider(loaded),
-          inCurrentRegistry: inRegistry(r.current, loaded),
-        }));
+      const { state } = await loadRegistryState(ctx);
+      const providers = (await loadMembers(ctx)).filter(
+        ({ member }) => !isNodeMember(member),
+      );
       writeJson({
-        registryVersion: r.currentVersion,
-        nextMemberId: Number(r.state.nextMemberId),
-        providers,
+        nextMemberId: Number(state.nextMemberId),
+        nextProviderKeyId: Number(state.nextProviderKeyId),
+        providers: await Promise.all(
+          providers.map(async (loaded) =>
+            formatProvider(
+              loaded,
+              await loadProviderKeys(ctx, activeKeyIds(loaded.member)),
+            ),
+          ),
+        ),
       });
     });
 }
 
-/** Whether the registry's provider slot `slot` (bit `64 + slot`) holds this provider's account. */
-function inRegistry(
-  registry: Awaited<ReturnType<typeof fetchRegistry>>,
-  { address, member }: MemberAccount,
-): boolean {
-  const slot = Number(member.slot);
-  if (!registry || variantName(member.status) !== "active") {
-    return false;
-  }
-  try {
-    return new PublicKey(
-      Uint8Array.from(registryMember(registry, PROVIDER_BIT_BASE + slot).node),
-    ).equals(address);
-  } catch (_error) {
-    return false;
-  }
+/** `revoke_provider_key`, sent by the provider's authority (the wallet). */
+function revokeKeyBuilder(
+  ctx: CliContext,
+  member: PublicKey,
+  providerKey: PublicKey,
+) {
+  return (ctx.program.methods as any).revokeProviderKey().accountsPartial({
+    authority: ctx.wallet.publicKey,
+    registryState: findRegistryStatePda(ctx.programId)[0],
+    member,
+    providerKey,
+  });
 }

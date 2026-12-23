@@ -15,7 +15,7 @@ use molpha::instructions::{
 use molpha::state::{
     CommitmentReuseEvidence, EpochState, EquivocationEvidence, InactivityEvidence, Member,
     MemberEndpoint, MemberKind, NonceReuseEvidence, Offence, PlanConfig, PlanType, ProtocolConfig,
-    RegistryState, UnsolicitedSigningEvidence, MAX_REGISTRY_NODES,
+    ProviderKey, RegistryState, UnsolicitedSigningEvidence, MAX_EPOCH_ROSTER,
 };
 use molpha_verifier::{
     Attestation, AttestationPayload, CoalitionKey, KeyRotationProof, SchnorrSignature,
@@ -82,15 +82,15 @@ impl RegisteredNode {
 /// A provider signer, or the Molpha signer, that completed `register_node`.
 pub struct RegisteredProvider {
     pub authority: Keypair,
+    /// The newest key, and the id attestations name it by.
     pub key: NodeKey,
+    pub key_id: u32,
     /// The ed25519 libp2p identity it registered.
     pub p2p_key: [u8; 32],
     pub id: u32,
     pub pda: Pubkey,
-    /// Provider slot `p` (bit `64 + p`) once activated.
-    pub slot: Option<usize>,
-    /// Keys rotated away from, oldest first.
-    pub retired_keys: Vec<NodeKey>,
+    /// Older keys with their ids, oldest first. One stays active until it is revoked.
+    pub older_keys: Vec<(u32, NodeKey)>,
 }
 
 /// A provider registration built by [`Protocol::prepare_provider`] and not yet sent.
@@ -104,18 +104,31 @@ pub struct PendingProvider {
 }
 
 impl RegisteredProvider {
-    /// The key (current or retired) whose public half is `xy`.
-    pub fn key_for(&self, xy: &([u8; 32], [u8; 32])) -> Option<&NodeKey> {
-        std::iter::once(&self.key)
-            .chain(&self.retired_keys)
-            .find(|key| (key.x, key.y) == *xy)
+    /// The key `key_id` names.
+    pub fn key_for(&self, key_id: u32) -> Option<&NodeKey> {
+        if key_id == self.key_id {
+            return Some(&self.key);
+        }
+        self.older_keys
+            .iter()
+            .find(|(id, _)| *id == key_id)
+            .map(|(_, key)| key)
     }
 
-    /// The bit this provider signs with, once activated.
-    pub fn bit(&self) -> usize {
-        molpha_verifier::PROVIDER_BIT_BASE + self.slot.expect("provider is active")
+    /// The proof that adds `new_key`, signed with the key it holds now.
+    pub fn new_key_proof(&self, new_key: &NodeKey) -> KeyRotationProof {
+        crypto::key_rotation_proof(&molpha::ID, &self.pda, &self.key, new_key)
+    }
+
+    fn take_new_key(&mut self, key_id: u32, new_key: NodeKey) {
+        let old_key = std::mem::replace(&mut self.key, new_key);
+        let old_id = std::mem::replace(&mut self.key_id, key_id);
+        self.older_keys.push((old_id, old_key));
     }
 }
+
+/// Who signed an attestation besides the nodes.
+pub const NO_PROVIDER: u32 = 0;
 
 /// The duty a round attests to — `(source_id, version, timestamp, quorum)` plus the value.
 ///
@@ -178,8 +191,8 @@ impl Duty {
     }
 
     /// The message a coalition signs for this duty.
-    pub fn message_hash(&self, signers_bitmap: [u8; 32]) -> [u8; 32] {
-        molpha_verifier::compute_message_hash(&self.payload(), signers_bitmap)
+    pub fn message_hash(&self, node_bitmap: u64, provider_key_id: u32) -> [u8; 32] {
+        molpha_verifier::compute_message_hash(&self.payload(), node_bitmap, provider_key_id)
     }
 }
 
@@ -187,11 +200,13 @@ impl Duty {
 #[derive(Clone, Debug)]
 pub struct SignedAttestation {
     pub duty: Duty,
-    pub signers_bitmap: [u8; 32],
+    pub node_bitmap: u64,
+    /// `0` when no provider signed.
+    pub provider_key_id: u32,
     pub message_hash: [u8; 32],
     pub signature: AggregateSignature,
-    /// Node PDAs for the set bits, in ascending bit order. Verification reads signer keys from
-    /// the registry snapshot, so these are not passed as accounts.
+    /// Node PDAs for the set bits, in ascending bit order. Verification reads node keys from the
+    /// registry snapshot, so these are not passed as accounts.
     pub signer_pdas: Vec<Pubkey>,
     /// Affine sum of the signers' keys, as every verifying instruction takes it (zero if
     /// undefined, e.g. an empty set).
@@ -206,7 +221,8 @@ impl SignedAttestation {
             signature: SchnorrSignature {
                 agg_sig_s: self.signature.agg_sig_s,
                 commitment: self.signature.commitment,
-                signers_bitmap: self.signers_bitmap,
+                node_bitmap: self.node_bitmap,
+                provider_key_id: self.provider_key_id,
             },
         }
     }
@@ -439,8 +455,9 @@ impl ProtocolBuilder {
         self
     }
 
-    /// Initialize the protocol and register the Molpha signer, which version 1 holds: nodes and
-    /// providers start at version 2 and member id 1.
+    /// Initialize the protocol and register the Molpha signer. It is in no registry version, so the
+    /// first node publishes version 1; nodes and providers start at member id 1, and provider keys
+    /// at key id 2.
     pub fn start(self) -> Protocol {
         let Bare {
             mut env,
@@ -600,7 +617,7 @@ impl Protocol {
                     "epoch {epoch} paid more than its pool"
                 );
                 let len = usize::from(state.roster_len);
-                assert!(len <= molpha::state::MAX_REGISTRY_NODES, "roster overflow");
+                assert!(len <= MAX_EPOCH_ROSTER, "roster overflow");
                 let selected: u32 = state.selected[..len].iter().map(|n| u32::from(*n)).sum();
                 let signed: u32 = state.signed[..len].iter().map(|n| u32::from(*n)).sum();
                 assert_eq!(selected, state.sum_selected, "epoch {epoch} selection sum");
@@ -639,10 +656,12 @@ impl Protocol {
         self.fund_usdc(&config, amount)
     }
 
+    pub fn registry_state(&self) -> RegistryState {
+        self.env.get(&pda::registry_state())
+    }
+
     pub fn current_version(&self) -> u32 {
-        self.env
-            .get::<RegistryState>(&pda::registry_state())
-            .current_version
+        self.registry_state().current_version
     }
 
     pub fn member(&self, id: u32) -> Member {
@@ -651,9 +670,7 @@ impl Protocol {
 
     /// The id the next registration is assigned.
     pub fn next_member_id(&self) -> u32 {
-        self.env
-            .get::<RegistryState>(&pda::registry_state())
-            .next_member_id
+        self.registry_state().next_member_id
     }
 
     /// The account of the node `owner` registered last, or the address the next registration gets
@@ -718,8 +735,9 @@ impl Protocol {
                 node_owner: *owner,
                 protocol_config: pda::protocol_config(),
                 registry_state: pda::registry_state(),
-                current_registry: pda::registry(current_version),
-                new_registry: pda::registry(new_registry_version),
+                current_registry: Some(pda::registry(current_version)),
+                new_registry: Some(pda::registry(new_registry_version)),
+                provider_key: None,
                 member: pda::member(self.next_member_id()),
                 key_x_claim: pda::key_x_claim_for(&args.secp256k1_pubkey_compressed),
                 owner_usdc: Some(pda::ata(owner, &self.usdc_mint)),
@@ -782,10 +800,8 @@ impl Protocol {
         );
         let authority = self.authority.insecure_clone();
         let id = self.next_member_id();
-        let members = self.current_members() + 1;
-        let mut ixs = self.registry_extend_ixs(&owner.pubkey(), members);
-        ixs.push(self.register_node_ix(&owner.pubkey(), &args, &authority.pubkey()));
-        self.env.send_ok(&ixs, &[&authority, &owner]);
+        let ix = self.register_node_ix(&owner.pubkey(), &args, &authority.pubkey());
+        self.env.send_ok(&[ix], &[&authority, &owner]);
 
         let pda = pda::member(id);
         let slot = self
@@ -813,17 +829,22 @@ impl Protocol {
         self.deactivate_member_ix(caller, self.node_pda(node_owner))
     }
 
-    /// `deactivate_node` for a member of any kind.
+    /// `deactivate_node` for a member of any kind, with the accounts its kind needs.
     pub fn deactivate_member_ix(&self, caller: &Pubkey, member: Pubkey) -> Instruction {
         let current_version = self.current_version();
+        let state: Member = self.env.get(&member);
+        let is_node = state.kind == MemberKind::Node;
+        let mut keys = state.provider_key_ids.into_iter().filter(|id| *id != 0);
         Instruction {
             program_id: molpha::ID,
             accounts: molpha::accounts::DeactivateNode {
                 authority: *caller,
                 protocol_config: pda::protocol_config(),
                 registry_state: pda::registry_state(),
-                current_registry: pda::registry(current_version),
-                new_registry: pda::registry(current_version + 1),
+                current_registry: is_node.then(|| pda::registry(current_version)),
+                new_registry: is_node.then(|| pda::registry(current_version + 1)),
+                provider_key: keys.next().map(pda::provider_key),
+                other_provider_key: keys.next().map(pda::provider_key),
                 member,
                 system_program: anchor_lang::solana_program::system_program::ID,
             }
@@ -832,60 +853,9 @@ impl Protocol {
         }
     }
 
-    /// Records of the current registry version, node and provider slots, holes included.
-    pub fn current_members(&self) -> usize {
-        self.env.registry(self.current_version()).records()
-    }
-
-    /// `extend_registry`: grow the next registry version's account by up to 10 KiB, toward room
-    /// for one record more than the current version has.
-    pub fn extend_registry_ix(&self, payer: &Pubkey) -> Instruction {
-        self.extend_registry_for_ix(payer, 0)
-    }
-
-    /// `extend_registry` toward room for `members` records (or one more than the current
-    /// version has, if that is larger).
-    pub fn extend_registry_for_ix(&self, payer: &Pubkey, members: usize) -> Instruction {
-        let current_version = self.current_version();
-        Instruction {
-            program_id: molpha::ID,
-            accounts: molpha::accounts::ExtendRegistry {
-                payer: *payer,
-                registry_state: pda::registry_state(),
-                current_registry: pda::registry(current_version),
-                new_registry: pda::registry(current_version + 1),
-                system_program: anchor_lang::solana_program::system_program::ID,
-            }
-            .to_account_metas(None),
-            data: molpha::instruction::ExtendRegistry {
-                members: u16::try_from(members).unwrap(),
-            }
-            .data(),
-        }
-    }
-
-    /// How many `extend_registry` calls must precede an instruction that publishes a version
-    /// needing room for `members` members.
-    ///
-    /// That instruction adds up to 10 KiB itself, so a snapshot of up to 105 members needs none.
-    /// Whatever is already allocated for the next version counts.
-    pub fn registry_extends_needed(&self, members: usize) -> usize {
-        let next = pda::registry(self.current_version() + 1);
-        let allocated = if self.env.account_exists(&next) {
-            self.env.account_data(&next).len()
-        } else {
-            0
-        };
-        let short = molpha::state::Registry::space(members).saturating_sub(allocated);
-        short.saturating_sub(1) / molpha::utils::registry_account::MAX_GROWTH_PER_INSTRUCTION
-    }
-
-    /// The `extend_registry` instructions to put in front of one that publishes a version with
-    /// room for `members` members. Empty for a registry of up to 105.
-    pub fn registry_extend_ixs(&self, payer: &Pubkey, members: usize) -> Vec<Instruction> {
-        (0..self.registry_extends_needed(members))
-            .map(|_| self.extend_registry_for_ix(payer, members))
-            .collect()
+    /// Slots of the current registry version, holes included.
+    pub fn current_slots(&self) -> usize {
+        usize::from(self.env.registry(self.current_version()).node_count)
     }
 
     /// The proof that rotates node `index` to `new_key`, signed with the key it holds now.
@@ -943,9 +913,8 @@ impl Protocol {
     pub fn rotate_node_key(&mut self, index: usize, new_key: NodeKey) -> TransactionMetadata {
         let proof = self.key_rotation_proof(index, &new_key);
         let owner = self.nodes[index].owner.insecure_clone();
-        let mut ixs = self.registry_extend_ixs(&owner.pubkey(), self.current_members());
-        ixs.push(self.rotate_node_key_ix(index, proof));
-        let meta = self.env.send_ok(&ixs, &[&owner]);
+        let ix = self.rotate_node_key_ix(index, proof);
+        let meta = self.env.send_ok(&[ix], &[&owner]);
         let node = &mut self.nodes[index];
         let retired = std::mem::replace(&mut node.key, new_key);
         node.retired_keys.push(retired);
@@ -1113,7 +1082,7 @@ impl Protocol {
             &registry.selection_view(),
         )
         .expect("selection derives");
-        crypto::bitmap_bits(&bitmap.to_bytes())
+        crypto::bitmap_bits(bitmap.bits())
     }
 
     /// The selection set of a **provider round** of `duty`: the committee of
@@ -1128,15 +1097,13 @@ impl Protocol {
             &registry.selection_view(),
         )
         .expect("selection derives");
-        crypto::bitmap_bits(&bitmap.to_bytes())
+        crypto::bitmap_bits(bitmap.bits())
     }
 
-    /// The selection set for the round that produced `signers_bitmap`: a provider round (a
-    /// provider bit set) is drawn by its node quorum, any other by `signatures_required`.
-    pub fn selection_bits_for(&self, duty: &Duty, signers_bitmap: &[u8; 32]) -> Vec<usize> {
-        if molpha_verifier::Bitmap::load(signers_bitmap).provider_bits()
-            == molpha_verifier::Bitmap::EMPTY
-        {
+    /// The selection set for the round that `provider_key_id` signed, or no provider when `0`: a
+    /// provider round is drawn by its node quorum, any other by `signatures_required`.
+    pub fn selection_bits_for(&self, duty: &Duty, provider_key_id: u32) -> Vec<usize> {
+        if provider_key_id == NO_PROVIDER {
             self.selection_bits(duty)
         } else {
             self.provider_selection_bits(duty)
@@ -1149,17 +1116,30 @@ impl Protocol {
         self.sign_duty_with_bits(duty, &bits, None)
     }
 
-    /// Sign `duty` with exactly `bits` — the lever for quorum, subset and guilt-set tests.
+    /// Sign `duty` with exactly the nodes at `bits` — the lever for quorum, subset and guilt-set
+    /// tests.
     pub fn sign_duty_with_bits(
         &self,
         duty: Duty,
         bits: &[usize],
         nonce: Option<[u8; 32]>,
     ) -> SignedAttestation {
+        self.sign_duty_as(duty, bits, NO_PROVIDER, nonce)
+    }
+
+    /// Sign `duty` with the nodes at `bits` and, unless it is [`NO_PROVIDER`], the provider key
+    /// `provider_key_id`.
+    pub fn sign_duty_as(
+        &self,
+        duty: Duty,
+        bits: &[usize],
+        provider_key_id: u32,
+        nonce: Option<[u8; 32]>,
+    ) -> SignedAttestation {
         let registry = self.env.registry(duty.registry_version);
         // The key a node signs with is the one the snapshot names for it, which differs from its
         // current key once it has rotated.
-        let signer_keys: Vec<&NodeKey> = bits
+        let mut signer_keys: Vec<&NodeKey> = bits
             .iter()
             .map(|bit| {
                 let account = registry.nodes[*bit];
@@ -1167,22 +1147,24 @@ impl Protocol {
                     .iter()
                     .find(|n| n.pda == account)
                     .and_then(|n| n.key_for(&registry.keys[*bit]))
-                    .or_else(|| {
-                        // A provider bit: the key the version names, current or retired.
-                        self.providers
-                            .iter()
-                            .chain(&self.molpha_signer)
-                            .chain(&self.molpha_signer)
-                            .find(|p| p.pda == account)
-                            .and_then(|p| p.key_for(&registry.keys[*bit]))
-                    })
-                    .unwrap_or_else(|| panic!("no key material for registry bit {bit}"))
+                    .unwrap_or_else(|| panic!("no key material for node slot {bit}"))
             })
             .collect();
+        if provider_key_id != NO_PROVIDER {
+            signer_keys.push(
+                self.providers
+                    .iter()
+                    .chain(&self.molpha_signer)
+                    .find_map(|p| p.key_for(provider_key_id))
+                    .unwrap_or_else(|| {
+                        panic!("no key material for provider key {provider_key_id}")
+                    }),
+            );
+        }
         let signer_pdas = bits.iter().map(|bit| registry.nodes[*bit]).collect();
 
-        let signers_bitmap = crypto::bitmap_from_bits(bits);
-        let message_hash = duty.message_hash(signers_bitmap);
+        let node_bitmap = crypto::bitmap_from_bits(bits);
+        let message_hash = duty.message_hash(node_bitmap, provider_key_id);
         let signature = crypto::sign_aggregate(&signer_keys, &message_hash, nonce);
 
         let signer_xy: Vec<_> = signer_keys.iter().map(|key| (key.x, key.y)).collect();
@@ -1191,7 +1173,8 @@ impl Protocol {
 
         SignedAttestation {
             duty,
-            signers_bitmap,
+            node_bitmap,
+            provider_key_id,
             message_hash,
             signature,
             signer_pdas,
@@ -1200,15 +1183,24 @@ impl Protocol {
     }
 
     /// The coalition key a client derives for `attestation`: the sum of its signers' keys, read
-    /// from the registry snapshot the attestation names. Zero when a signer bit is outside the
-    /// snapshot (malformed-bitmap tests), so those still fail on the check they target.
+    /// from the registry snapshot and the `ProviderKey` it names. Zero when a set bit is outside
+    /// the snapshot or the provider key does not exist (malformed-attestation tests), so those
+    /// still fail on the check they target.
     pub fn coalition_key_for(&self, attestation: &Attestation) -> CoalitionKey {
         let registry = self.env.registry(attestation.payload.registry_version);
-        let bits = crypto::bitmap_bits(&attestation.signature.signers_bitmap);
+        let bits = crypto::bitmap_bits(attestation.signature.node_bitmap);
         if bits.iter().any(|bit| *bit >= registry.keys.len()) {
             return ZERO_COALITION_KEY;
         }
-        let signer_xy: Vec<_> = bits.iter().map(|bit| registry.keys[*bit]).collect();
+        let mut signer_xy: Vec<_> = bits.iter().map(|bit| registry.keys[*bit]).collect();
+        let key_id = attestation.signature.provider_key_id;
+        if key_id != NO_PROVIDER {
+            let address = pda::provider_key(key_id);
+            if !self.env.account_exists(&address) {
+                return ZERO_COALITION_KEY;
+            }
+            signer_xy.push(self.env.get::<ProviderKey>(&address).xy());
+        }
         molpha_verifier::coalition_key(&signer_xy).unwrap_or(ZERO_COALITION_KEY)
     }
 
@@ -1230,6 +1222,7 @@ impl Protocol {
         let accounts = molpha::accounts::SubmitAttestation {
             submitter: *submitter,
             registry: pda::registry(payload.registry_version),
+            provider_key: provider_key_account(&args.attestation),
             feed: pda::feed(&payload.source_id, payload.signatures_required, submitter),
             protocol_config: pda::protocol_config(),
             system_program: anchor_lang::solana_program::system_program::ID,
@@ -1439,7 +1432,7 @@ impl Protocol {
     }
 
     /// Node PDAs for the set bits of `bitmap`, in ascending bit order, against `version`.
-    pub fn node_pdas_for_bitmap(&self, version: u32, bitmap: &[u8; 32]) -> Vec<Pubkey> {
+    pub fn node_pdas_for_bitmap(&self, version: u32, bitmap: u64) -> Vec<Pubkey> {
         let registry = self.env.registry(version);
         crypto::bitmap_bits(bitmap)
             .into_iter()
@@ -1460,15 +1453,12 @@ impl Protocol {
         // The accounts are the guilty nodes: the signers both attestations share, or the
         // signers outside the selection. Their keys come from the evidence registry.
         let bitmap = match &offence {
-            // Guilty sets are nodes only: a provider bit both attestations share is not punished.
-            Offence::Equivocation(e) => node_part(&intersect_bitmap(
-                &e.attestation_a.signature.signers_bitmap,
-                &e.attestation_b.signature.signers_bitmap,
-            )),
-            Offence::CommitmentReuse(e) => node_part(&intersect_bitmap(
-                &e.attestation_a.signature.signers_bitmap,
-                &e.attestation_b.signature.signers_bitmap,
-            )),
+            Offence::Equivocation(e) => {
+                e.attestation_a.signature.node_bitmap & e.attestation_b.signature.node_bitmap
+            }
+            Offence::CommitmentReuse(e) => {
+                e.attestation_a.signature.node_bitmap & e.attestation_b.signature.node_bitmap
+            }
             Offence::UnsolicitedSigning(e) => unsolicited_guilty_bitmap(self, &e.attestation),
             Offence::NonceReuse(e) => crypto::bitmap_from_bits(&[e.node_index as usize]),
             Offence::Inactivity(e) => crypto::bitmap_from_bits(&[e.node_index as usize]),
@@ -1477,11 +1467,23 @@ impl Protocol {
             Offence::Inactivity(e) => Some(pda::epoch(e.epoch)),
             _ => None,
         };
+        let [provider_key_a, provider_key_b] = match &offence {
+            Offence::Equivocation(e) => {
+                [&e.attestation_a, &e.attestation_b].map(provider_key_account)
+            }
+            Offence::CommitmentReuse(e) => {
+                [&e.attestation_a, &e.attestation_b].map(provider_key_account)
+            }
+            Offence::UnsolicitedSigning(e) => [provider_key_account(&e.attestation), None],
+            Offence::NonceReuse(_) | Offence::Inactivity(_) => [None, None],
+        };
         let mut accounts = molpha::accounts::SlashOffence {
             reporter: *reporter,
             protocol_config: pda::protocol_config(),
             registry_state: pda::registry_state(),
             evidence_registry: pda::registry(offence.registry_version()),
+            provider_key_a,
+            provider_key_b,
             current_registry: pda::registry(self.current_version()),
             new_registry: pda::registry(new_registry_version),
             punishment_case: pda::punishment_case(&offence.hash()),
@@ -1493,7 +1495,7 @@ impl Protocol {
         }
         .to_account_metas(None);
         accounts.extend(crate::env::writable_metas(
-            self.node_pdas_for_bitmap(offence.registry_version(), &bitmap),
+            self.node_pdas_for_bitmap(offence.registry_version(), bitmap),
         ));
         accounts.extend(crate::env::readonly_metas(inactivity_epoch));
         Instruction {
@@ -1618,52 +1620,27 @@ impl Protocol {
     }
 }
 
+/// The `ProviderKey` an instruction takes along with `attestation`: the one it names, if any.
+pub fn provider_key_account(attestation: &Attestation) -> Option<Pubkey> {
+    let key_id = attestation.signature.provider_key_id;
+    (key_id != NO_PROVIDER).then(|| pda::provider_key(key_id))
+}
+
 /// The guilty set of an unsolicited-signing filing: signers outside the derived selection.
-pub fn unsolicited_guilty_bitmap(p: &Protocol, attestation: &Attestation) -> [u8; 32] {
+pub fn unsolicited_guilty_bitmap(p: &Protocol, attestation: &Attestation) -> u64 {
     let payload = &attestation.payload;
     let registry = p.env.registry(payload.registry_version);
-    let signers = molpha_verifier::Bitmap::load(&attestation.signature.signers_bitmap);
-    let selection = molpha_verifier::attestation_selection(
+    let selection = molpha_verifier::derive_selection_bitmap(
         &payload.source_id,
         payload.timestamp,
-        payload.signatures_required,
-        &signers,
+        molpha_verifier::node_quorum(
+            payload.signatures_required,
+            attestation.signature.provider_key_id,
+        ),
         &registry.selection_view(),
     )
     .expect("selection derives");
-    signers.node_bits().subtract(&selection).to_bytes()
-}
-
-/// The node bits of a signer bitmap (`bitmap & NODE_MASK`): provider bits dropped.
-pub fn node_part(bitmap: &[u8; 32]) -> [u8; 32] {
-    molpha_verifier::Bitmap::load(bitmap).node_bits().to_bytes()
-}
-
-/// Bitwise union of two 256-bit signer bitmaps.
-pub fn union_bitmap(a: &[u8; 32], b: &[u8; 32]) -> [u8; 32] {
-    let mut out = [0u8; 32];
-    for i in 0..32 {
-        out[i] = a[i] | b[i];
-    }
-    out
-}
-
-/// Bits present in `a` but not `b`.
-pub fn bitmap_difference(a: &[u8; 32], b: &[u8; 32]) -> [u8; 32] {
-    let mut out = [0u8; 32];
-    for i in 0..32 {
-        out[i] = a[i] & !b[i];
-    }
-    out
-}
-
-/// Bitwise intersection — the guilty set for equivocation and nonce reuse.
-pub fn intersect_bitmap(a: &[u8; 32], b: &[u8; 32]) -> [u8; 32] {
-    let mut out = [0u8; 32];
-    for i in 0..32 {
-        out[i] = a[i] & b[i];
-    }
-    out
+    attestation.signature.node_bitmap & !selection.bits()
 }
 
 impl Protocol {
@@ -1748,7 +1725,7 @@ impl Protocol {
         let state = self.env.epoch(epoch);
         state.roster[..usize::from(state.roster_len)]
             .iter()
-            .position(|key| key == &node_pda.to_bytes())
+            .position(|id| pda::member(*id) == *node_pda)
             .map(|slot| slot as u16)
     }
 
@@ -1758,23 +1735,23 @@ impl Protocol {
         self.roster_slots_of(epoch, duty, self.selection_bits(duty))
     }
 
-    /// [`Protocol::roster_slots`] for the round that produced `signers_bitmap`: a provider round
-    /// is drawn by its node quorum.
-    pub fn roster_slots_for(&self, epoch: u64, duty: &Duty, signers_bitmap: &[u8; 32]) -> Vec<u16> {
-        self.roster_slots_of(epoch, duty, self.selection_bits_for(duty, signers_bitmap))
+    /// [`Protocol::roster_slots`] for a round `provider_key_id` signed: a provider round is drawn
+    /// by its node quorum.
+    pub fn roster_slots_for(&self, epoch: u64, duty: &Duty, provider_key_id: u32) -> Vec<u16> {
+        self.roster_slots_of(epoch, duty, self.selection_bits_for(duty, provider_key_id))
     }
 
     fn roster_slots_of(&self, epoch: u64, duty: &Duty, selection: Vec<usize>) -> Vec<u16> {
         let state = self.env.epoch(epoch);
         let registry = self.env.registry(duty.registry_version);
-        let mut roster: Vec<[u8; 32]> = state.roster[..usize::from(state.roster_len)].to_vec();
+        let mut roster: Vec<u32> = state.roster[..usize::from(state.roster_len)].to_vec();
         selection
             .into_iter()
             .map(|bit| {
-                let node = registry.nodes[bit].to_bytes();
+                let node = u32::from_le_bytes(registry.entries[bit].id);
                 match roster.iter().position(|key| *key == node) {
                     Some(slot) => slot as u16,
-                    None if roster.len() == MAX_REGISTRY_NODES => MAX_REGISTRY_NODES as u16,
+                    None if roster.len() == MAX_EPOCH_ROSTER => MAX_EPOCH_ROSTER as u16,
                     None => {
                         roster.push(node);
                         (roster.len() - 1) as u16
@@ -1805,7 +1782,7 @@ impl Protocol {
             gateway_authority,
             epoch,
             signed.attestation(),
-            self.roster_slots_for(epoch, &signed.duty, &signed.signers_bitmap),
+            self.roster_slots_for(epoch, &signed.duty, signed.provider_key_id),
             signed.coalition_key,
         )
     }
@@ -1826,6 +1803,7 @@ impl Protocol {
             submitter: *submitter,
             protocol_config: pda::protocol_config(),
             registry: pda::registry(payload.registry_version),
+            provider_key: provider_key_account(&attestation),
             epoch_state: pda::epoch(epoch),
             gateway: pda::gateway(gateway_authority),
             ticket_marker: pda::ticket_marker(&molpha::state::ticket_id(payload)),
@@ -1919,7 +1897,7 @@ impl Protocol {
         accounts.extend(crate::env::writable_metas(
             slots
                 .iter()
-                .map(|slot| Pubkey::new_from_array(state.roster[usize::from(*slot)])),
+                .map(|slot| pda::member(state.roster[usize::from(*slot)])),
         ));
         Instruction {
             program_id: molpha::ID,
@@ -2141,24 +2119,35 @@ impl Protocol {
             p2p_key,
             id: Member::MOLPHA_SIGNER_ID,
             pda: pda::member(Member::MOLPHA_SIGNER_ID),
-            slot: Some(0),
-            retired_keys: Vec::new(),
+            key_id: 1,
+            older_keys: Vec::new(),
         });
         meta
     }
 
-    /// Rotate the Molpha signer to `new_key`, signed by its authority and its current key.
+    /// Replace the Molpha signer's key with `new_key` in one transaction.
     pub fn rotate_molpha_signer_key(&mut self, new_key: NodeKey) -> TransactionMetadata {
-        let next = self.current_version() + 1;
-        let signer = self.molpha_signer.as_ref().expect("the Molpha signer");
-        let proof = crypto::key_rotation_proof(&molpha::ID, &signer.pda, &signer.key, &new_key);
-        let authority = signer.authority.insecure_clone();
-        let ix = self.rotate_member_key_ix(&authority.pubkey(), signer.pda, proof, next);
-        let meta = self.env.send_ok(&[ix], &[&authority]);
-        let signer = self.molpha_signer.as_mut().expect("the Molpha signer");
-        let retired = std::mem::replace(&mut signer.key, new_key);
-        signer.retired_keys.push(retired);
+        let mut signer = self.molpha_signer.take().expect("the Molpha signer");
+        let meta = self.replace_provider_key(&mut signer, new_key);
+        self.molpha_signer = Some(signer);
         meta
+    }
+
+    /// Give the Molpha signer a second active key.
+    pub fn add_molpha_signer_key(&mut self, new_key: NodeKey) -> TransactionMetadata {
+        let mut signer = self.molpha_signer.take().expect("the Molpha signer");
+        let meta = self.send_new_provider_key(&mut signer, new_key);
+        self.molpha_signer = Some(signer);
+        meta
+    }
+
+    /// The id the next provider key gets.
+    pub fn next_provider_key_id(&self) -> u32 {
+        self.registry_state().next_provider_key_id
+    }
+
+    pub fn provider_key(&self, key_id: u32) -> ProviderKey {
+        self.env.get(&pda::provider_key(key_id))
     }
 
     pub fn set_admission_delay_ix(&self, authority: &Pubkey, delay_seconds: u32) -> Instruction {
@@ -2180,16 +2169,19 @@ impl Protocol {
         self.env.send_ok(&[ix], &[&authority])
     }
 
+    /// `activate_addition`, with the accounts the member's kind needs.
     pub fn activate_addition_ix(&self, caller: &Pubkey, member: Pubkey) -> Instruction {
         let current_version = self.current_version();
+        let is_node = self.env.get::<Member>(&member).kind == MemberKind::Node;
         Instruction {
             program_id: molpha::ID,
             accounts: molpha::accounts::ActivateAddition {
                 caller: *caller,
                 protocol_config: pda::protocol_config(),
                 registry_state: pda::registry_state(),
-                current_registry: pda::registry(current_version),
-                new_registry: pda::registry(current_version + 1),
+                current_registry: is_node.then(|| pda::registry(current_version)),
+                new_registry: is_node.then(|| pda::registry(current_version + 1)),
+                provider_key: (!is_node).then(|| pda::provider_key(self.next_provider_key_id())),
                 member,
                 system_program: anchor_lang::solana_program::system_program::ID,
             }
@@ -2237,7 +2229,6 @@ impl Protocol {
         args: &RegisterNodeArgs,
         id: u32,
     ) -> Instruction {
-        let current_version = self.current_version();
         Instruction {
             program_id: molpha::ID,
             accounts: molpha::accounts::RegisterNode {
@@ -2245,8 +2236,9 @@ impl Protocol {
                 node_owner: *authority,
                 protocol_config: pda::protocol_config(),
                 registry_state: pda::registry_state(),
-                current_registry: pda::registry(current_version),
-                new_registry: pda::registry(current_version + 1),
+                current_registry: None,
+                new_registry: None,
+                provider_key: Some(pda::provider_key(self.next_provider_key_id())),
                 member: pda::member(id),
                 key_x_claim: pda::key_x_claim_for(&args.secp256k1_pubkey_compressed),
                 owner_usdc: None,
@@ -2259,38 +2251,79 @@ impl Protocol {
         }
     }
 
-    /// The `extend_registry` instructions a provider registration needs in front of it.
-    pub fn provider_extend_ixs(&self, payer: &Pubkey) -> Vec<Instruction> {
-        self.registry_extend_ixs(payer, self.current_members() + 1)
-    }
-
-    /// `deactivate_node` for a provider: the provider authority leaves the registry.
+    /// `deactivate_node` for a provider: its authority takes it out of the protocol.
     pub fn eject_provider_ix(&self, authority: &Pubkey, id: u32) -> Instruction {
         self.deactivate_member_ix(authority, pda::member(id))
     }
 
-    /// The proof that rotates provider `index` to `new_key`, signed with the key it holds now.
-    pub fn provider_key_rotation_proof(&self, index: usize, new_key: &NodeKey) -> KeyRotationProof {
-        let provider = &self.providers[index];
-        crypto::key_rotation_proof(&molpha::ID, &provider.pda, &provider.key, new_key)
-    }
-
-    pub fn rotate_provider_key_ix(&self, index: usize, proof: KeyRotationProof) -> Instruction {
-        self.rotate_provider_key_raw_ix(
-            &self.providers[index].authority.pubkey(),
-            self.providers[index].id,
-            proof,
-        )
-    }
-
-    /// `rotate_node_key` for a provider with a caller-chosen signer and id — for failure cases.
-    pub fn rotate_provider_key_raw_ix(
+    /// `add_provider_key` for member `id`, whose key `current_key_id` signed `proof`.
+    pub fn add_provider_key_ix(
         &self,
         signer: &Pubkey,
         id: u32,
+        current_key_id: u32,
         proof: KeyRotationProof,
     ) -> Instruction {
-        self.rotate_member_key_ix(signer, pda::member(id), proof, self.current_version() + 1)
+        Instruction {
+            program_id: molpha::ID,
+            accounts: molpha::accounts::AddProviderKey {
+                authority: *signer,
+                registry_state: pda::registry_state(),
+                member: pda::member(id),
+                current_key: pda::provider_key(current_key_id),
+                provider_key: pda::provider_key(self.next_provider_key_id()),
+                key_x_claim: pda::key_x_claim_for(&proof.new_public_key_compressed),
+                system_program: anchor_lang::solana_program::system_program::ID,
+            }
+            .to_account_metas(None),
+            data: molpha::instruction::AddProviderKey { proof }.data(),
+        }
+    }
+
+    /// `revoke_provider_key` for key `key_id` of member `id`.
+    pub fn revoke_provider_key_ix(&self, signer: &Pubkey, id: u32, key_id: u32) -> Instruction {
+        Instruction {
+            program_id: molpha::ID,
+            accounts: molpha::accounts::RevokeProviderKey {
+                authority: *signer,
+                registry_state: pda::registry_state(),
+                member: pda::member(id),
+                provider_key: pda::provider_key(key_id),
+            }
+            .to_account_metas(None),
+            data: molpha::instruction::RevokeProviderKey {}.data(),
+        }
+    }
+
+    fn send_new_provider_key(
+        &mut self,
+        provider: &mut RegisteredProvider,
+        new_key: NodeKey,
+    ) -> TransactionMetadata {
+        let proof = provider.new_key_proof(&new_key);
+        let key_id = self.next_provider_key_id();
+        let signer = &provider.authority;
+        let ix = self.add_provider_key_ix(&signer.pubkey(), provider.id, provider.key_id, proof);
+        let meta = self.env.send_ok(&[ix], &[signer]);
+        provider.take_new_key(key_id, new_key);
+        meta
+    }
+
+    fn replace_provider_key(
+        &mut self,
+        provider: &mut RegisteredProvider,
+        new_key: NodeKey,
+    ) -> TransactionMetadata {
+        let proof = provider.new_key_proof(&new_key);
+        let key_id = self.next_provider_key_id();
+        let signer = &provider.authority;
+        let ixs = [
+            self.add_provider_key_ix(&signer.pubkey(), provider.id, provider.key_id, proof),
+            self.revoke_provider_key_ix(&signer.pubkey(), provider.id, provider.key_id),
+        ];
+        let meta = self.env.send_ok(&ixs, &[signer]);
+        provider.take_new_key(key_id, new_key);
+        meta
     }
 
     /// `update_node_endpoint` for a provider: its authority moves its libp2p identity.
@@ -2315,14 +2348,13 @@ impl Protocol {
     }
 
     /// Register a provider holding `key` through `register_node`, co-signed by the protocol
-    /// authority: it is in the registry at once. Returns its index in `providers`.
+    /// authority: its key can sign at once. Returns its index in `providers`.
     pub fn register_provider(&mut self, key: NodeKey) -> usize {
         let pending = self.prepare_provider(key);
-        let mut ixs = self.provider_extend_ixs(&pending.authority.pubkey());
-        ixs.push(pending.ix.clone());
+        let ix = pending.ix.clone();
         let protocol_authority = self.authority.insecure_clone();
         self.env
-            .send_ok(&ixs, &[&protocol_authority, &pending.authority]);
+            .send_ok(&[ix], &[&protocol_authority, &pending.authority]);
         self.record_provider(pending)
     }
 
@@ -2346,36 +2378,42 @@ impl Protocol {
 
     /// Track a provider whose registration landed. Returns its index in `providers`.
     pub fn record_provider(&mut self, pending: PendingProvider) -> usize {
-        let slot = usize::from(self.member(pending.id).slot);
+        let [key_id, _] = self.member(pending.id).provider_key_ids;
         self.providers.push(RegisteredProvider {
             authority: pending.authority,
             key: pending.key,
             p2p_key: pending.p2p_key,
             id: pending.id,
             pda: pda::member(pending.id),
-            slot: Some(slot),
-            retired_keys: Vec::new(),
+            key_id,
+            older_keys: Vec::new(),
         });
         self.providers.len() - 1
     }
 
-    /// [`Protocol::register_provider`]: a registered provider is active.
-    pub fn add_active_provider(&mut self, key: NodeKey) -> usize {
-        self.register_provider(key)
+    /// Give provider `index` a second active key, signed by its authority and its current key.
+    pub fn add_provider_key(&mut self, index: usize, new_key: NodeKey) -> TransactionMetadata {
+        let mut provider = self.providers.remove(index);
+        let meta = self.send_new_provider_key(&mut provider, new_key);
+        self.providers.insert(index, provider);
+        meta
     }
 
-    /// Rotate provider `index` to `new_key`, signed by its authority and its current key. The
-    /// previous key is kept so attestations under older registry versions can still be signed.
+    /// Replace provider `index`'s key with `new_key` in one transaction, the way a stolen key is
+    /// handled.
     pub fn rotate_provider_key(&mut self, index: usize, new_key: NodeKey) -> TransactionMetadata {
-        let proof = self.provider_key_rotation_proof(index, &new_key);
-        let authority = self.providers[index].authority.insecure_clone();
-        let mut ixs = self.registry_extend_ixs(&authority.pubkey(), self.current_members());
-        ixs.push(self.rotate_provider_key_ix(index, proof));
-        let meta = self.env.send_ok(&ixs, &[&authority]);
-        let provider = &mut self.providers[index];
-        let retired = std::mem::replace(&mut provider.key, new_key);
-        provider.retired_keys.push(retired);
+        let mut provider = self.providers.remove(index);
+        let meta = self.replace_provider_key(&mut provider, new_key);
+        self.providers.insert(index, provider);
         meta
+    }
+
+    /// Provider `index` revokes its key `key_id`.
+    pub fn revoke_provider_key(&mut self, index: usize, key_id: u32) -> TransactionMetadata {
+        let provider = &self.providers[index];
+        let authority = provider.authority.insecure_clone();
+        let ix = self.revoke_provider_key_ix(&authority.pubkey(), provider.id, key_id);
+        self.env.send_ok(&[ix], &[&authority])
     }
 
     /// The provider authority ejects provider `index`.
@@ -2390,28 +2428,20 @@ impl Protocol {
 impl Protocol {
     /// Register `count` providers with deterministic keys derived from `domain`. Returns their
     /// indices in `providers`.
-    pub fn add_active_providers(&mut self, domain: &str, count: usize) -> Vec<usize> {
+    pub fn register_providers(&mut self, domain: &str, count: usize) -> Vec<usize> {
         crypto::node_keys(domain, count)
             .into_iter()
             .map(|key| self.register_provider(key))
             .collect()
     }
 
-    /// The bits of the providers at `indices`, for [`Protocol::sign_duty_with_bits`].
-    pub fn provider_bits(&self, indices: &[usize]) -> Vec<usize> {
-        indices.iter().map(|i| self.providers[*i].bit()).collect()
-    }
-
-    /// Sign `duty` with exactly the nodes at `node_bits` and the providers at `providers`
-    /// (indices in `self.providers`), whose bits join the aggregate beside the nodes'.
-    pub fn sign_duty_with_providers(
+    /// Sign `duty` with exactly the nodes at `node_bits` and provider `index`'s newest key.
+    pub fn sign_duty_with_provider(
         &self,
         duty: Duty,
         node_bits: &[usize],
-        providers: &[usize],
+        index: usize,
     ) -> SignedAttestation {
-        let mut bits = node_bits.to_vec();
-        bits.extend(self.provider_bits(providers));
-        self.sign_duty_with_bits(duty, &bits, None)
+        self.sign_duty_as(duty, node_bits, self.providers[index].key_id, None)
     }
 }

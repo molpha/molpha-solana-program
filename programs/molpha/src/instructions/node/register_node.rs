@@ -1,25 +1,25 @@
-//! Admit a member to the registry: a node, a provider signer or the Molpha signer. All are
-//! co-signed by the protocol authority, prove possession of the signing key the same way, reserve
-//! it with a `KeyXClaim`, and enter the registry in the version this publishes. `args.endpoint`
-//! names the kind:
+//! Admit a member: a node, a provider or the Molpha signer. All are co-signed by the protocol
+//! authority, prove possession of the signing key the same way, and reserve it with a `KeyXClaim`.
+//! `args.endpoint` names the kind:
 //!
-//! - A node locks the minimum deposit and takes the lowest free node slot.
-//! - A provider locks nothing, since nothing slashes it, and takes the lowest free provider slot
-//!   from 1. It signs at bit `64 + slot`.
-//! - The Molpha signer is a provider in the reserved slot 0. It registers first, and the version
-//!   that adds it starts the root chain the mirrors follow.
+//! - A node locks the minimum deposit and enters the registry in the version this publishes, at the
+//!   lowest free slot. The first one starts the chain of roots the mirrors follow.
+//! - A provider locks nothing, since nothing slashes it. Its key gets a `ProviderKey` and an entry in
+//!   the provider log; no registry version is published.
+//! - The Molpha signer is a provider that registers first, as member 0, and starts the provider log.
 //!
-//! While an admission delay is in force the member stays `Pending` instead, and
-//! `activate_addition` publishes the version.
+//! While an admission delay is in force the member stays `Pending` instead: its key is in no version
+//! and in no `ProviderKey`, so it can sign nothing, and `activate_addition` does the rest.
 
+use super::provider_keys::issue_provider_key;
 use crate::{
     error::MolphaError,
     events::{AdditionQueued, NodeRegistered, ProviderRegistered, RegistryAnchored},
     state::{
         compressed_key_x, derive_node_id, KeyXClaim, Member, MemberEndpoint, MemberKind,
-        ProtocolConfig, Registry, RegistryRef, RegistryState, RegistryTransition,
+        ProtocolConfig, ProviderKey, Registry, RegistryRef, RegistryState, RegistryTransition,
     },
-    utils::pop_error,
+    utils::{pda_account::create_pda, pop_error},
 };
 use anchor_lang::prelude::*;
 use anchor_spl::token::{self, Token, TokenAccount, Transfer};
@@ -95,16 +95,15 @@ pub fn register_node(ctx: Context<RegisterNode>, args: RegisterNodeArgs) -> Resu
     admit_member(
         &mut accounts.member,
         &mut accounts.registry_state,
-        &RegistryTransition {
-            current: &accounts.current_registry,
-            next: &accounts.new_registry,
+        &accounts.protocol_config,
+        Admission {
             payer: &accounts.node_owner,
             system_program: &accounts.system_program,
-            grace_active_until: accounts.protocol_config.get_grace_active_until(now)?,
-            min_signatures: accounts.protocol_config.min_signers,
-            now,
-            bump: ctx.bumps.new_registry,
+            current_registry: accounts.current_registry.as_ref(),
+            new_registry: accounts.new_registry.as_deref().zip(ctx.bumps.new_registry),
+            provider_key: accounts.provider_key.as_deref().zip(ctx.bumps.provider_key),
         },
+        now,
     )
 }
 
@@ -138,7 +137,7 @@ fn lock_deposit(accounts: &RegisterNode<'_>) -> Result<u64> {
     let (Some(owner_usdc), Some(node_deposit_vault)) =
         (&accounts.owner_usdc, &accounts.node_deposit_vault)
     else {
-        return err!(MolphaError::NodeDepositAccountsMissing);
+        return err!(MolphaError::MemberAccountsMissing);
     };
 
     // Principal goes into the node-deposit vault, never the treasury, so no reward or bounty
@@ -158,52 +157,119 @@ fn lock_deposit(accounts: &RegisterNode<'_>) -> Result<u64> {
     Ok(deposit)
 }
 
-/// Publish a registry version with a pending member added.
+/// What it takes to admit a pending member. Which accounts are needed depends on its kind: the two
+/// registry versions for a node, the `ProviderKey` for a provider or the Molpha signer.
+pub(crate) struct Admission<'a, 'info> {
+    pub payer: &'a AccountInfo<'info>,
+    pub system_program: &'a AccountInfo<'info>,
+    pub current_registry: Option<&'a AccountLoader<'info, Registry>>,
+    /// The next version's PDA and its bump.
+    pub new_registry: Option<(&'a AccountInfo<'info>, u8)>,
+    /// The PDA of the next provider key id and its bump.
+    pub provider_key: Option<(&'a AccountInfo<'info>, u8)>,
+}
+
+/// Let a pending member's key sign, from `now` on.
 pub(crate) fn admit_member(
     member: &mut Account<'_, Member>,
     registry_state: &mut RegistryState,
-    transition: &RegistryTransition<'_, '_>,
+    config: &ProtocolConfig,
+    admission: Admission<'_, '_>,
+    now: i64,
 ) -> Result<()> {
-    let slot = registry_state.insert_member(transition, member.kind, member.key(), member.xy())?;
-    member.activate(slot);
+    if member.kind == MemberKind::Node {
+        admit_node(member, registry_state, config, admission, now)
+    } else {
+        admit_provider(member, registry_state, admission, now)
+    }
+}
+
+/// Publish a registry version with the node added.
+fn admit_node(
+    member: &mut Account<'_, Member>,
+    registry_state: &mut RegistryState,
+    config: &ProtocolConfig,
+    admission: Admission<'_, '_>,
+    now: i64,
+) -> Result<()> {
+    let (Some(current), Some((next, bump))) = (admission.current_registry, admission.new_registry)
+    else {
+        return err!(MolphaError::MemberAccountsMissing);
+    };
+    let is_first = !registry_state.has_root();
+    let slot = registry_state.insert_node(
+        &RegistryTransition {
+            current,
+            next,
+            payer: admission.payer,
+            system_program: admission.system_program,
+            grace_active_until: config.get_grace_active_until(now)?,
+            min_signatures: config.min_signers,
+            now,
+            bump,
+        },
+        member.id,
+        member.xy(),
+    )?;
+    member.activate_node(slot);
 
     let registry_version = registry_state.current_version;
-    if member.kind == MemberKind::Node {
-        emit!(NodeRegistered {
-            node: member.key(),
-            index: u32::from(slot),
-            registry_version,
-            owner: member.authority,
-            ip: member.ip,
-            port: member.port,
-            security_deposit: member.locked_amount,
-            registered_at: transition.now,
-            id: member.id,
+    emit!(NodeRegistered {
+        node: member.key(),
+        index: u32::from(slot),
+        registry_version,
+        owner: member.authority,
+        ip: member.ip,
+        port: member.port,
+        security_deposit: member.locked_amount,
+        registered_at: now,
+        id: member.id,
+    });
+    if is_first {
+        let published = RegistryRef::load(next)?;
+        emit!(RegistryAnchored {
+            version: registry_version,
+            previous_root: registry_anchor(&crate::ID.to_bytes()),
+            root: published.root,
+            published_at: u64::try_from(published.active_from).unwrap_or_default(),
+            min_signatures: published.min_signatures,
         });
-        return Ok(());
     }
+    Ok(())
+}
 
+/// Give the provider's key its `ProviderKey`.
+fn admit_provider(
+    member: &mut Account<'_, Member>,
+    registry_state: &mut RegistryState,
+    admission: Admission<'_, '_>,
+    now: i64,
+) -> Result<()> {
+    let Some((account, bump)) = admission.provider_key else {
+        return err!(MolphaError::MemberAccountsMissing);
+    };
     emit!(ProviderRegistered {
         provider: member.key(),
         id: member.id,
         authority: member.authority,
-        slot,
-        registry_version,
-        pubkey_x: member.x,
-        pubkey_y: member.y,
         p2p_key: member.p2p_key,
-        registered_at: transition.now,
+        registered_at: now,
     });
-    if member.kind == MemberKind::MolphaSigner {
-        let published = RegistryRef::load(transition.next)?;
-        emit!(RegistryAnchored {
-            version: registry_version,
-            previous_root: registry_anchor(&crate::ID.to_bytes()),
-            root: registry_state.root,
-            published_at: u64::try_from(published.active_from).unwrap_or_default(),
-            min_signatures: transition.min_signatures,
-        });
-    }
+    let key = member.xy();
+    let record = issue_provider_key(member, registry_state, key, now, bump)?;
+    create_pda(
+        account,
+        admission.payer,
+        admission.system_program,
+        ProviderKey::SPACE,
+        &[
+            ProviderKey::SEED_PREFIX,
+            &record.key_id.to_le_bytes(),
+            &[bump],
+        ],
+    )?;
+    record.try_serialize(&mut &mut account.try_borrow_mut_data()?[..])?;
+    member.activate_provider();
     Ok(())
 }
 
@@ -213,8 +279,7 @@ pub struct RegisterNode<'info> {
     /// The protocol authority: every member is admitted with its signature.
     pub authority: Signer<'info>,
 
-    /// The member's authority. Pays the rent of the member, its key claim and the registry
-    /// version, and (a node) the deposit.
+    /// The member's authority. Pays the rent of every account this creates, and a node's deposit.
     #[account(mut)]
     pub node_owner: Signer<'info>,
 
@@ -232,21 +297,32 @@ pub struct RegisterNode<'info> {
     )]
     pub registry_state: Box<Account<'info, RegistryState>>,
 
+    /// The current registry version. For a node; omit it for the other kinds.
     #[account(
         mut,
         seeds = [Registry::SEED_PREFIX, registry_state.current_version.to_le_bytes().as_ref()],
         bump = current_registry.load()?.bump,
     )]
-    pub current_registry: AccountLoader<'info, Registry>,
+    pub current_registry: Option<AccountLoader<'info, Registry>>,
 
-    /// CHECK: the next registry version's PDA. The handler creates it, or takes over one that
-    /// `extend_registry` allocated, and writes the snapshot.
+    /// CHECK: the next registry version's PDA, created and written by the handler.
+    /// For a node; omit it for the other kinds.
     #[account(
         mut,
         seeds = [Registry::SEED_PREFIX, registry_state.next_version.to_le_bytes().as_ref()],
         bump,
     )]
-    pub new_registry: UncheckedAccount<'info>,
+    pub new_registry: Option<UncheckedAccount<'info>>,
+
+    /// CHECK: the `ProviderKey` PDA of the next provider key id, created and written by the handler.
+    /// For a provider or the Molpha signer; omit it for a node, or while an admission delay is in
+    /// force.
+    #[account(
+        mut,
+        seeds = [ProviderKey::SEED_PREFIX, registry_state.next_provider_key_id.to_le_bytes().as_ref()],
+        bump,
+    )]
+    pub provider_key: Option<UncheckedAccount<'info>>,
 
     /// The member being registered, at the next member id.
     #[account(

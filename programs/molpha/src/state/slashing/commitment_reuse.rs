@@ -37,12 +37,14 @@ impl Evidence for CommitmentReuseEvidence {
             MolphaError::RegistryVersionMismatch
         );
 
-        // The signed message is the payload plus the signer bitmap. Reusing `R` for one message is
+        // The signed message is the payload plus who signed. Reusing `R` for one message is
         // not an offence, and without this check any published attestation filed twice would slash
         // its own honest signers.
         require!(
             attestation_a.payload != attestation_b.payload
-                || attestation_a.signature.signers_bitmap != attestation_b.signature.signers_bitmap,
+                || attestation_a.signature.node_bitmap != attestation_b.signature.node_bitmap
+                || attestation_a.signature.provider_key_id
+                    != attestation_b.signature.provider_key_id,
             MolphaError::NonceReuseSameMessage
         );
 
@@ -54,18 +56,17 @@ impl Evidence for CommitmentReuseEvidence {
         {
             let registry_account = ctx.evidence_registry.to_account_info();
             let registry = RegistryRef::load(&registry_account)?;
-            let view = registry.view();
-            require_signers_selected(attestation_a, &view)?;
-            require_signers_selected(attestation_b, &view)?;
+            require_signers_selected(attestation_a, &registry)?;
+            require_signers_selected(attestation_b, &registry)?;
         }
 
-        let guilty_bitmap = Bitmap::load(&attestation_a.signature.signers_bitmap)
-            .intersect(&Bitmap::load(&attestation_b.signature.signers_bitmap))
-            .node_bits();
+        let guilty_bitmap = Bitmap::new(attestation_a.signature.node_bitmap)
+            .intersect(&Bitmap::new(attestation_b.signature.node_bitmap));
         require!(guilty_bitmap.popcount() > 0, MolphaError::GuiltySetEmpty);
 
-        verify_evidence_signature(ctx, attestation_a, &self.coalition_key_a)?;
-        verify_evidence_signature(ctx, attestation_b, &self.coalition_key_b)?;
+        let [key_a, key_b] = ctx.provider_keys;
+        verify_evidence_signature(ctx, key_a, attestation_a, &self.coalition_key_a)?;
+        verify_evidence_signature(ctx, key_b, attestation_b, &self.coalition_key_b)?;
 
         Ok(guilty_bitmap)
     }

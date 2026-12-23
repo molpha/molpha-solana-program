@@ -71,7 +71,7 @@ fn signed_with_substituted_key(
     substitute: &NodeKey,
 ) -> SignedAttestation {
     let registry = p.env.registry(signed.duty.registry_version);
-    let keys: Vec<&NodeKey> = crypto::bitmap_bits(&signed.signers_bitmap)
+    let keys: Vec<&NodeKey> = crypto::bitmap_bits(signed.node_bitmap)
         .into_iter()
         .map(|bit| {
             let member = registry.nodes[bit];
@@ -514,7 +514,7 @@ fn equivocation_after_rotations(rotations: usize) {
     let mut p = Protocol::start();
     p.register_nodes("rotate-equivocation", 8);
     let reporter = p.reporter();
-    let duty = Duty::new(8, SIGS);
+    let duty = Duty::new(7, SIGS);
     let selection = p.selection_bits(&duty);
     let a = p.sign_duty_with_bits(duty.value([0x01; 32]), &selection[0..4], None);
     let b = p.sign_duty_with_bits(duty.value([0x02; 32]), &selection[2..6], None);
@@ -569,7 +569,7 @@ fn rotated_equivocation(domain: &str) -> (Protocol, Keypair, Pubkey, u32, Equivo
     let mut p = Protocol::start();
     p.register_nodes(domain, 8);
     let reporter = p.reporter();
-    let duty = Duty::new(8, SIGS);
+    let duty = Duty::new(7, SIGS);
     let selection = p.selection_bits(&duty);
     let a = p.sign_duty_with_bits(duty.value([0x01; 32]), &selection[0..4], None);
     let b = p.sign_duty_with_bits(duty.value([0x02; 32]), &selection[2..6], None);

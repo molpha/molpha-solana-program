@@ -101,7 +101,7 @@ fn node_registration_requires_both_deposit_accounts_without_leaving_rent_account
     account_meta_mut(&mut ix, &p.node_deposit_vault()).pubkey = molpha::ID;
     let before = AccountSnapshot::capture(&p.env, &[ix.clone()], &[]);
     let failed = p.env.send_err(&[ix], &[&authority, &owner]);
-    assert_molpha_error(&failed, MolphaError::NodeDepositAccountsMissing);
+    assert_molpha_error(&failed, MolphaError::MemberAccountsMissing);
     before.assert_unchanged(&p.env);
 }
 
@@ -179,7 +179,7 @@ fn uncredited_epoch() -> (Protocol, Vec<u16>) {
 #[test]
 fn reward_credit_overflow_or_liability_underflow_restores_the_valid_batch_prefix() {
     let (mut overflow, slots) = uncredited_epoch();
-    let second = Pubkey::new_from_array(overflow.env.epoch(0).roster[usize::from(slots[1])]);
+    let second = pda::member(overflow.env.epoch(0).roster[usize::from(slots[1])]);
     // Defense-in-depth corrupted accounting: normal crediting cannot create this node balance.
     overflow.overwrite_node(&second, |node| node.claimable_rewards = u64::MAX);
     let ix = overflow.credit_epoch_rewards_ix(0, &slots[..2]);
@@ -462,10 +462,10 @@ fn slashing_after_credit_releases_only_the_guilty_rewards() {
     let (mut p, _) = rewards();
     let reporter = p.reporter();
     let evidence = equivocation(&p, 77);
-    let bits = crypto::bitmap_bits(&evidence.attestation_a.signature.signers_bitmap);
+    let bits = crypto::bitmap_bits(evidence.attestation_a.signature.node_bitmap);
     let guilty = p.node_pdas_for_bitmap(
         p.current_version(),
-        &evidence.attestation_a.signature.signers_bitmap,
+        evidence.attestation_a.signature.node_bitmap,
     );
     let rewards: u64 = guilty
         .iter()
