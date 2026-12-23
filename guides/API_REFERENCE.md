@@ -15,14 +15,13 @@ Entrypoints are declared in `programs/molpha/src/lib.rs`.
 | Configuration | `initialize`                                                                                    | Program upgrade authority, who becomes authority  |
 | Configuration | `update_config`, `update_registry_policy`                                                       | Authority                                         |
 | Registry      | `extend_registry`                                                                               | Anyone                                            |
-| Registry      | `register_molpha_signer`                                                                        | Authority and the signer's authority, once        |
-| Registry      | `start_root_chain`, `set_admission_delay`                                                       | Authority                                         |
-| Nodes         | `register_node`                                                                                 | Node owner and authority, both signing            |
-| Nodes         | `activate_addition`                                                                             | Anyone after the admission delay                  |
-| Nodes         | `cancel_addition`                                                                               | Authority, or the waiting member's owner          |
-| Nodes         | `rotate_node_key`                                                                               | Node owner, with the node's current signing key   |
-| Nodes         | `update_node_endpoint`                                                                          | Node owner or provider authority                  |
-| Nodes         | `deactivate_node`                                                                               | Node owner, or the provider authority             |
+| Registry      | `set_admission_delay`                                                                           | Authority                                         |
+| Members       | `register_node` (a node, a provider or the Molpha signer)                                       | The member's owner and authority, both signing    |
+| Members       | `activate_addition`                                                                             | Anyone after the admission delay                  |
+| Members       | `cancel_addition`                                                                               | Authority, or the waiting member's owner          |
+| Members       | `rotate_node_key`                                                                               | The member's owner, with its current signing key  |
+| Members       | `update_node_endpoint`                                                                          | The member's owner                                |
+| Members       | `deactivate_node` (not the Molpha signer)                                                       | The member's owner                                |
 | Nodes         | `reinstate_node`                                                                                | Anyone after the freeze window; authority earlier |
 | Node funds    | `claim_node_rewards`, `withdraw_node_deposit`                                                   | Node owner                                        |
 | Plans         | `add_plan`, `update_plan`                                                                       | Authority                                         |
@@ -65,7 +64,7 @@ comparing it with them.
 - Instruction arguments, account constraints and remaining-account order: the IDL and the
   instruction source under `programs/molpha/src/instructions/`. Attestation and ticket
   submissions take no remaining accounts and refuse any (`UnexpectedSignerAccounts`);
-  `slash_offence` takes the guilty `Node` accounts. Evidence against a superseded registry
+  `slash_offence` takes the guilty nodes' `Member` accounts. Evidence against a superseded registry
   version must be filed within `max_settlement_delay_seconds` of that version's grace ending
   (`EvidenceExpired`).
 - The `Registry` account in the IDL is a snapshot's 72-byte header. Its members follow in the same

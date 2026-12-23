@@ -14,8 +14,8 @@ use anchor_lang::solana_program::system_instruction;
 use molpha::error::MolphaError;
 use molpha::events::RegistryExtended;
 use molpha::state::{
-    EquivocationEvidence, Node, NodeStatus, Provider, ProviderStatus, Registry,
-    MAX_EPOCH_LEN_SECONDS, MAX_PROVIDER_SLOTS, MAX_REGISTRY_NODES, NODE_SLOTS,
+    EquivocationEvidence, Member, MemberStatus, Registry, MAX_EPOCH_LEN_SECONDS,
+    MAX_PROVIDER_SLOTS, MAX_REGISTRY_NODES, NODE_SLOTS,
 };
 use molpha::utils::registry_account::MAX_GROWTH_PER_INSTRUCTION;
 use molpha_tests::crypto::{self, NodeKey};
@@ -84,28 +84,30 @@ fn register(
 fn every_version_is_sized_and_funded_for_exactly_its_members() {
     let mut p = Protocol::start();
     assert_eq!(p.env.registry(0).data_len, Registry::space(0));
-    assert_eq!(assert_exact_fit(&p), 72);
+    // The Molpha signer is the first record.
+    assert_eq!(assert_exact_fit(&p), 168);
 
     for count in 1..=4 {
         p.register_nodes(&format!("exact-fit-{count}"), 1);
-        assert_eq!(assert_exact_fit(&p), Registry::space(count));
+        assert_eq!(assert_exact_fit(&p), Registry::space(count + 1));
     }
 
-    // A rotation and a policy change keep the membership, so the size.
+    // A rotation keeps the membership, so the size, and a policy change publishes nothing.
     p.rotate_node_key(1, fresh_key("exact-fit-rotated"));
-    assert_eq!(assert_exact_fit(&p), Registry::space(4));
+    assert_eq!(assert_exact_fit(&p), Registry::space(5));
     let authority = p.authority.insecure_clone();
-    let ix = p.update_registry_policy_ix(&authority.pubkey(), p.current_version() + 1, 3);
+    let version = p.current_version();
+    let ix = p.update_registry_policy_ix(&authority.pubkey(), 3);
     p.env.send_ok(&[ix], &[&authority]);
-    assert_eq!(assert_exact_fit(&p), Registry::space(4));
+    assert_eq!(p.current_version(), version);
 
     // A removal in the middle leaves a hole: the slots, and so the size, stay.
     let owner = p.nodes[0].owner.insecure_clone();
     let ix = p.deactivate_node_ix(0, &owner.pubkey());
     p.env.send_ok(&[ix], &[&owner]);
-    assert_eq!(assert_exact_fit(&p), Registry::space(4));
+    assert_eq!(assert_exact_fit(&p), Registry::space(5));
     assert_eq!(
-        p.env.registry(p.current_version()).live_slots(),
+        p.env.registry(p.current_version()).live_nodes(),
         vec![1, 2, 3]
     );
 
@@ -113,13 +115,13 @@ fn every_version_is_sized_and_funded_for_exactly_its_members() {
     let owner = p.nodes[3].owner.insecure_clone();
     let ix = p.deactivate_node_ix(3, &owner.pubkey());
     p.env.send_ok(&[ix], &[&owner]);
-    assert_eq!(assert_exact_fit(&p), Registry::space(3));
+    assert_eq!(assert_exact_fit(&p), Registry::space(4));
 
     // A new registration takes the hole at slot 0, so the size does not grow.
     p.register_nodes("exact-fit-refill", 1);
-    assert_eq!(assert_exact_fit(&p), Registry::space(3));
+    assert_eq!(assert_exact_fit(&p), Registry::space(4));
     assert_eq!(
-        p.env.registry(p.current_version()).live_slots(),
+        p.env.registry(p.current_version()).live_nodes(),
         vec![0, 1, 2]
     );
 
@@ -137,11 +139,11 @@ fn a_tail_removal_pays_rent_for_the_smaller_snapshot_only() {
     let ix = p.deactivate_node_ix(4, &owner.pubkey());
     p.env.send_ok(&[ix], &[&owner]);
 
-    // The handler works in a table with room for all five, then shrinks it to four and returns
+    // The handler works in a table with room for all six records, then shrinks it to five and returns
     // the difference. The owner pays rent only; the transaction fee is the environment payer's.
     assert_eq!(
         before - p.env.lamports(&owner.pubkey()),
-        p.env.rent_minimum(Registry::space(4))
+        p.env.rent_minimum(Registry::space(5))
     );
     assert_exact_fit(&p);
 }
@@ -155,14 +157,14 @@ fn a_removal_in_the_middle_keeps_every_slot_and_so_the_size() {
     let ix = p.deactivate_node_ix(2, &owner.pubkey());
     p.env.send_ok(&[ix], &[&owner]);
 
-    // Slot 2 is a hole inside a table of five, so the next version is five records long.
+    // Slot 2 is a hole inside a table of five, so the next version keeps all six records.
     assert_eq!(
         before - p.env.lamports(&owner.pubkey()),
-        p.env.rent_minimum(Registry::space(5))
+        p.env.rent_minimum(Registry::space(6))
     );
-    assert_eq!(assert_exact_fit(&p), Registry::space(5));
+    assert_eq!(assert_exact_fit(&p), Registry::space(6));
     assert_eq!(
-        p.env.registry(p.current_version()).live_slots(),
+        p.env.registry(p.current_version()).live_nodes(),
         vec![0, 1, 3, 4]
     );
 }
@@ -182,7 +184,7 @@ fn anyone_can_allocate_the_next_version_and_only_up_to_what_it_could_need() {
     let meta = p.env.send_ok(&[ix], &[&stranger]);
 
     // One member more than the current version is the most the next one could hold.
-    let target = Registry::space(6);
+    let target = Registry::space(7);
     let data = p.env.account_data(&next);
     assert_eq!(data.len(), target);
     assert!(data.iter().all(|byte| *byte == 0), "allocated, not written");
@@ -193,7 +195,7 @@ fn anyone_can_allocate_the_next_version_and_only_up_to_what_it_could_need() {
     assert_eq!(event.target_len as usize, target);
 
     // Nothing was published.
-    assert_eq!(p.current_version(), 5);
+    assert_eq!(p.current_version(), 6);
 
     // Extending again changes nothing and costs no rent.
     let balance = p.env.lamports(&stranger.pubkey());
@@ -210,17 +212,17 @@ fn a_version_someone_else_allocated_is_published_at_its_exact_size() {
     let ix = p.extend_registry_ix(&stranger.pubkey());
     p.env.send_ok(&[ix], &[&stranger]);
     let allocated = next_registry(&p);
-    assert_eq!(p.env.account_data(&allocated).len(), Registry::space(6));
+    assert_eq!(p.env.account_data(&allocated).len(), Registry::space(7));
 
-    // A rotation needs room for five. The pre-allocated account is used, shrunk, and the rent
+    // A rotation needs room for six. The pre-allocated account is used, shrunk, and the rent
     // for the spare slot goes to whoever publishes.
     let owner = p.nodes[0].owner.pubkey();
     let before = p.env.lamports(&owner);
     p.rotate_node_key(0, fresh_key("extend-then-publish-new"));
 
     assert_eq!(pda::registry(p.current_version()), allocated);
-    assert_eq!(assert_exact_fit(&p), Registry::space(5));
-    let spare = p.env.rent_minimum(Registry::space(6)) - p.env.rent_minimum(Registry::space(5));
+    assert_eq!(assert_exact_fit(&p), Registry::space(6));
+    let spare = p.env.rent_minimum(Registry::space(7)) - p.env.rent_minimum(Registry::space(6));
     let claim = p.env.rent_minimum(8 + 33);
     assert_eq!(
         p.env.lamports(&owner) as i128 - before as i128,
@@ -248,7 +250,7 @@ fn extend_registry_only_reaches_the_next_version() {
 
     assert_eq!(
         p.env.registry(p.current_version()).data_len,
-        Registry::space(3)
+        Registry::space(4)
     );
 }
 
@@ -262,11 +264,11 @@ fn lamports_sent_to_the_next_version_ahead_of_time_do_not_block_it() {
     // The least the runtime lets an address hold, which is less than a snapshot's rent: the
     // publisher tops it up.
     let dust = p.env.rent_minimum(0);
-    assert!(dust < p.env.rent_minimum(Registry::space(4)));
+    assert!(dust < p.env.rent_minimum(Registry::space(5)));
     let ix = system_instruction::transfer(&griefer.pubkey(), &next_registry(&p), dust);
     p.env.send_ok(&[ix], &[&griefer]);
     p.register_nodes("prefunded-a", 1);
-    assert_eq!(assert_exact_fit(&p), Registry::space(4));
+    assert_eq!(assert_exact_fit(&p), Registry::space(5));
 
     // Far more than rent: the snapshot keeps what it needs and the publisher gets the rest.
     let gift = 5_000_000_000;
@@ -276,11 +278,11 @@ fn lamports_sent_to_the_next_version_ahead_of_time_do_not_block_it() {
     let before = p.env.lamports(&owner.pubkey());
     let ix = p.deactivate_node_ix(0, &owner.pubkey());
     p.env.send_ok(&[ix], &[&owner]);
-    // Slot 0 becomes a hole inside four slots, so the version keeps four records.
-    assert_eq!(assert_exact_fit(&p), Registry::space(4));
+    // Slot 0 becomes a hole inside four slots, so the version keeps five records.
+    assert_eq!(assert_exact_fit(&p), Registry::space(5));
     assert_eq!(
         p.env.lamports(&owner.pubkey()) - before,
-        gift - p.env.rent_minimum(Registry::space(4))
+        gift - p.env.rent_minimum(Registry::space(5))
     );
 
     // And `extend_registry` takes over a funded address too.
@@ -292,10 +294,10 @@ fn lamports_sent_to_the_next_version_ahead_of_time_do_not_block_it() {
     // the registration then takes the hole and gives the spare record back.
     assert_eq!(
         p.env.account_data(&next_registry(&p)).len(),
-        Registry::space(5)
+        Registry::space(6)
     );
     p.register_nodes("prefunded-b", 1);
-    assert_eq!(assert_exact_fit(&p), Registry::space(4));
+    assert_eq!(assert_exact_fit(&p), Registry::space(5));
 }
 
 // ---------------------------------------------------------------------------
@@ -307,7 +309,7 @@ fn lamports_sent_to_the_next_version_ahead_of_time_do_not_block_it() {
 fn registry_of_105_records(domain: &str) -> Protocol {
     let mut p = Protocol::start();
     p.register_nodes(domain, NODE_SLOTS);
-    // A full node table (no padding to skip), then provider slots 0 (reserved) and 1..=40.
+    // A full node table (no padding to skip), then provider slots 0 (the Molpha signer's) and 1..=40.
     p.add_active_providers(
         &format!("{domain}-providers"),
         SINGLE_INSTRUCTION_MEMBERS - 65,
@@ -386,13 +388,12 @@ fn extend_registry_can_be_told_how_many_records_a_provider_activation_needs() {
     );
 }
 
-/// A registry filled to the width of the signer bitmap: 64 nodes, provider slot 0 left empty (it
-/// is reserved) and the 191 other provider slots taken.
+/// A registry filled to the width of the signer bitmap: 64 nodes, the Molpha signer in provider
+/// slot 0 and the 191 other provider slots taken.
 fn full_registry(domain: &str) -> Protocol {
     let mut p = Protocol::start();
     p.register_nodes(&format!("{domain}-a"), NODE_SLOTS);
-    // The table is 64 records until the first provider makes it 66 (slot 0 stays a hole), and
-    // then grows a record per provider. Up to 105 records the publishing instruction needs no
+    // The table is 65 records, the Molpha signer's included, and grows a record per provider. Up to 105 records the publishing instruction needs no
     // extension; up to 212 one; from 213 two. `add_active_providers` adds them.
     p.add_active_providers(&format!("{domain}-b"), 40);
     assert_eq!(p.current_members(), 105);
@@ -431,7 +432,7 @@ fn a_registry_fills_to_256_records_and_every_transition_still_works() {
         .env
         .send_err(&ixs, &[&protocol_authority, &extra.authority]);
     assert_molpha_error(&failed, MolphaError::ProviderSlotsFull);
-    assert!(!p.env.account_exists(&pda::provider(extra.id)));
+    assert!(!p.env.account_exists(&pda::member(extra.id)));
     assert_eq!(p.current_version(), version);
 
     // A rotation of the last node, at the far end of the node segment.
@@ -487,25 +488,24 @@ fn a_registry_fills_to_256_records_and_every_transition_still_works() {
         "FULL_REGISTRY slash_offence cu={}",
         meta.compute_units_consumed
     );
-    // The guilty leave holes in the node segment: the table keeps its 256 records. (Slot 0 of
-    // the provider segment is a hole too.)
+    // The guilty leave holes in the node segment: the table keeps its 256 records.
     let after = p.env.registry(p.current_version());
-    assert_eq!(after.live_slots().len(), MAX_REGISTRY_NODES - 1 - 2);
+    assert_eq!(after.live_slots().len(), MAX_REGISTRY_NODES - 2);
     assert_eq!(assert_exact_fit(&p), Registry::space(after.records()));
     for node in &guilty {
-        assert_eq!(p.env.get::<Node>(node).status, NodeStatus::Tombstoned);
+        assert_eq!(p.env.get::<Member>(node).status, MemberStatus::Tombstoned);
         assert!(!after.nodes.contains(node));
     }
 
     // With two node holes free the registry takes nodes again, into the holes.
     p.register_nodes("full-refill", 2);
     let refilled = p.env.registry(p.current_version());
-    assert_eq!(refilled.live_slots().len(), MAX_REGISTRY_NODES - 1);
+    assert_eq!(refilled.live_slots().len(), MAX_REGISTRY_NODES);
     assert_eq!(assert_exact_fit(&p), 24_648);
     for provider in &p.providers {
         assert_eq!(
-            p.env.get::<Provider>(&provider.pda).status,
-            ProviderStatus::Active
+            p.env.get::<Member>(&provider.pda).status,
+            MemberStatus::Active
         );
     }
 }

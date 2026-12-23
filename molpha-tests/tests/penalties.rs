@@ -3,23 +3,28 @@
 //! Pure unit tests — no VM. `slash_offence` covers the same penalties end-to-end against the VM.
 
 use anchor_lang::prelude::Pubkey;
-use molpha::state::{MembershipAction, Node, NodeStatus, OffenceKind, Penalty};
+use molpha::state::{Member, MemberKind, MemberStatus, MembershipAction, OffenceKind, Penalty};
 
-fn node_fixture(locked: u64, rewards: u64, status: NodeStatus) -> Node {
-    Node {
-        authority: Pubkey::new_unique(),
-        secp256k1_pubkey_x: [0u8; 32],
-        secp256k1_pubkey_y: [0u8; 32],
+fn node_fixture(locked: u64, rewards: u64, status: MemberStatus) -> Member {
+    Member {
+        id: 1,
+        kind: MemberKind::Node,
         status,
-        ip: [0, 0, 0, 0],
+        slot: 0,
+        bump: 0,
+        authority: Pubkey::new_unique(),
+        x: [0; 32],
+        y: [0; 32],
+        ip: [0; 4],
         port: 0,
+        p2p_key: [0; 32],
+        registered_at: 0,
+        matures_at: 0,
+        key_rotated_at: 0,
         locked_amount: locked,
         claimable_rewards: rewards,
-        registered_at: 0,
         withdrawable_slot: 0,
         frozen_until: 0,
-        bump: 0,
-        key_rotated_at: 0,
     }
 }
 
@@ -56,7 +61,7 @@ fn penalties_are_pinned() {
 
 #[test]
 fn full_slash_zeroes_balances_and_tombstones() {
-    let mut node = node_fixture(1_000, 42, NodeStatus::Active);
+    let mut node = node_fixture(1_000, 42, MemberStatus::Active);
     let penalty = Penalty {
         slash_bps: 10_000,
         membership: MembershipAction::Tombstone,
@@ -68,12 +73,12 @@ fn full_slash_zeroes_balances_and_tombstones() {
     assert_eq!(outcome.total(), 1_042);
     assert_eq!(node.locked_amount, 0);
     assert_eq!(node.claimable_rewards, 0);
-    assert_eq!(node.status, NodeStatus::Tombstoned);
+    assert_eq!(node.status, MemberStatus::Tombstoned);
 }
 
 #[test]
 fn partial_slash_rounds_down_and_freezes() {
-    let mut node = node_fixture(999, 0, NodeStatus::Active);
+    let mut node = node_fixture(999, 0, MemberStatus::Active);
     let penalty = Penalty {
         slash_bps: 2_500, // 25%
         membership: MembershipAction::Freeze,
@@ -82,13 +87,13 @@ fn partial_slash_rounds_down_and_freezes() {
     let outcome = penalty.apply(&mut node, 500).unwrap();
     assert_eq!(outcome.slashed_locked, 249); // floor(999 * 0.25)
     assert_eq!(node.locked_amount, 750);
-    assert_eq!(node.status, NodeStatus::Frozen);
+    assert_eq!(node.status, MemberStatus::Frozen);
     assert_eq!(node.frozen_until, 4_100);
 }
 
 #[test]
 fn zero_bps_is_a_pure_status_transition() {
-    let mut node = node_fixture(1_000, 1_000, NodeStatus::Active);
+    let mut node = node_fixture(1_000, 1_000, MemberStatus::Active);
     let penalty = Penalty {
         slash_bps: 0,
         membership: MembershipAction::None,
@@ -98,12 +103,12 @@ fn zero_bps_is_a_pure_status_transition() {
     assert_eq!(outcome.slashed_locked, 0);
     assert_eq!(outcome.slashed_rewards, 0);
     assert_eq!(node.locked_amount, 1_000);
-    assert_eq!(node.status, NodeStatus::Active);
+    assert_eq!(node.status, MemberStatus::Active);
 }
 
 #[test]
 fn half_slash_tombstones_and_leaves_the_remainder() {
-    let mut node = node_fixture(100_000_001, 3, NodeStatus::Active);
+    let mut node = node_fixture(100_000_001, 3, MemberStatus::Active);
     let penalty = Penalty {
         slash_bps: 5_000, // 50% — OffenceKind::CommitmentReuse
         membership: MembershipAction::Tombstone,
@@ -114,13 +119,13 @@ fn half_slash_tombstones_and_leaves_the_remainder() {
     assert_eq!(outcome.slashed_rewards, 1); // floor(3 * 0.5)
     assert_eq!(node.locked_amount, 50_000_001);
     assert_eq!(node.claimable_rewards, 2);
-    assert_eq!(node.status, NodeStatus::Tombstoned);
+    assert_eq!(node.status, MemberStatus::Tombstoned);
     assert_eq!(node.frozen_until, 0);
 }
 
 #[test]
 fn tombstoned_node_cannot_be_punished_again() {
-    let mut node = node_fixture(0, 0, NodeStatus::Tombstoned);
+    let mut node = node_fixture(0, 0, MemberStatus::Tombstoned);
     let penalty = Penalty {
         slash_bps: 10_000,
         membership: MembershipAction::Tombstone,
@@ -135,7 +140,7 @@ fn tombstoned_node_cannot_be_punished_again() {
 /// over and no way for the pair to forfeit more than the node ever deposited.
 #[test]
 fn a_second_penalty_accumulates_onto_an_uncranked_seizure() {
-    let mut node = node_fixture(1_000, 0, NodeStatus::Active);
+    let mut node = node_fixture(1_000, 0, MemberStatus::Active);
     let half = Penalty {
         slash_bps: 5_000,
         membership: MembershipAction::Freeze,
@@ -146,7 +151,7 @@ fn a_second_penalty_accumulates_onto_an_uncranked_seizure() {
     assert_eq!(node.locked_amount, 500);
 
     // Nothing has been settled yet, and the node offends again.
-    node.status = NodeStatus::Active;
+    node.status = MemberStatus::Active;
     let full = Penalty {
         slash_bps: 10_000,
         membership: MembershipAction::Tombstone,
@@ -164,5 +169,5 @@ fn a_second_penalty_accumulates_onto_an_uncranked_seizure() {
         1_000,
         "the two penalties together forfeit the whole deposit, and no more"
     );
-    assert_eq!(node.status, NodeStatus::Tombstoned);
+    assert_eq!(node.status, MemberStatus::Tombstoned);
 }

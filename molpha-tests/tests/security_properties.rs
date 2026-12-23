@@ -2,16 +2,16 @@
 
 use anchor_lang::{AccountDeserialize, Discriminator};
 use molpha::instructions::evidence_filing_open;
-use molpha::state::{bps_of, EpochState, Node, OffenceKind, TAU_MIN};
+use molpha::state::{bps_of, EpochState, Member, OffenceKind, TAU_MIN};
 use molpha::utils::{require_fresh_timestamp, MAX_FUTURE_DRIFT_SECONDS};
 use molpha_tests::security::{fee_split, payout};
 use molpha_tests::security_oracles;
 use proptest::prelude::*;
 
-fn node(locked: u64, rewards: u64) -> Node {
-    let mut bytes = vec![0; Node::SPACE];
-    bytes[..8].copy_from_slice(Node::DISCRIMINATOR);
-    let mut node = Node::try_deserialize(&mut bytes.as_slice()).unwrap();
+fn node(locked: u64, rewards: u64) -> Member {
+    let mut bytes = vec![0; Member::SPACE];
+    bytes[..8].copy_from_slice(Member::DISCRIMINATOR);
+    let mut node = Member::try_deserialize(&mut bytes.as_slice()).unwrap();
     node.locked_amount = locked;
     node.claimable_rewards = rewards;
     node

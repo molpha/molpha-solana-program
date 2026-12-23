@@ -5,7 +5,7 @@ use molpha_verifier::bitmap::Bitmap;
 
 use crate::error::MolphaError;
 use crate::state::{
-    EpochState, Evidence, EvidenceAccounts, Node, NodeStatus, RegistryRef, NODE_SLOTS,
+    EpochState, Evidence, EvidenceAccounts, Member, MemberStatus, RegistryRef, NODE_SLOTS,
 };
 
 pub const DOMAIN_INACTIVITY: &[u8] = b"MOLPHA_INACTIVITY_V2";
@@ -37,14 +37,14 @@ impl Evidence for InactivityEvidence {
             usize::try_from(self.node_index).map_err(|_| error!(MolphaError::InvalidNodeIndex))?;
         require!(node_index < NODE_SLOTS, MolphaError::InvalidNodeIndex);
 
-        let node: Account<Node> = Account::try_from(&ctx.remaining[0])?;
+        let node: Account<Member> = Account::try_from(&ctx.remaining[0])?;
         require_keys_eq!(
             node.key(),
             RegistryRef::load(ctx.evidence_registry.as_ref())?.node(node_index)?,
             MolphaError::InvalidNodeAccount
         );
         require!(
-            node.status == NodeStatus::Active,
+            node.status == MemberStatus::Active,
             MolphaError::NodeNotActive
         );
 

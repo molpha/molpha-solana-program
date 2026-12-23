@@ -881,7 +881,7 @@ impl TestEnv {
     /// Overwrite an existing program-owned account with `data` (discriminator included).
     ///
     /// The escape hatch for states the instruction set cannot currently reach — today only
-    /// `NodeStatus::Frozen`, which no shipped penalty produces but `reinstate_node` handles.
+    /// `MemberStatus::Frozen`, which no shipped penalty produces but `reinstate_node` handles.
     pub fn overwrite_account(&mut self, key: &Pubkey, data: Vec<u8>) {
         let existing = self
             .svm
@@ -920,7 +920,7 @@ pub struct RegistrySnapshot {
     pub bump: u8,
     pub grace_active_until: i64,
     pub active_from: i64,
-    /// The version's root in the chain the mirrors follow; zero before the chain started.
+    /// The version's root in the chain the mirrors follow; zero in the empty genesis version.
     pub root: [u8; 32],
     pub min_signatures: u8,
     /// The members by **signer bit**: node slot `i` at `nodes[i]`, provider slot `p` at
@@ -1025,6 +1025,18 @@ impl RegistrySnapshot {
         (0..self.nodes.len())
             .filter(|bit| self.is_live(*bit))
             .collect()
+    }
+
+    /// Slots of the live nodes, ascending.
+    pub fn live_nodes(&self) -> Vec<usize> {
+        (0..usize::from(self.node_count))
+            .filter(|bit| self.is_live(*bit))
+            .collect()
+    }
+
+    /// The node table's accounts, holes included.
+    pub fn node_table(&self) -> &[Pubkey] {
+        &self.nodes[..usize::from(self.node_count)]
     }
 
     /// [`molpha_verifier::RegistryView`] with both tables, as selection derivation needs the node

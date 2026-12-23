@@ -1,6 +1,6 @@
 use anchor_lang::prelude::*;
 
-use crate::state::{FeedValueKind, NodeStatus, OffenceKind};
+use crate::state::{FeedValueKind, MemberKind, MemberStatus, OffenceKind};
 
 #[event]
 pub struct ProtocolConfigUpdated {
@@ -41,6 +41,8 @@ pub struct NodeRegistered {
     pub port: u16,
     pub security_deposit: u64,
     pub registered_at: i64,
+    /// The member id, which the node's address is derived from.
+    pub id: u32,
 }
 
 #[event]
@@ -115,7 +117,8 @@ pub enum RegistryVersionReason {
     ProviderEjected,
 }
 
-/// The root chain started. Every later version has a root.
+/// The Molpha signer entered the registry, which starts the root chain. Every later version has a
+/// root.
 #[event]
 pub struct RegistryAnchored {
     pub version: u32,
@@ -148,6 +151,8 @@ pub struct AdmissionDelaySet {
 #[event]
 pub struct AdditionQueued {
     pub member: Pubkey,
+    pub id: u32,
+    pub kind: MemberKind,
     pub authority: Pubkey,
     pub pubkey_x: [u8; 32],
     pub pubkey_y: [u8; 32],
@@ -158,6 +163,7 @@ pub struct AdditionQueued {
 #[event]
 pub struct AdditionCancelled {
     pub member: Pubkey,
+    pub id: u32,
     pub cancelled_by: Pubkey,
     pub cancelled_at: i64,
 }
@@ -267,7 +273,7 @@ pub struct NodePunished {
     pub offence: OffenceKind,
     pub slashed_locked: u64,
     pub slashed_rewards: u64,
-    pub new_status: NodeStatus,
+    pub new_status: MemberStatus,
     pub punished_at: i64,
 }
 
@@ -360,6 +366,7 @@ pub struct ProtocolReserveWithdrawn {
     pub withdrawn_at: i64,
 }
 
+/// A provider entered the registry, or the Molpha signer (id 0, slot 0).
 #[event]
 pub struct ProviderRegistered {
     pub provider: Pubkey,

@@ -10,7 +10,7 @@ use anchor_lang::prelude::Pubkey;
 use libsecp256k1::PublicKey;
 use molpha::error::MolphaError;
 use molpha::events::NodeKeyRotated;
-use molpha::state::{EquivocationEvidence, KeyXClaim, Node, NodeStatus};
+use molpha::state::{EquivocationEvidence, KeyXClaim, Member, MemberStatus};
 use molpha_tests::crypto::{self, NodeKey};
 use molpha_tests::env::{assert_anchor_error, assert_molpha_error, only_event};
 use molpha_tests::pda;
@@ -41,8 +41,8 @@ fn snapshot_key(p: &Protocol, version: u32, node: &Pubkey) -> ([u8; 32], [u8; 32
 }
 
 fn current_key_of(p: &Protocol, node: &Pubkey) -> ([u8; 32], [u8; 32]) {
-    let node: Node = p.env.get(node);
-    (node.secp256k1_pubkey_x, node.secp256k1_pubkey_y)
+    let node: Member = p.env.get(node);
+    (node.x, node.y)
 }
 
 fn claim_owner(p: &Protocol, key: &NodeKey) -> Pubkey {
@@ -129,14 +129,11 @@ fn rotating_publishes_a_version_with_the_new_key_at_the_same_index() {
     assert_eq!(replaced.grace_active_until, now + WINDOW_SECONDS);
 
     // The node account carries the new key, and nothing else about it moved.
-    let node: Node = p.env.get(&node_pda);
-    assert_eq!(
-        (node.secp256k1_pubkey_x, node.secp256k1_pubkey_y),
-        (new_key.x, new_key.y)
-    );
+    let node: Member = p.env.get(&node_pda);
+    assert_eq!((node.x, node.y), (new_key.x, new_key.y));
     assert_eq!(node.key_rotated_at, now);
     assert_eq!(node.authority, owner);
-    assert_eq!(node.status, NodeStatus::Active);
+    assert_eq!(node.status, MemberStatus::Active);
     assert_eq!(node.locked_amount, p.args.minimum_node_deposit);
 
     // The new key is reserved for the node, and the retired one stays reserved.
@@ -437,7 +434,7 @@ fn an_attestation_signed_before_a_rotation_still_verifies_against_its_own_versio
     p.rotate_node_key(0, fresh_key("rotate-old-attestation-new"));
     assert_eq!(p.current_version(), old_version + 1);
 
-    // The Node account no longer holds the key that signed, the snapshot does.
+    // The Member account no longer holds the key that signed, the snapshot does.
     assert_ne!(
         current_key_of(&p, &node),
         snapshot_key(&p, old_version, &node)
@@ -548,8 +545,8 @@ fn equivocation_after_rotations(rotations: usize) {
     let ix = p.slash_equivocation_ix(&reporter.pubkey(), evidence);
     p.env.send_ok(&[ix], &[&reporter]);
 
-    let node: Node = p.env.get(&guilty_pda);
-    assert_eq!(node.status, NodeStatus::Tombstoned);
+    let node: Member = p.env.get(&guilty_pda);
+    assert_eq!(node.status, MemberStatus::Tombstoned);
     assert!(!p
         .env
         .registry(p.current_version())
@@ -600,7 +597,10 @@ fn evidence_against_a_superseded_version_can_be_filed_for_one_window_after_its_g
     p.env.warp_to(grace + WINDOW_SECONDS - 1);
     let ix = p.slash_equivocation_ix(&reporter.pubkey(), evidence);
     p.env.send_ok(&[ix], &[&reporter]);
-    assert_eq!(p.env.get::<Node>(&guilty).status, NodeStatus::Tombstoned);
+    assert_eq!(
+        p.env.get::<Member>(&guilty).status,
+        MemberStatus::Tombstoned
+    );
 }
 
 #[test]
@@ -612,7 +612,7 @@ fn evidence_against_a_superseded_version_expires_one_window_after_its_grace() {
     let ix = p.slash_equivocation_ix(&reporter.pubkey(), evidence);
     let failed = p.env.send_err(&[ix], &[&reporter]);
     assert_molpha_error(&failed, MolphaError::EvidenceExpired);
-    assert_eq!(p.env.get::<Node>(&guilty).status, NodeStatus::Active);
+    assert_eq!(p.env.get::<Member>(&guilty).status, MemberStatus::Active);
 }
 
 #[test]
@@ -627,7 +627,7 @@ fn a_frozen_node_rejoins_with_the_key_it_holds_now() {
 
     p.rotate_node_key(index, new_key.clone());
     p.freeze_via_inactivity(&gateway, &node);
-    assert_eq!(p.env.get::<Node>(&node).status, NodeStatus::Frozen);
+    assert_eq!(p.env.get::<Member>(&node).status, MemberStatus::Frozen);
 
     p.env.advance_seconds(86_400 + 1);
     let stranger = p.env.keypair();

@@ -26,7 +26,7 @@ const NODE_ID_PREFIX = Buffer.from("MOLPHA_NODE_ID_V1");
 const PROTOCOL_CONFIG_SEED = Buffer.from("molpha_config");
 const REGISTRY_STATE_SEED = Buffer.from("molpha_registry");
 const REGISTRY_SEED = Buffer.from("molpha_registry");
-const NODE_SEED = Buffer.from("molpha_node");
+const MEMBER_SEED = Buffer.from("molpha_member");
 const OWNER_SOL_LAMPORTS = LAMPORTS_PER_SOL;
 const DEPOSIT_BUFFER_BPS = 11000;
 // Bits 0..63 of a signers bitmap are nodes; bits 64..255 are provider signers.
@@ -49,11 +49,11 @@ function findProtocolConfigPda(programId) {
   return PublicKey.findProgramAddressSync([PROTOCOL_CONFIG_SEED], programId)[0];
 }
 
-function findNodePda(programId, nodeOwner) {
-  return PublicKey.findProgramAddressSync(
-    [NODE_SEED, nodeOwner.toBuffer()],
-    programId,
-  )[0];
+/** The account of the registry member (a node, a provider or the Molpha signer) with id `id`. */
+function findMemberPda(programId, id) {
+  const idBytes = Buffer.alloc(4);
+  idBytes.writeUInt32LE(id);
+  return PublicKey.findProgramAddressSync([MEMBER_SEED, idBytes], programId)[0];
 }
 
 function findRegistryStatePda(programId) {
@@ -65,13 +65,6 @@ function findRegistryPda(programId, version) {
   versionBytes.writeUInt32LE(version);
   return PublicKey.findProgramAddressSync(
     [REGISTRY_SEED, versionBytes],
-    programId,
-  )[0];
-}
-
-function findAdmissionPolicyPda(programId) {
-  return PublicKey.findProgramAddressSync(
-    [Buffer.from("molpha_admission")],
     programId,
   )[0];
 }
@@ -237,7 +230,6 @@ function prepareLoadedNodes(manifest, programId, limit) {
     const secpPrivateKey = secpPrivateKeyFromNodeRecord(record);
     const registrationSalt = registrationSaltFromNodeRecord(record);
     const nodeId = nodeIdFromRecord(record);
-    const nodePda = findNodePda(programId, solanaOwner.publicKey);
     return {
       record: { ...record },
       solanaOwner,
@@ -245,7 +237,6 @@ function prepareLoadedNodes(manifest, programId, limit) {
       secpPrivateKey,
       registrationSalt,
       nodeId,
-      nodePda,
     };
   });
 }
@@ -264,7 +255,6 @@ function generateFreshNodes(programId, startIndex, count) {
       secpCompressed,
       registrationSalt,
     );
-    const nodePda = findNodePda(programId, solanaOwner.publicKey);
 
     items.push({
       record: {
@@ -276,7 +266,6 @@ function generateFreshNodes(programId, startIndex, count) {
         solana: solanaKeypairRecord(solanaOwner),
         evm: evmKeypairRecord(evm),
         onChain: {
-          nodePda: nodePda.toBase58(),
           nodeOwner: solanaOwner.publicKey.toBase58(),
         },
         registration: null,
@@ -286,15 +275,31 @@ function generateFreshNodes(programId, startIndex, count) {
       secpPrivateKey,
       registrationSalt,
       nodeId,
-      nodePda,
     });
   }
   return items;
 }
 
-async function isNodeRegisteredOnChain(connection, nodePda) {
-  const info = await connection.getAccountInfo(nodePda);
-  return info !== null;
+/** Every node member registered so far, as `{ address, id, member }`. */
+async function loadNodeMembers(program) {
+  const state = await program.account.registryState.fetch(
+    findRegistryStatePda(program.programId),
+  );
+  const nodes = [];
+  // `getMultipleAccounts` takes at most 100 addresses.
+  for (let start = 0; start < Number(state.nextMemberId); start += 100) {
+    const ids = Array.from(
+      { length: Math.min(100, Number(state.nextMemberId) - start) },
+      (_, i) => start + i,
+    );
+    const addresses = ids.map((id) => findMemberPda(program.programId, id));
+    const members = await program.account.member.fetchMultiple(addresses);
+    members.forEach((member, i) => {
+      if (member?.kind.node)
+        nodes.push({ address: addresses[i], id: ids[i], member });
+    });
+  }
+  return nodes;
 }
 
 async function ensureOwnerFunded(
@@ -384,17 +389,16 @@ module.exports = {
   DEPOSIT_BUFFER_BPS,
   deriveNodeId,
   findProtocolConfigPda,
-  findNodePda,
+  findMemberPda,
   findRegistryStatePda,
   findRegistryPda,
-  findAdmissionPolicyPda,
   findNodeDepositVault,
   writeOutput,
   loadManifestFromFile,
   prepareLoadedNodes,
   generateFreshNodes,
   requireNodeEndpoint,
-  isNodeRegisteredOnChain,
+  loadNodeMembers,
   ensureOwnerFunded,
   printUsage,
 };

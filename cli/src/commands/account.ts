@@ -12,14 +12,13 @@ import {
   findEpochPda,
   findFeedPda,
   findGatewayPda,
-  findNodePda,
+  findMemberPda,
   findPlanPda,
   findProtocolConfigPda,
   findPunishmentCasePda,
   findRegistryPda,
   findRegistryStatePda,
   findKeyXClaimPda,
-  findProviderPda,
   findSubscriptionPda,
   findTicketMarkerPda,
 } from "../lib/pdas";
@@ -111,19 +110,21 @@ export function registerAccountCommands(program: Command): void {
     });
 
   account
-    .command("node")
-    .description("Fetch a permanent owner-keyed node account")
-    .option("--address <pubkey>", "node account address")
-    .option("--owner <pubkey>", "node owner")
+    .command("member")
+    .description(
+      "Fetch a registry member (a node, a provider or the Molpha signer) by id or address",
+    )
+    .option("--address <pubkey>", "member account address")
+    .option("--id <number>", "member id; the Molpha signer is 0")
     .action(async (options, command: Command) => {
       const ctx = await getCliContext(command);
       const address =
         options.address ??
-        findNodePda(
+        findMemberPda(
           ctx.programId,
-          parsePublicKey(requireValue(options.owner, "Missing --owner")),
+          parseInteger(requireValue(options.id, "Missing --id"), "id"),
         )[0].toBase58();
-      await printNamedAccount(command, "node", address);
+      await printNamedAccount(command, "member", address);
     });
 
   account
@@ -293,22 +294,6 @@ export function registerAccountCommands(program: Command): void {
           hexToBytes(key, key.replace(/^0x/, "").length / 2, "secp pubkey"),
         )[0].toBase58();
       await printNamedAccount(command, "keyXClaim", address);
-    });
-
-  account
-    .command("provider")
-    .description("Fetch a provider signer by id or address")
-    .option("--address <pubkey>", "provider address")
-    .option("--id <number>", "stable provider id")
-    .action(async (options, command: Command) => {
-      const ctx = await getCliContext(command);
-      const address =
-        options.address ??
-        findProviderPda(
-          ctx.programId,
-          parseInteger(requireValue(options.id, "Missing --id"), "id"),
-        )[0].toBase58();
-      await printNamedAccount(command, "provider", address);
     });
 
   account

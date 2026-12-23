@@ -1,7 +1,7 @@
 use anchor_lang::prelude::*;
 
-/// Permanent reservation for the x coordinate of a secp256k1 signing key, held by the node or
-/// provider the key belongs to.
+/// Permanent reservation for the x coordinate of a secp256k1 signing key, held by the
+/// member the key belongs to.
 ///
 /// PDA `["molpha_key_x", x]`. The claim is on `x` alone, so a key and its negation (same `x`,
 /// other parity) are one key: a duplicate or negated key is refused at registration, in O(1). A
@@ -9,7 +9,7 @@ use anchor_lang::prelude::*;
 #[account]
 #[derive(InitSpace)]
 pub struct KeyXClaim {
-    /// The `Node` or `Provider` PDA that holds the key.
+    /// The `Member` PDA that holds the key.
     pub owner: Pubkey,
     pub bump: u8,
 }

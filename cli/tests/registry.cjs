@@ -107,7 +107,6 @@ test("whatever is already allocated for the next version counts", () => {
 
 test("the admission delay in force follows the program: a lower one applies only once due", () => {
   const { admissionDelayAt } = require("../dist/lib/registry");
-  assert.equal(admissionDelayAt(null, 100), 0);
   const policy = (delaySeconds, nextDelaySeconds, nextEffectiveAt) => ({
     delaySeconds,
     nextDelaySeconds,

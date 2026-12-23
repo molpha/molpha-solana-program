@@ -3,7 +3,7 @@
 use anchor_lang::prelude::Pubkey;
 use molpha::error::MolphaError;
 use molpha::events::{EpochClosed, EpochRewardCredited, RewardsClaimed};
-use molpha::state::{Node, NodeStatus};
+use molpha::state::{Member, MemberStatus};
 use molpha_tests::env::{assert_molpha_error, events, only_event};
 use molpha_tests::pda;
 use molpha_tests::scenario::Protocol;
@@ -23,7 +23,7 @@ fn setup(min_samples: u16) -> (Protocol, Keypair) {
 }
 
 fn claimable(p: &Protocol, node: &Pubkey) -> u64 {
-    p.env.get::<Node>(node).claimable_rewards
+    p.env.get::<Member>(node).claimable_rewards
 }
 
 /// Submit one ticket per signer set, each on its own source.
@@ -205,7 +205,7 @@ fn a_tombstoned_node_forfeits_its_share_to_a_later_pool() {
     submit_rounds(&mut p, &gateway, &[missing; 3]);
     p.finalize_epoch(0);
     let victim = p.nodes[0].pda;
-    p.overwrite_node(&victim, |node| node.status = NodeStatus::Tombstoned);
+    p.overwrite_node(&victim, |node| node.status = MemberStatus::Tombstoned);
 
     let slots = p.creditable_slots(0);
     let meta = p.env.send_ok(&[p.credit_epoch_rewards_ix(0, &slots)], &[]);

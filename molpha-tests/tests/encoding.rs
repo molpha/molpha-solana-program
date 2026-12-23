@@ -5,11 +5,11 @@
 //! or decode off-chain, so a failure means a breaking change that should be a deliberate one.
 
 use anchor_lang::prelude::Pubkey;
-use anchor_lang::{AnchorDeserialize, AnchorSerialize, Discriminator, InstructionData, Space};
+use anchor_lang::{AnchorSerialize, Discriminator, InstructionData, Space};
 use molpha::instructions::{InitializeArgs, SubmitAttestationArgs, UpdateConfigArgs};
 use molpha::state::{
-    EpochState, Feed, FeedValueKind, InactivityEvidence, Node, NodeStatus, Offence, OffenceKind,
-    TicketMarker,
+    EpochState, Feed, FeedValueKind, InactivityEvidence, Member, MemberKind, MemberStatus, Offence,
+    OffenceKind, TicketMarker,
 };
 use molpha_verifier::payload::{Attestation, AttestationPayload, SchnorrSignature};
 use molpha_verifier::CoalitionKey;
@@ -243,70 +243,52 @@ fn rotate_node_key_args_wire_format_is_pinned() {
     assert_eq!(data[8..], bytes[..]);
 }
 
+/// Off-chain clients read `Member` by offset. Every field is at a fixed one.
 #[test]
-fn permanent_node_roundtrips() {
-    let account = Node {
+fn member_layout_is_pinned() {
+    assert_eq!(Member::SPACE, 206);
+    let member = Member {
+        id: 0x0a0b_0c0d,
+        kind: MemberKind::MolphaSigner,
+        status: MemberStatus::Pending,
+        slot: 0x51,
+        bump: 0x77,
         authority: Pubkey::new_from_array([0xaa; 32]),
-        secp256k1_pubkey_x: [0x11; 32],
-        secp256k1_pubkey_y: [0x22; 32],
-        status: NodeStatus::Active,
-        ip: [127, 0, 0, 1],
-        port: 8080,
-        locked_amount: 100,
-        claimable_rewards: 9,
-        registered_at: 1,
-        withdrawable_slot: 0,
-        frozen_until: 0,
-        bump: 7,
-        key_rotated_at: 0,
-    };
-    let mut body = Vec::new();
-    account.serialize(&mut body).unwrap();
-    assert_eq!(body.len(), Node::INIT_SPACE);
-
-    let mut data = [0u8; Node::SPACE];
-    data[..8].copy_from_slice(Node::DISCRIMINATOR);
-    data[8..].copy_from_slice(&body);
-    let decoded = Node::deserialize(&mut &data[8..]).unwrap();
-    assert_eq!(decoded.authority, account.authority);
-    assert_eq!(decoded.secp256k1_pubkey_x, account.secp256k1_pubkey_x);
-    assert_eq!(decoded.claimable_rewards, account.claimable_rewards);
-    assert_eq!(decoded.frozen_until, account.frozen_until);
-}
-
-/// `Node` is no longer read by the verifier; off-chain clients still read it by offset, and the
-/// rotation timestamp is its last field so every earlier offset is unchanged.
-#[test]
-fn node_layout_is_pinned() {
-    assert_eq!(Node::SPACE, 160);
-    let node = Node {
-        authority: Pubkey::new_from_array([0xaa; 32]),
-        secp256k1_pubkey_x: [0x11; 32],
-        secp256k1_pubkey_y: [0x22; 32],
-        status: NodeStatus::Frozen,
+        x: [0x11; 32],
+        y: [0x22; 32],
         ip: [1, 2, 3, 4],
         port: 0x0506,
-        locked_amount: 0,
-        claimable_rewards: 0,
-        registered_at: 0,
-        withdrawable_slot: 0,
-        frozen_until: 0,
-        bump: 0x77,
-        key_rotated_at: 0x0102_0304_0506_0708,
+        p2p_key: [0x33; 32],
+        registered_at: 0x0101_0101_0101_0102,
+        matures_at: 0x0201_0101_0101_0103,
+        key_rotated_at: 0x0301_0101_0101_0104,
+        locked_amount: 0x0401_0101_0101_0105,
+        claimable_rewards: 0x0501_0101_0101_0106,
+        withdrawable_slot: 0x0601_0101_0101_0107,
+        frozen_until: 0x0701_0101_0101_0108,
     };
-    let mut body = Vec::new();
-    node.serialize(&mut body).unwrap();
-    assert_eq!(body[..32], [0xaa; 32]);
-    assert_eq!(body[32..64], [0x11; 32]);
-    assert_eq!(body[64..96], [0x22; 32]);
-    assert_eq!(body[96], NodeStatus::Frozen as u8);
-    assert_eq!(body[97..101], [1, 2, 3, 4]);
-    assert_eq!(body[101..103], 0x0506u16.to_le_bytes());
-    assert_eq!(body[body.len() - 9], 0x77);
-    assert_eq!(
-        body[body.len() - 8..],
-        0x0102_0304_0506_0708i64.to_le_bytes()
-    );
+    let mut data = Member::DISCRIMINATOR.to_vec();
+    member.serialize(&mut data).unwrap();
+    assert_eq!(data.len(), Member::SPACE);
+    assert_eq!(data[8..12], member.id.to_le_bytes());
+    assert_eq!(data[12..16], [2, 4, 0x51, 0x77]);
+    assert_eq!(data[16..48], [0xaa; 32]);
+    assert_eq!(data[48..80], [0x11; 32]);
+    assert_eq!(data[80..112], [0x22; 32]);
+    assert_eq!(data[112..116], [1, 2, 3, 4]);
+    assert_eq!(data[116..118], member.port.to_le_bytes());
+    assert_eq!(data[118..150], [0x33; 32]);
+    assert_eq!(data[150..158], member.registered_at.to_le_bytes());
+    assert_eq!(data[158..166], member.matures_at.to_le_bytes());
+    assert_eq!(data[166..174], member.key_rotated_at.to_le_bytes());
+    assert_eq!(data[174..182], member.locked_amount.to_le_bytes());
+    assert_eq!(data[182..190], member.claimable_rewards.to_le_bytes());
+    assert_eq!(data[190..198], member.withdrawable_slot.to_le_bytes());
+    assert_eq!(data[198..206], member.frozen_until.to_le_bytes());
+    // The seed is the id.
+    let (address, _) =
+        Pubkey::find_program_address(&[b"molpha_member", &member.id.to_le_bytes()], &molpha::ID);
+    assert_eq!(Member::find_address(member.id).0, address);
 }
 
 /// The shared verifier reads signer keys out of the `Registry` account by offset: a 72-byte header

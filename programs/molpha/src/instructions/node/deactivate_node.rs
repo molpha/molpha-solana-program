@@ -4,123 +4,72 @@ use crate::{
     error::MolphaError,
     events::{NodeDeactivated, ProviderEjected, RegistryUpdated, RegistryVersionReason},
     state::{
-        Node, NodeStatus, ProtocolConfig, Provider, ProviderStatus, Registry, RegistryRef,
-        RegistryState, RegistryTransition,
+        Member, MemberKind, MemberStatus, ProtocolConfig, Registry, RegistryRef, RegistryState,
+        RegistryTransition,
     },
 };
 
 /// A node or a provider leaves the registry by its own decision; a node can also leave by
-/// evidence (`slash_offence`). The protocol authority cannot remove anyone.
-///
-/// Pass exactly one of `node` and `provider`. For a node, `node_owner` is its owner and must be
-/// the signer. For a provider, `node_owner` is unused (any key) and the signer must be the
-/// provider authority.
-///
-/// `Removed` is terminal for a provider: its id is not reused.
-pub fn deactivate_node(ctx: Context<DeactivateNode>, node_owner: Pubkey) -> Result<()> {
-    match (&ctx.accounts.node, &ctx.accounts.provider) {
-        (Some(_), None) => deactivate_node_member(ctx, node_owner),
-        (None, Some(_)) => eject_provider_member(ctx),
-        _ => err!(MolphaError::ExactlyOneMember),
-    }
-}
-
-fn deactivate_node_member(ctx: Context<DeactivateNode>, node_owner: Pubkey) -> Result<()> {
-    require!(
-        ctx.accounts.authority.key() == node_owner,
-        MolphaError::UnauthorizedNodeAuthority
-    );
-    let node = ctx.accounts.node.as_ref().unwrap();
-    require!(
-        node.status == NodeStatus::Active,
-        MolphaError::NodeNotActive
-    );
-    let node_key = node.key();
-
+/// evidence (`slash_offence`). The protocol authority cannot remove anyone, and the Molpha signer
+/// cannot leave. Terminal: the id and the key are not reused.
+pub fn deactivate_node(ctx: Context<DeactivateNode>) -> Result<()> {
     let clock = Clock::get()?;
-    let grace_active_until = ctx
-        .accounts
-        .protocol_config
-        .get_grace_active_until(clock.unix_timestamp)?;
-    ctx.accounts.registry_state.remove_node(
+    let now = clock.unix_timestamp;
+    let accounts = ctx.accounts;
+    accounts.registry_state.remove_member(
         &RegistryTransition {
-            current: &ctx.accounts.current_registry,
-            next: &ctx.accounts.new_registry,
-            payer: &ctx.accounts.authority,
-            system_program: &ctx.accounts.system_program,
-            grace_active_until,
-            min_signatures: ctx.accounts.protocol_config.min_signers,
-            now: clock.unix_timestamp,
-            bump: ctx.bumps.new_registry,
-        },
-        node_key,
-    )?;
-
-    let cooldown = ctx.accounts.protocol_config.withdrawal_cooldown_slots;
-    let node = ctx.accounts.node.as_mut().unwrap();
-    node.status = NodeStatus::Deactivated;
-    node.withdrawable_slot = clock.slot.saturating_add(cooldown);
-
-    emit!(NodeDeactivated {
-        node: node.key(),
-        node_authority: node.authority,
-        new_registry_version: ctx.accounts.registry_state.current_version,
-        deactivated_at: clock.unix_timestamp,
-    });
-
-    Ok(())
-}
-
-fn eject_provider_member(ctx: Context<DeactivateNode>) -> Result<()> {
-    let now = Clock::get()?.unix_timestamp;
-    let provider = ctx.accounts.provider.as_ref().unwrap();
-    let provider_key = provider.key();
-    require!(
-        provider.status == ProviderStatus::Active,
-        MolphaError::ProviderRemoved
-    );
-
-    let grace_active_until = ctx.accounts.protocol_config.get_grace_active_until(now)?;
-    ctx.accounts.registry_state.remove_provider(
-        &RegistryTransition {
-            current: &ctx.accounts.current_registry,
-            next: &ctx.accounts.new_registry,
-            payer: &ctx.accounts.authority,
-            system_program: &ctx.accounts.system_program,
-            grace_active_until,
-            min_signatures: ctx.accounts.protocol_config.min_signers,
+            current: &accounts.current_registry,
+            next: &accounts.new_registry,
+            payer: &accounts.authority,
+            system_program: &accounts.system_program,
+            grace_active_until: accounts.protocol_config.get_grace_active_until(now)?,
+            min_signatures: accounts.protocol_config.min_signers,
             now,
             bump: ctx.bumps.new_registry,
         },
-        provider_key,
+        accounts.member.key(),
     )?;
-    let registry = RegistryRef::load(&ctx.accounts.new_registry)?;
+    let registry_version = accounts.registry_state.current_version;
+
+    let member = &mut accounts.member;
+    member.status = MemberStatus::Deactivated;
+    member.withdrawable_slot = clock
+        .slot
+        .saturating_add(accounts.protocol_config.withdrawal_cooldown_slots);
+
+    if member.kind == MemberKind::Node {
+        emit!(NodeDeactivated {
+            node: member.key(),
+            node_authority: member.authority,
+            new_registry_version: registry_version,
+            deactivated_at: now,
+        });
+        return Ok(());
+    }
+
+    let registry = RegistryRef::load(&accounts.new_registry)?;
     emit!(RegistryUpdated {
-        new_version: ctx.accounts.registry_state.current_version,
+        new_version: registry_version,
         node_count: u16::from(registry.node_count),
         redundancy_buffer: registry.redundancy_buffer,
         reason: RegistryVersionReason::ProviderEjected,
         updated_at: now,
         provider_count: u16::from(registry.provider_count),
     });
-
-    let provider = ctx.accounts.provider.as_mut().unwrap();
-    provider.status = ProviderStatus::Removed;
     emit!(ProviderEjected {
-        provider: provider_key,
-        id: provider.id,
-        authority: provider.authority,
-        slot: provider.slot,
-        registry_version: ctx.accounts.registry_state.current_version,
+        provider: member.key(),
+        id: member.id,
+        authority: member.authority,
+        slot: member.slot,
+        registry_version,
         ejected_at: now,
     });
     Ok(())
 }
 
 #[derive(Accounts)]
-#[instruction(node_owner: Pubkey)]
 pub struct DeactivateNode<'info> {
-    /// The node owner, or the provider authority. Pays for the new registry version.
+    /// The member's authority. Pays for the new registry version.
     #[account(mut)]
     pub authority: Signer<'info>,
 
@@ -153,22 +102,15 @@ pub struct DeactivateNode<'info> {
     )]
     pub new_registry: UncheckedAccount<'info>,
 
-    /// The node to deactivate; omit it when a provider leaves.
-    #[account(
-        mut,
-        seeds = [Node::SEED_PREFIX, node_owner.as_ref()],
-        bump = node.bump,
-    )]
-    pub node: Option<Box<Account<'info, Node>>>,
-
-    /// The provider to eject; omit it when a node leaves.
+    /// The member that leaves.
     #[account(
         mut,
         has_one = authority @ MolphaError::UnauthorizedNodeAuthority,
-        seeds = [Provider::SEED_PREFIX, provider.id.to_le_bytes().as_ref()],
-        bump = provider.bump,
+        constraint = member.status == MemberStatus::Active @ MolphaError::NodeNotActive,
+        seeds = [Member::SEED_PREFIX, member.id.to_le_bytes().as_ref()],
+        bump = member.bump,
     )]
-    pub provider: Option<Box<Account<'info, Provider>>>,
+    pub member: Box<Account<'info, Member>>,
 
     pub system_program: Program<'info, System>,
 }

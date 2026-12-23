@@ -4,7 +4,8 @@ use anchor_lang::prelude::Pubkey;
 use molpha::error::MolphaError;
 use molpha::events::{NodePunished, OffenceProven};
 use molpha::state::{
-    EquivocationEvidence, Evidence, MembershipAction, Node, NodeStatus, OffenceKind, PunishmentCase,
+    EquivocationEvidence, Evidence, Member, MemberStatus, MembershipAction, OffenceKind,
+    PunishmentCase,
 };
 use molpha_tests::crypto;
 use molpha_tests::env::{assert_anchor_error, assert_molpha_error, events, only_event};
@@ -27,7 +28,7 @@ struct Case {
 }
 
 fn duty() -> Duty {
-    Duty::new(NODE_COUNT as u32, SIGS)
+    Duty::new(NODE_COUNT as u32 + 1, SIGS)
 }
 
 /// Two overlapping coalitions signing different values for the same duty.
@@ -105,8 +106,8 @@ fn a_proven_equivocation_slashes_tombstones_and_evicts_exactly_the_intersection(
         MembershipAction::Tombstone
     );
     for node in &guilty {
-        let account: Node = case.p.env.get(node);
-        assert_eq!(account.status, NodeStatus::Tombstoned);
+        let account: Member = case.p.env.get(node);
+        assert_eq!(account.status, MemberStatus::Tombstoned);
         assert_eq!(account.locked_amount, 0);
         assert_eq!(account.claimable_rewards, 0);
         assert_eq!(
@@ -119,14 +120,14 @@ fn a_proven_equivocation_slashes_tombstones_and_evicts_exactly_the_intersection(
     }
     // Everyone else is untouched, including the non-overlapping signers.
     for node in &innocent {
-        let account: Node = case.p.env.get(node);
-        assert_eq!(account.status, NodeStatus::Active);
+        let account: Member = case.p.env.get(node);
+        assert_eq!(account.status, MemberStatus::Active);
         assert_eq!(account.locked_amount, locked_each);
     }
 
     // The guilty are evicted into a fresh snapshot; the evidence snapshot is untouched.
     let after = case.p.env.registry(new_version);
-    assert_eq!(after.live_slots().len(), NODE_COUNT - guilty.len());
+    assert_eq!(after.live_nodes().len(), NODE_COUNT - guilty.len());
     for node in &guilty {
         assert!(!after.nodes.contains(node));
     }
@@ -152,7 +153,7 @@ fn a_proven_equivocation_slashes_tombstones_and_evicts_exactly_the_intersection(
     assert_eq!(case.p.node_deposit_balance(), innocent_total);
     assert_eq!(case.p.total_locked_deposits(), innocent_total);
     for node in &innocent {
-        assert_eq!(case.p.env.get::<Node>(node).locked_amount, locked_each);
+        assert_eq!(case.p.env.get::<Member>(node).locked_amount, locked_each);
     }
     case.p.assert_solvent();
 
@@ -183,7 +184,7 @@ fn a_proven_equivocation_slashes_tombstones_and_evicts_exactly_the_intersection(
     assert_eq!(punished.len(), guilty.len());
     for event in punished {
         assert_eq!(event.offence, OffenceKind::Equivocation);
-        assert_eq!(event.new_status, NodeStatus::Tombstoned);
+        assert_eq!(event.new_status, MemberStatus::Tombstoned);
         assert_eq!(event.slashed_locked, locked_each);
     }
 
@@ -296,7 +297,7 @@ fn an_attestation_whose_signature_does_not_verify_proves_nothing() {
     assert_molpha_error(&failed, MolphaError::InvalidAggregateSignature);
 
     for node in case.p.node_pdas() {
-        assert_eq!(case.p.env.get::<Node>(&node).status, NodeStatus::Active);
+        assert_eq!(case.p.env.get::<Member>(&node).status, MemberStatus::Active);
     }
 }
 
@@ -314,7 +315,7 @@ fn a_wrong_coalition_key_fails_the_filing_without_punishing_anyone() {
     let failed = case.p.env.send_err(&[ix], &[&reporter]);
     assert_molpha_error(&failed, MolphaError::InvalidCoalitionKey);
     for node in case.p.node_pdas() {
-        assert_eq!(case.p.env.get::<Node>(&node).status, NodeStatus::Active);
+        assert_eq!(case.p.env.get::<Member>(&node).status, MemberStatus::Active);
     }
 }
 
@@ -397,12 +398,8 @@ fn attestations_for_different_duties_are_not_equivocation() {
 fn attestations_from_different_registry_versions_are_refused() {
     let mut case = case();
     let reporter = case.reporter.insecure_clone();
-    let authority = case.p.authority.insecure_clone();
-    let next = case.p.current_version() + 1;
-    let ix = case
-        .p
-        .update_registry_policy_ix(&authority.pubkey(), next, 4);
-    case.p.env.send_ok(&[ix], &[&authority]);
+    case.p.register_nodes("equivocation-next-version", 1);
+    let next = case.p.current_version();
 
     let b = case.p.sign_duty(
         Duty::new(next, SIGS)
@@ -487,7 +484,7 @@ fn a_node_can_be_punished_again_after_surviving_an_earlier_punishment() {
     // leaves a node alive.
     let victim = guilty[0];
     case.p.overwrite_node(&victim, |node| {
-        node.status = NodeStatus::Active;
+        node.status = MemberStatus::Active;
         node.locked_amount = locked_each / 2;
     });
     case.p.fund_usdc(&pda::registry_state(), locked_each / 2);
@@ -514,7 +511,7 @@ fn a_node_can_be_punished_again_after_surviving_an_earlier_punishment() {
     if guilty_2.contains(&victim) {
         let ix = case.p.slash_equivocation_ix(&reporter.pubkey(), args_2);
         case.p.env.send_ok(&[ix], &[&reporter]);
-        assert_eq!(case.p.env.get::<Node>(&victim).locked_amount, 0);
+        assert_eq!(case.p.env.get::<Member>(&victim).locked_amount, 0);
         assert!(case.p.node_deposit_balance() < vault_before);
     }
     case.p.assert_solvent();
@@ -533,7 +530,7 @@ fn punishment_releases_the_reward_liability_it_cancels() {
         .p
         .node_pdas()
         .into_iter()
-        .map(|node| (node, case.p.env.get::<Node>(&node).claimable_rewards))
+        .map(|node| (node, case.p.env.get::<Member>(&node).claimable_rewards))
         .collect();
     let liability_before = case.p.reward_liability();
     assert_eq!(
@@ -558,7 +555,7 @@ fn punishment_releases_the_reward_liability_it_cancels() {
 
     assert_eq!(case.p.reward_liability(), liability_before - guilty_credit);
     for node in &guilty {
-        assert_eq!(case.p.env.get::<Node>(node).claimable_rewards, 0);
+        assert_eq!(case.p.env.get::<Member>(node).claimable_rewards, 0);
     }
     assert!(case.p.config().protocol_reserved > reserved_before);
     case.p.assert_solvent();

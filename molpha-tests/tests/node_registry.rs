@@ -4,11 +4,9 @@
 
 use anchor_lang::prelude::Pubkey;
 use molpha::error::MolphaError;
-use molpha::events::{
-    NodeDeactivated, NodeEndpointUpdated, NodeRegistered, RegistryUpdated, RegistryVersionReason,
-};
-use molpha::instructions::{MemberEndpoint, RegisterNodeArgs};
-use molpha::state::{KeyXClaim, Node, NodeStatus, RegistryState};
+use molpha::events::{NodeDeactivated, NodeEndpointUpdated, NodeRegistered};
+use molpha::instructions::RegisterNodeArgs;
+use molpha::state::{KeyXClaim, Member, MemberEndpoint, MemberStatus};
 use molpha_tests::crypto::{self, NodeKey};
 use molpha_tests::env::{assert_anchor_error, assert_molpha_error, only_event};
 use molpha_tests::pda;
@@ -64,11 +62,11 @@ fn register_node_writes_identity_takes_the_deposit_and_appends_a_snapshot() {
     let ix = p.register_node_ix(&owner.pubkey(), &args, &authority.pubkey());
     let meta = p.env.send_ok(&[ix], &[&authority, &owner]);
 
-    let node: Node = p.env.get(&pda::node(&owner.pubkey()));
+    let node: Member = p.env.get(&p.node_pda(&owner.pubkey()));
     assert_eq!(node.authority, owner.pubkey());
-    assert_eq!(node.secp256k1_pubkey_x, key.x);
-    assert_eq!(node.secp256k1_pubkey_y, key.y);
-    assert_eq!(node.status, NodeStatus::Active);
+    assert_eq!(node.x, key.x);
+    assert_eq!(node.y, key.y);
+    assert_eq!(node.status, MemberStatus::Active);
     assert_eq!(node.ip, [127, 0, 0, 1]);
     assert_eq!(node.port, 7_777);
     assert_eq!(node.locked_amount, p.args.minimum_node_deposit);
@@ -79,7 +77,7 @@ fn register_node_writes_identity_takes_the_deposit_and_appends_a_snapshot() {
 
     // The key's x coordinate is permanently reserved for this node.
     let claim: KeyXClaim = p.env.get(&pda::key_x_claim(&key.x));
-    assert_eq!(claim.owner, pda::node(&owner.pubkey()));
+    assert_eq!(claim.owner, p.node_pda(&owner.pubkey()));
 
     // Deposit moved owner -> the node's own vault; the treasury never sees principal.
     assert_eq!(
@@ -96,22 +94,22 @@ fn register_node_writes_identity_takes_the_deposit_and_appends_a_snapshot() {
     assert_ne!(vault.owner, pda::protocol_config());
     assert_eq!(vault.mint, p.usdc_mint);
 
-    // A fresh snapshot holds the node; the genesis snapshot is untouched.
-    assert_eq!(p.current_version(), 1);
+    // A fresh snapshot holds the node; the one before it is untouched.
+    assert_eq!(p.current_version(), 2);
+    let v2 = p.env.registry(2);
+    assert_eq!(v2.version, 2);
+    assert_eq!(v2.node_count, 1);
+    assert_eq!(v2.node_table(), [p.node_pda(&owner.pubkey())]);
+    assert_eq!(v2.redundancy_buffer, p.args.redundancy_buffer);
     let v1 = p.env.registry(1);
-    assert_eq!(v1.version, 1);
-    assert_eq!(v1.node_count, 1);
-    assert_eq!(v1.nodes, vec![pda::node(&owner.pubkey())]);
-    assert_eq!(v1.redundancy_buffer, p.args.redundancy_buffer);
-    let v0 = p.env.registry(0);
-    assert_eq!(v0.node_count, 0);
+    assert_eq!(v1.node_count, 0);
 
     let registered: NodeRegistered = only_event(&meta);
     assert_eq!(registered.owner, owner.pubkey());
     assert_eq!(registered.index, 0);
-    assert_eq!(registered.registry_version, 1);
+    assert_eq!(registered.registry_version, 2);
     assert_eq!(registered.security_deposit, p.args.minimum_node_deposit);
-    assert_eq!(registered.node, pda::node(&owner.pubkey()));
+    assert_eq!(registered.node, p.node_pda(&owner.pubkey()));
 }
 
 #[test]
@@ -125,7 +123,7 @@ fn register_node_requires_the_protocol_authority() {
     let ix = p.register_node_ix(&owner.pubkey(), &args, &impostor.pubkey());
     let failed = p.env.send_err(&[ix], &[&impostor, &owner]);
     assert_anchor_error(&failed, anchor_lang::error::ErrorCode::ConstraintHasOne);
-    assert_eq!(p.current_version(), 0);
+    assert_eq!(p.current_version(), 1);
 }
 
 #[test]
@@ -146,7 +144,7 @@ fn register_node_rejects_an_unroutable_endpoint() {
     let failed = register(&mut p, &owner, &zero_port).unwrap_err();
     assert_molpha_error(&failed, MolphaError::InvalidNodeEndpoint);
 
-    assert_eq!(p.current_version(), 0);
+    assert_eq!(p.current_version(), 1);
 }
 
 #[test]
@@ -189,10 +187,10 @@ fn register_node_accepts_a_proof_of_possession_whose_reduction_needs_the_full_wi
     let args = p.register_node_args(&owner.pubkey(), &key, registration_salt, 8_010);
     register(&mut p, &owner, &args).expect("proof of possession verifies");
 
-    let node: Node = p.env.get(&pda::node(&owner.pubkey()));
-    assert_eq!(node.secp256k1_pubkey_x, key.x);
-    assert_eq!(node.secp256k1_pubkey_y, key.y);
-    assert_eq!(node.status, NodeStatus::Active);
+    let node: Member = p.env.get(&p.node_pda(&owner.pubkey()));
+    assert_eq!(node.x, key.x);
+    assert_eq!(node.y, key.y);
+    assert_eq!(node.status, MemberStatus::Active);
 }
 
 #[test]
@@ -271,29 +269,7 @@ fn a_secp256k1_key_can_only_ever_back_one_node() {
         "logs:\n{}",
         failed.meta.logs.join("\n")
     );
-    assert_eq!(p.current_version(), 1);
-}
-
-#[test]
-fn an_owner_can_only_back_one_node() {
-    let mut p = Protocol::start();
-    let keys = crypto::node_keys("register-owner-once", 2);
-    let owner = funded_owner(&mut p);
-
-    let args = p.register_node_args(&owner.pubkey(), &keys[0], salt(7), 8_001);
-    register(&mut p, &owner, &args).expect("first registration");
-
-    let args = p.register_node_args(&owner.pubkey(), &keys[1], salt(8), 8_002);
-    let failed = register(&mut p, &owner, &args).unwrap_err();
-    assert!(
-        failed
-            .meta
-            .logs
-            .iter()
-            .any(|l| l.contains("already in use")),
-        "logs:\n{}",
-        failed.meta.logs.join("\n")
-    );
+    assert_eq!(p.current_version(), 2);
 }
 
 #[test]
@@ -307,7 +283,7 @@ fn register_node_rejects_a_registry_version_that_is_not_the_next_one() {
         &owner.pubkey(),
         &args,
         &p.authority.pubkey(),
-        2, // current is 0, so 1 is the only legal successor
+        3, // current is 1, so 2 is the only legal successor
     );
     let failed = register_ix(&mut p, &owner, ix).unwrap_err();
     assert_anchor_error(&failed, anchor_lang::error::ErrorCode::ConstraintSeeds);
@@ -331,8 +307,8 @@ fn register_node_rejects_an_owner_who_cannot_cover_the_deposit() {
         "logs:\n{}",
         failed.meta.logs.join("\n")
     );
-    assert_eq!(p.current_version(), 0);
-    assert!(!p.env.account_exists(&pda::node(&owner.pubkey())));
+    assert_eq!(p.current_version(), 1);
+    assert!(!p.env.account_exists(&p.node_pda(&owner.pubkey())));
 }
 
 #[test]
@@ -340,12 +316,12 @@ fn registrations_append_in_order_and_keep_every_snapshot() {
     let mut p = Protocol::start();
     p.register_nodes("append-order", 4);
 
-    assert_eq!(p.current_version(), 4);
-    for version in 0..=4u32 {
+    assert_eq!(p.current_version(), 5);
+    for version in 1..=5u32 {
         let snapshot = p.env.registry(version);
+        let nodes = version as usize - 1;
         assert_eq!(snapshot.version, version);
-        assert_eq!(snapshot.node_count as u32, version);
-        assert_eq!(snapshot.nodes, p.node_pdas()[..version as usize].to_vec());
+        assert_eq!(snapshot.node_table(), &p.node_pdas()[..nodes]);
     }
 }
 
@@ -363,9 +339,9 @@ fn deactivate_node_by_its_owner_removes_it_and_starts_the_withdrawal_cooldown() 
     let ix = p.deactivate_node_ix(1, &owner.pubkey());
     let meta = p.env.send_ok(&[ix], &[&owner]);
 
-    let node: Node = p.env.get(&target);
+    let node: Member = p.env.get(&target);
     let slot = p.env.slot();
-    assert_eq!(node.status, NodeStatus::Deactivated);
+    assert_eq!(node.status, MemberStatus::Deactivated);
     assert_eq!(
         node.withdrawable_slot,
         slot.saturating_add(p.args.withdrawal_cooldown_slots)
@@ -374,23 +350,23 @@ fn deactivate_node_by_its_owner_removes_it_and_starts_the_withdrawal_cooldown() 
     assert_eq!(node.locked_amount, p.args.minimum_node_deposit);
 
     // Slots are stable: the removed node's slot is a hole and the last entry does not move.
-    let after = p.env.registry(4);
+    let after = p.env.registry(5);
     assert_eq!(after.node_count, 3);
     assert_eq!(
-        after.nodes,
-        vec![p.nodes[0].pda, Pubkey::default(), p.nodes[2].pda]
+        after.node_table(),
+        [p.nodes[0].pda, Pubkey::default(), p.nodes[2].pda]
     );
     assert!(!after.nodes.contains(&target));
-    assert_eq!(after.live_slots(), vec![0, 2]);
+    assert_eq!(after.live_nodes(), vec![0, 2]);
 
     // The snapshot the node was in is still intact.
-    let before = p.env.registry(3);
+    let before = p.env.registry(4);
     assert_eq!(before.node_count, 3);
     assert!(before.nodes.contains(&target));
 
     let event: NodeDeactivated = only_event(&meta);
     assert_eq!(event.node, target);
-    assert_eq!(event.new_registry_version, 4);
+    assert_eq!(event.new_registry_version, 5);
 }
 
 /// The protocol authority has no lane that removes a node: only the node's own owner does, or
@@ -407,8 +383,8 @@ fn the_protocol_authority_cannot_deactivate_a_node() {
     assert_molpha_error(&failed, MolphaError::UnauthorizedNodeAuthority);
 
     assert_eq!(
-        p.env.get::<Node>(&p.nodes[0].pda).status,
-        NodeStatus::Active
+        p.env.get::<Member>(&p.nodes[0].pda).status,
+        MemberStatus::Active
     );
     assert_eq!(p.current_version(), version);
 }
@@ -423,8 +399,8 @@ fn deactivate_node_rejects_an_unrelated_caller() {
     let failed = p.env.send_err(&[ix], &[&stranger]);
     assert_molpha_error(&failed, MolphaError::UnauthorizedNodeAuthority);
     assert_eq!(
-        p.env.get::<Node>(&p.nodes[0].pda).status,
-        NodeStatus::Active
+        p.env.get::<Member>(&p.nodes[0].pda).status,
+        MemberStatus::Active
     );
 }
 
@@ -456,7 +432,7 @@ fn update_node_endpoint_rewrites_ip_and_port_for_the_operator() {
     let ix = p.update_node_endpoint_ix(&owner.pubkey(), [203, 0, 113, 5], 4_242);
     let meta = p.env.send_ok(&[ix], &[&owner]);
 
-    let node: Node = p.env.get(&p.nodes[0].pda);
+    let node: Member = p.env.get(&p.nodes[0].pda);
     assert_eq!(node.ip, [203, 0, 113, 5]);
     assert_eq!(node.port, 4_242);
 
@@ -513,63 +489,16 @@ fn update_node_endpoint_rejects_a_deactivated_node() {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn update_registry_policy_carries_membership_into_a_new_snapshot() {
-    let mut p = Protocol::start();
-    p.register_nodes("policy", 3);
-    let before = p.env.registry(3);
-    let authority = p.authority.insecure_clone();
-
-    let ix = p.update_registry_policy_ix(&authority.pubkey(), 4, 5);
-    let meta = p.env.send_ok(&[ix], &[&authority]);
-
-    let after = p.env.registry(4);
-    assert_eq!(after.version, 4);
-    assert_eq!(after.node_count, before.node_count);
-    assert_eq!(after.nodes, before.nodes);
-    assert_eq!(after.redundancy_buffer, 5);
-    assert_eq!(
-        p.env.registry(3).redundancy_buffer,
-        p.args.redundancy_buffer,
-        "the previous snapshot keeps its own policy"
-    );
-    assert_eq!(
-        p.env
-            .get::<RegistryState>(&pda::registry_state())
-            .current_version,
-        4
-    );
-
-    let state: RegistryState = p.env.get(&pda::registry_state());
-    let event: RegistryUpdated = only_event(&meta);
-    assert_eq!(event.new_version, state.current_version);
-    assert_ne!(event.new_version, state.next_version);
-    assert_eq!(event.node_count, before.node_count);
-    assert_eq!(event.redundancy_buffer, 5);
-    assert!(matches!(event.reason, RegistryVersionReason::PolicyChanged));
-}
-
-#[test]
 fn update_registry_policy_rejects_a_no_op_change() {
     let mut p = Protocol::start();
     p.register_nodes("policy-noop", 1);
     let authority = p.authority.insecure_clone();
     let buffer = p.args.redundancy_buffer;
 
-    let ix = p.update_registry_policy_ix(&authority.pubkey(), 2, buffer);
+    let ix = p.update_registry_policy_ix(&authority.pubkey(), buffer);
     let failed = p.env.send_err(&[ix], &[&authority]);
     assert_molpha_error(&failed, MolphaError::RegistryPolicyUnchanged);
-    assert_eq!(p.current_version(), 1);
-}
-
-#[test]
-fn update_registry_policy_rejects_a_version_that_is_not_the_next_one() {
-    let mut p = Protocol::start();
-    p.register_nodes("policy-version", 1);
-    let authority = p.authority.insecure_clone();
-
-    let ix = p.update_registry_policy_ix(&authority.pubkey(), 5, 9);
-    let failed = p.env.send_err(&[ix], &[&authority]);
-    assert_anchor_error(&failed, anchor_lang::error::ErrorCode::ConstraintSeeds);
+    assert_eq!(p.current_version(), 2);
 }
 
 #[test]
@@ -578,7 +507,7 @@ fn update_registry_policy_rejects_a_caller_that_is_not_the_authority() {
     p.register_nodes("policy-auth", 1);
     let impostor = p.env.keypair();
 
-    let ix = p.update_registry_policy_ix(&impostor.pubkey(), 2, 9);
+    let ix = p.update_registry_policy_ix(&impostor.pubkey(), 9);
     let failed = p.env.send_err(&[ix], &[&impostor]);
     assert_anchor_error(&failed, anchor_lang::error::ErrorCode::ConstraintHasOne);
 }
@@ -592,28 +521,28 @@ fn a_historical_snapshot_still_verifies_after_membership_and_policy_change() {
     let mut p = Protocol::start();
     p.register_nodes("historical", 6);
 
-    // An attestation signed against version 6.
-    let historical = p.sign_duty(Duty::new(6, 3));
+    // An attestation signed against version 7.
+    let historical = p.sign_duty(Duty::new(7, 3));
 
-    // Membership churn plus a policy change on top of it.
+    // A policy change, and the membership change that publishes it.
+    let authority = p.authority.insecure_clone();
+    let ix = p.update_registry_policy_ix(&authority.pubkey(), 4);
+    p.env.send_ok(&[ix], &[&authority]);
     let owner = p.nodes[5].owner.insecure_clone();
     let ix = p.deactivate_node_ix(5, &owner.pubkey());
     p.env.send_ok(&[ix], &[&owner]);
-    let authority = p.authority.insecure_clone();
-    let next = p.current_version() + 1;
-    let ix = p.update_registry_policy_ix(&authority.pubkey(), next, 4);
-    p.env.send_ok(&[ix], &[&authority]);
     assert_eq!(p.current_version(), 8);
+    assert_eq!(p.env.registry(8).redundancy_buffer, 4);
 
-    // The version-6 attestation still verifies against the version-6 snapshot.
+    // The version-7 attestation still verifies against the version-7 snapshot.
     let submitter = p.env.keypair();
     let ix = p.submit_attestation_ix(&submitter.pubkey(), &historical);
     p.env.send_ok(&[ix], &[&submitter]);
 
     // And the historical snapshot is byte-for-byte what it was.
-    let v6 = p.env.registry(6);
-    assert_eq!(v6.node_count, 6);
-    assert_eq!(v6.redundancy_buffer, p.args.redundancy_buffer);
+    let v7 = p.env.registry(7);
+    assert_eq!(v7.node_count, 6);
+    assert_eq!(v7.redundancy_buffer, p.args.redundancy_buffer);
 }
 
 /// Registering the 4-node fixture and reading its keys back proves `register_nodes` keeps the
@@ -622,12 +551,13 @@ fn a_historical_snapshot_still_verifies_after_membership_and_policy_change() {
 fn registered_node_order_matches_the_key_material() {
     let mut p = Protocol::start();
     p.register_nodes("order-check", 4);
-    let registry = p.env.registry(4);
+    let registry = p.env.registry(5);
+    assert_eq!(registry.node_table().len(), 4);
 
-    for (bit, node_pda) in registry.nodes.iter().enumerate() {
-        let node: Node = p.env.get(node_pda);
+    for (bit, node_pda) in registry.node_table().iter().enumerate() {
+        let node: Member = p.env.get(node_pda);
         let key: &NodeKey = &p.nodes[bit].key;
-        assert_eq!(node.secp256k1_pubkey_x, key.x);
-        assert_eq!(node.secp256k1_pubkey_y, key.y);
+        assert_eq!(node.x, key.x);
+        assert_eq!(node.y, key.y);
     }
 }

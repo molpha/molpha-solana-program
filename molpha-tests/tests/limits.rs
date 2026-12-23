@@ -22,7 +22,7 @@ fn protocol() -> Protocol {
 
 fn duty_for(coalition: usize) -> Duty {
     Duty::new(
-        NODE_COUNT as u32,
+        NODE_COUNT as u32 + 1,
         (coalition - REDUNDANCY_BUFFER as usize) as u8,
     )
 }

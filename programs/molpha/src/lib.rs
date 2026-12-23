@@ -11,7 +11,7 @@ pub mod utils;
 
 use instructions::*;
 use molpha_verifier::{Attestation, CoalitionKey, KeyRotationProof};
-use state::{PlanConfig, PlanType};
+use state::{MemberEndpoint, PlanConfig, PlanType};
 
 declare_id!("dzemhcTeUnUEhDcyUssWP8GfcMCYwKezVg4U1hvdEJe");
 
@@ -27,19 +27,8 @@ pub mod molpha {
         instructions::update_config(ctx, args)
     }
 
-    pub fn start_root_chain(ctx: Context<StartRootChain>) -> Result<()> {
-        instructions::start_root_chain(ctx)
-    }
-
     pub fn set_admission_delay(ctx: Context<SetAdmissionDelay>, delay_seconds: u32) -> Result<()> {
         instructions::set_admission_delay(ctx, delay_seconds)
-    }
-
-    pub fn register_molpha_signer(
-        ctx: Context<RegisterMolphaSigner>,
-        args: RegisterNodeArgs,
-    ) -> Result<()> {
-        instructions::register_molpha_signer(ctx, args)
     }
 
     pub fn activate_addition(ctx: Context<ActivateAddition>) -> Result<()> {
@@ -54,8 +43,8 @@ pub mod molpha {
         instructions::register_node(ctx, args)
     }
 
-    pub fn deactivate_node(ctx: Context<DeactivateNode>, node_owner: Pubkey) -> Result<()> {
-        instructions::deactivate_node(ctx, node_owner)
+    pub fn deactivate_node(ctx: Context<DeactivateNode>) -> Result<()> {
+        instructions::deactivate_node(ctx)
     }
 
     pub fn extend_registry(ctx: Context<ExtendRegistry>, members: u16) -> Result<()> {

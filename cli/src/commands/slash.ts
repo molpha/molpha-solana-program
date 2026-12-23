@@ -19,6 +19,7 @@ import {
 import { fetchAccountOrNull } from "../lib/accounts";
 import { getCliContext } from "../lib/client";
 import { withOffenceCoalitionKeys } from "../lib/coalition";
+import { resolveNode } from "../lib/members";
 import {
   currentRegistryVersion,
   fetchRegistry,
@@ -27,7 +28,6 @@ import {
 import {
   findEpochPda,
   findNodeDepositVault,
-  findNodePda,
   findProtocolConfigPda,
   findPunishmentCasePda,
   findRegistryPda,
@@ -46,7 +46,6 @@ import {
   bytesToHex,
   hexToBytes,
   parseInteger,
-  parsePublicKey,
   readJsonFile,
   writeJson,
 } from "../lib/utils";
@@ -184,7 +183,8 @@ export function registerSlashCommands(program: Command): void {
       "Freeze a node whose availability in a finalized epoch fell below the payout floor",
     )
     .requiredOption("--epoch <number>", "finalized epoch the node missed")
-    .requiredOption("--node-owner <pubkey>", "owner of the inactive node")
+    .option("--id <number>", "member id of the inactive node")
+    .option("--node-owner <pubkey>", "or its owner")
     .action(async (options, command: Command) => {
       const ctx = await getCliContext(command);
       const [registryState] = findRegistryStatePda(ctx.programId);
@@ -199,8 +199,9 @@ export function registerSlashCommands(program: Command): void {
       const registry = await fetchRegistry(ctx.program, registryPda);
       if (!registry) throw new Error(`Registry ${registryVersion} is missing`);
 
-      const owner = parsePublicKey(options.nodeOwner, "node owner");
-      const [node] = findNodePda(ctx.programId, owner);
+      if (options.id === undefined && !options.nodeOwner)
+        throw new Error("Name the node with --id or --node-owner");
+      const { address: node } = await resolveNode(ctx, options);
       // Skips holes; a provider's bit (>= 64) is never a node index.
       const bit = registrySlotOf(registry, node);
       const nodeIndex = bit < NODE_SLOTS ? bit : -1;

@@ -5,9 +5,9 @@ use anchor_lang::prelude::Pubkey;
 use anchor_lang::AccountSerialize;
 use molpha::error::MolphaError;
 use molpha::events::{EpochRewardCredited, OffenceProven, TicketRosterOverflow};
-use molpha::instructions::{AddDelegateArgs, MemberEndpoint};
+use molpha::instructions::AddDelegateArgs;
 use molpha::state::{
-    ticket_id, EquivocationEvidence, Evidence, Feed, Node, PlanType, Subscription,
+    ticket_id, EquivocationEvidence, Evidence, Feed, Member, PlanType, Subscription,
 };
 use molpha_tests::crypto;
 use molpha_tests::env::{assert_anchor_error, assert_molpha_error, events, only_event, TestEnv};
@@ -269,7 +269,7 @@ fn frozen_reserve_and_deposit_destinations_roll_back_accounting_and_balances() {
         &[deposit_protocol.deactivate_node_ix(0, &owner.pubkey())],
         &[&owner],
     );
-    let node: Node = deposit_protocol.env.get(&deposit_protocol.nodes[0].pda);
+    let node: Member = deposit_protocol.env.get(&deposit_protocol.nodes[0].pda);
     deposit_protocol
         .env
         .advance_slots(node.withdrawable_slot - deposit_protocol.env.slot());
@@ -310,7 +310,7 @@ fn substituted_treasury_and_deposit_vaults_are_rejected_before_custody_changes()
         &[deposit_protocol.deactivate_node_ix(0, &owner.pubkey())],
         &[&owner],
     );
-    let node: Node = deposit_protocol.env.get(&deposit_protocol.nodes[0].pda);
+    let node: Member = deposit_protocol.env.get(&deposit_protocol.nodes[0].pda);
     deposit_protocol
         .env
         .advance_slots(node.withdrawable_slot - deposit_protocol.env.slot());
@@ -363,7 +363,7 @@ fn claim_requires_a_runtime_signature_and_an_anchor_signer() {
 fn underfunded_treasury_and_deposit_vault_guards_preserve_recorded_liabilities() {
     let (mut reward_protocol, _) = rewards();
     let owner = reward_protocol.nodes[0].owner.insecure_clone();
-    let rewards: Node = reward_protocol.env.get(&reward_protocol.nodes[0].pda);
+    let rewards: Member = reward_protocol.env.get(&reward_protocol.nodes[0].pda);
     assert!(rewards.claimable_rewards > 0);
     let treasury = reward_protocol.treasury();
     set_token_amount(
@@ -384,7 +384,7 @@ fn underfunded_treasury_and_deposit_vault_guards_preserve_recorded_liabilities()
         &[deposit_protocol.deactivate_node_ix(0, &owner.pubkey())],
         &[&owner],
     );
-    let node: Node = deposit_protocol.env.get(&deposit_protocol.nodes[0].pda);
+    let node: Member = deposit_protocol.env.get(&deposit_protocol.nodes[0].pda);
     deposit_protocol
         .env
         .advance_slots(node.withdrawable_slot - deposit_protocol.env.slot());
@@ -469,7 +469,7 @@ fn slashing_after_credit_releases_only_the_guilty_rewards() {
     );
     let rewards: u64 = guilty
         .iter()
-        .map(|key| p.env.get::<Node>(key).claimable_rewards)
+        .map(|key| p.env.get::<Member>(key).claimable_rewards)
         .sum();
     assert!(rewards > 0);
     let liability = p.reward_liability();
@@ -769,25 +769,6 @@ fn extension_overflow_after_token_transfer_restores_both_accounts() {
     let before = AccountSnapshot::capture(&p.env, std::slice::from_ref(&ix), &[]);
     let failed = p.env.send_err(&[ix], &[&owner]);
     assert_molpha_error(&failed, MolphaError::InvalidPlanParams);
-    before.assert_unchanged(&p.env);
-}
-
-#[test]
-fn neither_member_account_is_rejected_without_endpoint_mutation() {
-    let mut p = Protocol::start();
-    let owner = p.env.keypair();
-    let ix = p.update_endpoint_raw_ix(
-        &owner.pubkey(),
-        None,
-        None,
-        MemberEndpoint::Node {
-            ip: [10, 0, 0, 1],
-            port: 80,
-        },
-    );
-    let before = AccountSnapshot::capture(&p.env, std::slice::from_ref(&ix), &[]);
-    let failed = p.env.send_err(&[ix], &[&owner]);
-    assert_molpha_error(&failed, MolphaError::ExactlyOneMember);
     before.assert_unchanged(&p.env);
 }
 

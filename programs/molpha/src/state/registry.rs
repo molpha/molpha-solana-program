@@ -3,8 +3,8 @@ use core::ops::Deref;
 
 use anchor_lang::prelude::*;
 use anchor_lang::Discriminator;
+use molpha_verifier::{registry_sync::MOLPHA_SIGNER_SLOT, NodeEntry, RegistryView, SignerXy};
 pub use molpha_verifier::{Bitmap, MAX_PROVIDER_SLOTS, NODE_SLOTS, PROVIDER_BIT_BASE};
-use molpha_verifier::{NodeEntry, RegistryView, SignerXy};
 
 use crate::error::MolphaError;
 
@@ -12,8 +12,8 @@ use crate::error::MolphaError;
 /// `[0, NODE_SLOTS)` and the provider slots `[NODE_SLOTS, 256)` together.
 pub const MAX_REGISTRY_NODES: usize = 256;
 
-/// Provider slot 0 (bit 64) is reserved for the Molpha signer (`register_molpha_signer`), so
-/// registration takes the lowest free provider slot from here.
+/// Provider slot 0 (bit 64) is the Molpha signer's, so a provider takes the lowest free slot from
+/// here.
 pub const FIRST_PROVIDER_SLOT: usize = 1;
 
 /// Ceiling on the redundancy buffer.
@@ -23,10 +23,10 @@ pub const MAX_REDUNDANCY_BUFFER: u8 = 8;
 /// and slashing see only these; a provider bit counts toward the quorum and proves provenance.
 pub const NODE_MASK: Bitmap = Bitmap::NODE_MASK;
 
-/// One member of a registry snapshot: the node account and the secp256k1 key it signed with
+/// One member of a registry snapshot: the member's account and the secp256k1 key it signed with
 /// while this version was current.
 ///
-/// The key is copied from the `Node` when the member enters the snapshot and changes only when a
+/// The key is copied from the `Member` when the member enters the snapshot and changes only when a
 /// new version replaces it, so a version keeps verifying what the key it names signed. Layout is
 /// the verifier's `NodeEntry`.
 #[zero_copy]
@@ -109,8 +109,8 @@ pub struct Registry {
     pub provider_count: u8,
     pub redundancy_buffer: u8,
     pub bump: u8,
-    /// This version's root in the chain the mirrors follow. All zero for a version published
-    /// before the chain started. The previous root is in the previous snapshot.
+    /// This version's root in the chain the mirrors follow. All zero for the empty genesis
+    /// version. The previous root is in the previous snapshot.
     pub root: [u8; 32],
     /// `ProtocolConfig.min_signers` as of this version, which `root` commits to; `0` without one.
     pub min_signatures: u8,
@@ -173,23 +173,9 @@ impl Registry {
     }
 
     pub fn init_genesis(&mut self, redundancy_buffer: u8, active_from: i64, bump: u8) {
-        self.set_redundancy_buffer(redundancy_buffer).unwrap();
+        self.redundancy_buffer = redundancy_buffer;
         self.active_from = active_from;
         self.bump = bump;
-    }
-
-    /// Update the redundancy buffer on a snapshot that was already copied from the previous registry.
-    pub fn set_redundancy_buffer(&mut self, redundancy_buffer: u8) -> Result<()> {
-        require!(
-            (1..=MAX_REDUNDANCY_BUFFER).contains(&redundancy_buffer),
-            MolphaError::InvalidRedundancyBuffer
-        );
-        require!(
-            redundancy_buffer != self.redundancy_buffer,
-            MolphaError::RegistryPolicyUnchanged
-        );
-        self.redundancy_buffer = redundancy_buffer;
-        Ok(())
     }
 
     pub fn is_active(&self, at: i64) -> bool {
@@ -312,11 +298,6 @@ impl<'a> RegistryRef<'a> {
 
     pub fn is_node_in_registry(&self, account: Pubkey) -> bool {
         index_of(self.records(), account).is_some()
-    }
-
-    /// The lowest provider slot a registration would take, or `None` when all are taken.
-    pub fn first_free_provider_slot(&self) -> Option<usize> {
-        first_free_provider_slot(self.providers())
     }
 
     /// Framework-agnostic view for [`molpha_verifier`], with both tables viewed in place.
@@ -510,14 +491,14 @@ impl RegistryBuilder<'_> {
         first_free_provider_slot(&self.populated()[self.node_count()..])
     }
 
-    /// Add a provider, whose registry record is its `Provider` PDA and its signing key, in the
-    /// lowest free provider slot. Returns the slot. Slots between the old last provider slot and
-    /// the new one (slot 0, the first time) are holes.
+    /// Add a provider and its key in the lowest free provider slot. Returns the slot. The Molpha
+    /// signer comes first, in slot 0.
     pub fn insert_provider(&mut self, provider: Pubkey, key: SignerXy) -> Result<usize> {
         require!(
             !self.is_node_in_registry(provider),
             MolphaError::ProviderAlreadyInRegistry
         );
+        require!(self.provider_count() > 0, MolphaError::MolphaSignerMissing);
         let slot = self
             .first_free_provider_slot()
             .ok_or(error!(MolphaError::ProviderSlotsFull))?;
@@ -528,7 +509,6 @@ impl RegistryBuilder<'_> {
                 base + slot < self.members.len(),
                 MolphaError::NodeCapExceeded
             );
-            // The records past the stored ones are zeroed: the new holes are already vacant.
             // `slot` is below `MAX_PROVIDER_SLOTS`, so the new count fits.
             self.header.provider_count = (slot + 1) as u8;
         }
@@ -536,45 +516,37 @@ impl RegistryBuilder<'_> {
         Ok(slot)
     }
 
-    /// Put the Molpha signer in the reserved provider slot 0.
-    pub fn insert_molpha_signer(&mut self, provider: Pubkey, key: SignerXy) -> Result<()> {
-        let base = self.node_count();
-        if self.provider_count() == 0 {
-            require!(base < self.members.len(), MolphaError::NodeCapExceeded);
-            self.header.provider_count = 1;
-        }
+    /// Put the Molpha signer in the reserved provider slot 0, before any provider. Returns the slot.
+    pub fn insert_molpha_signer(&mut self, signer: Pubkey, key: SignerXy) -> Result<usize> {
         require!(
-            self.members[base].is_vacant(),
+            self.provider_count() == 0,
             MolphaError::MolphaSignerAlreadyRegistered
         );
-        self.members[base] = RegistryMember::new(provider, key);
-        Ok(())
+        let base = self.node_count();
+        require!(base < self.members.len(), MolphaError::NodeCapExceeded);
+        self.header.provider_count = 1;
+        self.members[base] = RegistryMember::new(signer, key);
+        Ok(MOLPHA_SIGNER_SLOT)
     }
 
-    /// Replace a member's key. The member keeps its slot. Returns its signer bit.
-    pub fn replace_key(&mut self, account: Pubkey, key: SignerXy) -> Result<usize> {
+    /// Replace a member's key. The member keeps its slot.
+    pub fn replace_key(&mut self, account: Pubkey, key: SignerXy) -> Result<()> {
         let index = self.record_index(account)?;
         self.members[index] = RegistryMember::new(account, key);
-        Ok(self.header.bit_of_record(index))
-    }
-
-    /// Remove a node, leaving its slot vacant.
-    pub fn remove_node(&mut self, node: Pubkey) -> Result<()> {
-        let index = self.record_index(node)?;
-        require!(index < self.node_count(), MolphaError::InvalidNodeAccount);
-        self.vacate_node(index);
         Ok(())
     }
 
-    /// Remove a provider, leaving its record vacant. Returns the provider slot it held.
-    pub fn remove_provider(&mut self, provider: Pubkey) -> Result<usize> {
-        let index = self.record_index(provider)?;
+    /// Remove a member, leaving its slot vacant.
+    pub fn remove_member(&mut self, account: Pubkey) -> Result<()> {
+        let index = self.record_index(account)?;
         let base = self.node_count();
-        require!(index >= base, MolphaError::ProviderNotInRegistry);
-        let slot = index - base;
+        if index < base {
+            self.vacate_node(index);
+            return Ok(());
+        }
         // Every mirror needs its signature to sync. Its key can rotate.
         require!(
-            slot >= FIRST_PROVIDER_SLOT,
+            index - base != MOLPHA_SIGNER_SLOT,
             MolphaError::MolphaSignerNotRemovable
         );
         self.members[index] = RegistryMember::VACANT;
@@ -583,7 +555,7 @@ impl RegistryBuilder<'_> {
             count -= 1;
         }
         self.header.provider_count = count as u8;
-        Ok(slot)
+        Ok(())
     }
 
     /// Remove every listed node that is a member, skipping the ones that are not. Every other

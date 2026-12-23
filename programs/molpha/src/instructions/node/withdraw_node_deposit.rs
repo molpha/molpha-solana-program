@@ -1,4 +1,4 @@
-//! Withdraw a cooled-down node security deposit without closing the permanent Node account.
+//! Withdraw a cooled-down node security deposit without closing the permanent Member account.
 
 use anchor_lang::prelude::*;
 use anchor_spl::{
@@ -9,15 +9,16 @@ use anchor_spl::{
 use crate::{
     error::MolphaError,
     events::NodeDepositWithdrawn,
-    state::{Node, NodeStatus, ProtocolConfig, RegistryState},
+    state::{Member, MemberStatus, ProtocolConfig, RegistryState},
 };
 
 pub fn withdraw_node_deposit(ctx: Context<WithdrawNodeDeposit>) -> Result<()> {
-    let node = &mut ctx.accounts.node;
+    let node = &mut ctx.accounts.member;
+    node.require_node()?;
     let amount = node.locked_amount;
     require!(amount > 0, MolphaError::NothingToWithdraw);
     require!(
-        node.status == NodeStatus::Deactivated || node.status == NodeStatus::Tombstoned,
+        node.status == MemberStatus::Deactivated || node.status == MemberStatus::Tombstoned,
         MolphaError::InvalidWithdrawalState
     );
     require!(
@@ -72,10 +73,11 @@ pub struct WithdrawNodeDeposit<'info> {
 
     #[account(
         mut,
-        seeds = [Node::SEED_PREFIX, authority.key().as_ref()],
-        bump = node.bump,
+        has_one = authority @ MolphaError::UnauthorizedNodeAuthority,
+        seeds = [Member::SEED_PREFIX, member.id.to_le_bytes().as_ref()],
+        bump = member.bump,
     )]
-    pub node: Account<'info, Node>,
+    pub member: Account<'info, Member>,
 
     #[account(
         seeds = [RegistryState::SEED_PREFIX],

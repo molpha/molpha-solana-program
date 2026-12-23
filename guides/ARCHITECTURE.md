@@ -11,11 +11,8 @@ from the same commit.
 | Protocol config | `molpha_config`       | none                                                      |
 | Registry state  | `molpha_registry`     | none                                                      |
 | Registry        | `molpha_registry`     | version (`u32` LE)                                        |
-| Admission policy | `molpha_admission`   | none                                                      |
-| Pending addition | `molpha_pending`     | x coordinate of the member's key (32 bytes)               |
-| Node            | `molpha_node`         | node owner                                                |
-| Key claim       | `molpha_key_x`        | x coordinate of the node or provider key (32 bytes)       |
-| Provider        | `molpha_provider`     | provider id (`u32` LE)                                    |
+| Member          | `molpha_member`       | member id (`u32` LE)                                      |
+| Key claim       | `molpha_key_x`        | x coordinate of the member's key (32 bytes)               |
 | Plan            | `molpha_plan`         | plan type byte                                            |
 | Subscription    | `molpha_subscription` | subscriber owner                                          |
 | Delegate        | `molpha_delegate`     | owner, delegate                                           |
@@ -35,20 +32,36 @@ their addresses:
 
 ## Node registry
 
+A `Member` account is one registry member of any kind: a **node**, a **provider** (a data provider's
+own signer) or the **Molpha signer**. Ids come from one counter in `RegistryState`, in registration
+order, and are never reused; the Molpha signer is always id 0. `kind` says what the member is, and
+`register_node`'s `endpoint` argument sets it: `Node { ip, port }`, `Provider { p2p_key }` or
+`MolphaSigner { p2p_key }`.
+
+| | Node | Provider | Molpha signer |
+| --- | --- | --- | --- |
+| Signs at bit | `slot` (0 to 63) | `64 + slot` (65 to 255) | 64 |
+| Deposit, rewards, slashing | yes | no | no |
+| Leaves through `deactivate_node` | yes | yes | no |
+| Rotates its key | yes | yes | yes |
+
+`claim_node_rewards`, `withdraw_node_deposit`, `reinstate_node` and slashing take nodes only and
+refuse the other kinds with `MemberKindMismatch`. One authority may run several members.
+
 - `register_node`, `deactivate_node`, `reinstate_node`, `rotate_node_key`, a new `min_signers` in
   `update_config` and a punishment each create an immutable `Registry` version `N+1`. A punishment
   whose guilty nodes have all left the registry already creates none.
-- `update_registry_policy` changes the redundancy buffer. Once the [root chain](#registry-root-chain)
-  has started, the change waits for the next version instead of publishing one.
-- A `Registry` version stores, for each member in order, the node account and the node's secp256k1
+- `update_registry_policy` changes the redundancy buffer. The change waits for the next version
+  instead of publishing one (see [Registry root chain](#registry-root-chain)).
+- A `Registry` version stores, for each member in order, its `Member` account and its secp256k1
   signing key `(x, y)`, 96 bytes per member. Verification reads signer keys from the version a
   round names, so `submit_attestation` and `submit_ticket` take no per-signer accounts.
 - A version's account is a 72-byte header followed by exactly its members, so it costs what its
   membership needs, and a registry holds up to 256 members: one per bit of a signer bitmap. See
   [Registry snapshots](#registry-snapshots) for how the larger ones are allocated.
-- `Node` accounts are keyed by owner and are permanent, so historical rounds and rewards can
-  always be resolved. `Node` holds the node's current key.
-- A node registers a compressed secp256k1 key with a domain-separated Schnorr proof of possession
+- `Member` accounts are permanent, so historical rounds and rewards can always be resolved. They
+  hold the member's current key.
+- A member registers a compressed secp256k1 key with a domain-separated Schnorr proof of possession
   over `keccak256("MOLPHA_NODE_POP_V1" ‖ program_id ‖ node_id)`. The key is stored as affine
   coordinates and reserved forever by a key-claim PDA. The verifier's hot path relies on this
   registration check.
@@ -75,7 +88,7 @@ rotates at most once per `max_settlement_delay_seconds`, and only while it is an
 Because a version keeps the key it was created with, nothing signed before a rotation stops
 verifying after it. A round names its registry version, so an attestation or ticket is checked
 against the key that signed it, and slashing evidence against a node that has since rotated still
-convicts it. The key a node holds now is in `Node`; the key a version verifies it with is in that
+convicts it. The key a node holds now is in its `Member` account; the key a version verifies it with is in that
 version. The cost of this is that a rotated-out key still verifies under the versions that named it:
 for the grace window when submitting attestations (`max_settlement_delay_seconds`, at most 7
 days), and as slashing evidence until one more such window has passed (see Slashing). After that,
@@ -86,14 +99,9 @@ A rotation publishes a version, so it changes the next version's address. A fili
 the old address fails and has to be rebuilt; a rotation can delay a punishment this way but not
 escape it, and only once per cooldown.
 
-`register_node`, `rotate_node_key`, `update_node_endpoint` and `deactivate_node` also serve provider
-signers: they take an optional `node` and an optional `provider` account (exactly one). A provider is admitted like a node,
-co-signed by the protocol authority, proving possession with the node PoP over its authority's node id,
-and enters the registry's provider table at once (it signs at bit `64 + slot`); it locks no deposit,
-since nothing slashes a provider.
-`register_node`'s `endpoint` names the kind (`Node { ip, port }` or `Provider { p2p_key }`). The
-rotation digest is bound to the member's account address, and a provider emits `ProviderRegistered` /
-`ProviderKeyRotated` / `ProviderEjected` instead of the node events (see `docs/provider-accounts.md`).
+Providers and the Molpha signer rotate the same way. The rotation digest is bound to the member's
+account address, and both emit `ProviderRegistered` / `ProviderKeyRotated` / `ProviderEjected`
+instead of the node events (see `docs/provider-accounts.md`).
 
 A frozen node cannot rotate: rotation is for active members. `reinstate_node` brings it back with
 the key it was frozen with, and the owner can rotate once it is active again.
@@ -110,21 +118,19 @@ specified in `docs/registry-sync.md` of `molpha-verifier`; this program calls th
 - Each `Registry` snapshot keeps its own `root` and `min_signatures`, next to its publication time
   (`active_from`) and keys. The previous root is in the previous snapshot. Snapshots are never
   closed, so a relayer can rebuild any version for a mirror that is behind.
-- Once the chain has started, every published version extends it. The program reads that from
-  `RegistryState`, so a caller cannot publish around the chain.
+- Every published version extends the chain, whichever instruction publishes it.
 - A version that changes no key and not `min_signers` has no valid encoding and would stop every
   mirror for good. That is why a buffer change is staged, and why the program refuses one with
   `EmptyRegistryVersion`.
 
 ### Starting the chain
 
-1. Register the nodes.
-2. `register_molpha_signer` puts the Molpha signer in the reserved provider slot 0 (bit 64). Every
-   mirror requires its signature on a sync. It is the provider with id 0: its key rotates through
-   `rotate_node_key`, and it cannot be removed.
-3. `start_root_chain` starts the chain at the current version. It runs once.
+The Molpha signer is the first member to register, and its admission starts the chain: that version's
+previous root is the program's anchor value. Every mirror requires its signature on a sync, so it sits
+at bit 64 of every version. Its key rotates through `rotate_node_key`, and it cannot be cancelled or
+removed. Until it is registered, `register_node` refuses every other member (`MolphaSignerMissing`).
 
-Before step 3 versions are published with an all-zero root, and a mirror cannot be built on them.
+Only version 0, the empty registry `initialize` creates, has an all-zero root.
 
 ### What mirrors need from the registry
 
@@ -141,9 +147,9 @@ default) to 7 days. It limits what a stolen authority key can do, because a wait
 seen and cancelled before it signs anything.
 
 - With a delay of 0, `register_node` publishes the version at once.
-- With a delay, `register_node` writes a `PendingAddition` and publishes nothing. The deposit is
-  locked and the key claimed already. Once the delay has passed, anyone can call
-  `activate_addition`. Until then the member's owner or the authority can call `cancel_addition`;
+- With a delay, `register_node` leaves the member `Pending` until `matures_at` and publishes nothing.
+  The deposit is locked and the key claimed already. Once the delay has passed, anyone can call
+  `activate_addition`. Before that the member's owner or the authority can call `cancel_addition`;
   a cancelled node can withdraw its deposit at once.
 - Raising the delay applies at once. Lowering it applies after the delay in force has passed, so a
   stolen key cannot switch it off. Members already waiting keep the time they were given.
@@ -216,7 +222,7 @@ may `submit_ticket`. The round must:
 - verify in full, like a published round.
 
 The round's whole selection is re-derived and counted in the epoch's `EpochState` as selected and
-signed per node. Counters are keyed by an epoch roster of `Node` PDAs, because registry positions
+signed per node. Counters are keyed by an epoch roster of member accounts, because registry positions
 move between versions. A `TicketMarker` keyed by round identity `(source_id, k, ts)` stops the
 same round counting twice; it can be closed once the epoch stops accepting tickets. An epoch pins
 `min_signers` when it is created, so later config updates do not invalidate its pending tickets.
@@ -260,7 +266,7 @@ how long a key a node rotated away from can still be used against it.
 
 - Equivocation, unsolicited signing, commitment reuse and nonce reuse slash the guilty set,
   tombstone it and evict it into a successor registry. The filing's remaining accounts are the
-  guilty `Node` accounts only, in ascending registry position, each checked against the evidence
+  guilty nodes' `Member` accounts only, in ascending registry position, each checked against the evidence
   registry's member at that position. The other signers' keys are read from that snapshot, so a
   full round costs no accounts and nonce-reuse evidence is checked against the key the snapshot
   recorded, whatever the node holds now.
@@ -316,10 +322,10 @@ the sampled rate.
 
 ### `rotate_node_key`
 
-About 390K CU, against about 360K for `register_node` and 20K for `deactivate_node`; the root chain
-adds about 12K to each instruction that publishes a version: the proof of
-possession is almost all of the cost, and the snapshot copy is not. In a full 256-member registry
-the whole transaction, with its two `extend_registry` instructions, measures ~419K. Set the
+About 400K CU, against about 370K for `register_node` and 32K for `deactivate_node`. The
+proof of possession is almost all of the cost, and the snapshot copy is not; the root chain adds about
+12K to each instruction that publishes a version. In a full 256-member registry
+the whole transaction, with its two `extend_registry` instructions, measures ~433K. Set the
 compute unit limit to at least 500,000. The node owner pays the new version's rent.
 
 ### Registry snapshots

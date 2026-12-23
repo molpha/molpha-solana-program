@@ -1,6 +1,6 @@
 //! How large a guilty set one punishment transaction can carry.
 //!
-//! A punishment names one `Node` account per signer and nothing else that scales: the guilty
+//! A punishment names one `Member` account per signer and nothing else that scales: the guilty
 //! nodes' principal all sits in one vault, so the sentence settles in a single transfer whatever
 //! the size of the guilty set. Each signer still costs 33 transaction bytes, so reporters need to
 //! know where the limit lands: past it, a filing is only broadcastable as a v0 transaction with
@@ -19,7 +19,7 @@
 //! shape with the maximum intruder count that fits one transaction).
 
 use molpha::state::{
-    CommitmentReuseEvidence, EquivocationEvidence, Node, NodeStatus, UnsolicitedSigningEvidence,
+    CommitmentReuseEvidence, EquivocationEvidence, Member, MemberStatus, UnsolicitedSigningEvidence,
 };
 use molpha_tests::crypto;
 use molpha_tests::env::{TestEnv, PACKET_DATA_SIZE};
@@ -38,7 +38,7 @@ const ROUND_SIGNER_COUNT: usize = SIGS_REQUIRED as usize + REDUNDANCY_BUFFER as 
 
 /// Intruders punishable in one unsolicited filing alongside a 20-signer round attestation.
 ///
-/// Fixed accounts plus one remaining `Node` account per intruder must stay within runtime
+/// Fixed accounts plus one remaining `Member` account per intruder must stay within runtime
 /// account-lock limits in LiteSVM as well as the 64-account wire cap. The round's own signers
 /// are not accounts: their keys come from the registry snapshot.
 const MAX_UNSOLICITED_INTRUDERS: usize = 8;
@@ -289,8 +289,8 @@ fn a_fully_overlapping_equivocation_with_20_round_signers_executes() {
         meta.compute_units_consumed
     );
     for node in &guilty_pdas {
-        let account: Node = p.env.get(node);
-        assert_eq!(account.status, NodeStatus::Tombstoned);
+        let account: Member = p.env.get(node);
+        assert_eq!(account.status, MemberStatus::Tombstoned);
     }
     let after = p.env.registry(p.current_version());
     assert_eq!(
@@ -325,8 +325,8 @@ fn a_fully_overlapping_commitment_reuse_with_20_round_signers_executes() {
         meta.compute_units_consumed
     );
     for node in &guilty_pdas {
-        let account: Node = p.env.get(node);
-        assert_eq!(account.status, NodeStatus::Tombstoned);
+        let account: Member = p.env.get(node);
+        assert_eq!(account.status, MemberStatus::Tombstoned);
     }
     let after = p.env.registry(p.current_version());
     assert_eq!(
@@ -367,12 +367,12 @@ fn unsolicited_signing_with_20_round_signers_and_max_intruders_executes() {
     );
     for bit in &intruders {
         let node = p.env.registry(signed.duty.registry_version).nodes[*bit];
-        let account: Node = p.env.get(&node);
-        assert_eq!(account.status, NodeStatus::Tombstoned);
+        let account: Member = p.env.get(&node);
+        assert_eq!(account.status, MemberStatus::Tombstoned);
     }
     let after = p.env.registry(p.current_version());
     assert_eq!(
-        after.live_slots().len(),
+        after.live_nodes().len(),
         UNSOLICITED_REGISTRY_NODES - MAX_UNSOLICITED_INTRUDERS,
         "every intruder must be evicted from the live registry"
     );
@@ -449,8 +449,8 @@ fn a_twenty_signer_equivocation_fits_a_packet_as_a_v0_transaction_and_lands() {
 
     // It is a real filing, not just a well-formed transaction.
     for node in &guilty_pdas {
-        assert_eq!(p.env.get::<Node>(node).status, NodeStatus::Tombstoned);
-        assert_eq!(p.env.get::<Node>(node).locked_amount, 0);
+        assert_eq!(p.env.get::<Member>(node).status, MemberStatus::Tombstoned);
+        assert_eq!(p.env.get::<Member>(node).locked_amount, 0);
     }
     assert_eq!(
         p.env.registry(p.current_version()).node_count as usize,
@@ -497,7 +497,7 @@ fn a_twenty_signer_commitment_reuse_fits_a_packet_as_a_v0_transaction_and_lands(
     );
 
     for node in &guilty_pdas {
-        assert_eq!(p.env.get::<Node>(node).status, NodeStatus::Tombstoned);
+        assert_eq!(p.env.get::<Member>(node).status, MemberStatus::Tombstoned);
     }
     p.assert_solvent();
 }
@@ -516,7 +516,7 @@ fn a_lookup_table_without_the_coalition_does_not_bring_the_filing_under_the_limi
     let args = equivocation_args(&a, &b);
     let ix = p.slash_equivocation_ix(&reporter.pubkey(), args);
 
-    // Everything except the 20 signer `Node` accounts, which sit at the tail.
+    // Everything except the 20 signer `Member` accounts, which sit at the tail.
     let full = TestEnv::lookup_candidates(std::slice::from_ref(&ix));
     let fixed_only = &full[..EQUIVOCATION_LOOKUP_ACCOUNTS];
     let table = p.env.plant_lookup_table(fixed_only);

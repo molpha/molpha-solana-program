@@ -21,7 +21,7 @@ export type KeyRotationProofArgs = {
  * The digest both keys sign to rotate `node`'s signing key to `newKeyCompressed`:
  * `keccak256("MOLPHA_NODE_KEY_ROTATION_V1" ‖ program_id ‖ node ‖ new_key_compressed)`.
  *
- * `node` is the node account address (`findNodePda`), not the owner.
+ * `node` is the member account address (`findMemberPda`), not its authority.
  */
 export function deriveKeyRotationDigest(
   programId: PublicKey,

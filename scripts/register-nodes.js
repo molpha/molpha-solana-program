@@ -7,7 +7,8 @@
  *
  * Prerequisites:
  *   - `anchor build` (target/idl/molpha.json)
- *   - Protocol initialized (`yarn molpha init`)
+ *   - Protocol initialized (`yarn molpha init`) and the Molpha signer registered
+ *     (`yarn molpha provider register --molpha-signer`): it is a registry's first member
  *   - Admin wallet funded (ANCHOR_WALLET): SOL (for owner funding + fees) + USDC for node deposits
  *   - Manifest produced by generate-nodes.js, with ip and port filled in
  *
@@ -42,13 +43,11 @@ const {
   findProtocolConfigPda,
   findRegistryStatePda,
   findRegistryPda,
-  findAdmissionPolicyPda,
-  findNodePda,
+  findMemberPda,
   findNodeDepositVault,
   loadManifestFromFile,
   prepareLoadedNodes,
   requireNodeEndpoint,
-  isNodeRegisteredOnChain,
   ensureOwnerFunded,
   writeOutput,
   printUsage,
@@ -83,7 +82,7 @@ function parseArgs(argv) {
     ) {
       opts.input = path.resolve(argv[++i]);
     } else if (arg === "--help" || arg === "-h") {
-      printUsage(__filename, 23);
+      printUsage(__filename, 24);
       process.exit(0);
     } else {
       console.error(`Unknown argument: ${arg}`);
@@ -192,12 +191,12 @@ async function main() {
     console.log(
       `Node ${nodeRecord.index}: Solana ${nodeRecord.solana.publicKey} | EVM ${nodeRecord.evm.address}`,
     );
-    const alreadyOnChain = await isNodeRegisteredOnChain(
-      provider.connection,
-      item.nodePda,
+    // A key backs one member ever, so its claim says whether this node was registered.
+    const claimed = await provider.connection.getAccountInfo(
+      findKeyXClaimPda(programId, item.secpCompressed),
     );
-    if (alreadyOnChain) {
-      console.log("   Already registered on-chain, skipping");
+    if (claimed) {
+      console.log("   Key already registered on-chain, skipping");
       continue;
     }
     try {
@@ -222,14 +221,18 @@ async function main() {
   }
 
   // This script registers a set of our own nodes in one go, which needs a delay of 0.
-  const admissionPolicyPda = findAdmissionPolicyPda(programId);
-  const admission =
-    await program.account.admissionPolicy.fetchNullable(admissionPolicyPda);
-  const effectiveAt = Number(admission?.nextEffectiveAt ?? 0);
+  const state = await program.account.registryState.fetch(registryStatePda);
+  if (Number(state.nextMemberId) === 0) {
+    throw new Error(
+      "The Molpha signer has to be the first member: run `molpha provider register --molpha-signer` first.",
+    );
+  }
+  const admission = state.admissionDelay;
+  const effectiveAt = Number(admission.nextEffectiveAt);
   const delaySeconds =
     effectiveAt !== 0 && Date.now() / 1000 >= effectiveAt
       ? admission.nextDelaySeconds
-      : (admission?.delaySeconds ?? 0);
+      : admission.delaySeconds;
   if (delaySeconds !== 0) {
     throw new Error(
       "An admission delay is set. Register each node with `molpha registry register`, then `molpha registry activate` it once the delay has passed.",
@@ -257,11 +260,13 @@ async function main() {
       );
     }
 
-    const nodePda = findNodePda(programId, item.solanaOwner.publicKey);
+    const memberId = Number(registryState.nextMemberId);
+    const nodePda = findMemberPda(programId, memberId);
     const keyClaimPda = findKeyXClaimPda(programId, item.secpCompressed);
     nodeRecord.index = chainIndex;
     nodeRecord.onChain = {
       ...nodeRecord.onChain,
+      memberId,
       nodePda: nodePda.toBase58(),
       keyXClaimPda: keyClaimPda.toBase58(),
       registryVersion: newRegistryVersion,
@@ -294,10 +299,7 @@ async function main() {
         registryState: registryStatePda,
         currentRegistry: currentRegistryPda,
         newRegistry: newRegistryPda,
-        admissionPolicy: admissionPolicyPda,
-        pendingAddition: null,
-        node: nodePda,
-        provider: null,
+        member: nodePda,
         keyXClaim: keyClaimPda,
         ownerUsdc,
         nodeDepositVault,

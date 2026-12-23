@@ -4,7 +4,7 @@ use solana_keccak_hasher::hashv;
 use molpha_verifier::{Bitmap, CoalitionKey, NonceEquationError};
 
 use crate::error::{map_attestation_err, MolphaError};
-use crate::state::{Evidence, EvidenceAccounts, Node, RegistryRef, NODE_SLOTS};
+use crate::state::{Evidence, EvidenceAccounts, Member, RegistryRef, NODE_SLOTS};
 use crate::utils::slash::canonical_pair;
 
 pub const DOMAIN_NONCE_REUSE: &[u8] = b"MOLPHA_NONCE_REUSE_V1";
@@ -55,7 +55,7 @@ impl Evidence for NonceReuseEvidence {
 
         let node_index =
             usize::try_from(self.node_index).map_err(|_| error!(MolphaError::InvalidNodeIndex))?;
-        // A node index only: provider records have no `Node` account to punish.
+        // A node index only: nothing slashes a provider.
         require!(node_index < NODE_SLOTS, MolphaError::InvalidNodeIndex);
         let mut guilty_bitmap = Bitmap::new();
         guilty_bitmap.set_bit(node_index);
@@ -64,7 +64,7 @@ impl Evidence for NonceReuseEvidence {
         // The key the node signed with is the one the snapshot recorded, which a later rotation
         // may have replaced in the node's own account.
         let member = RegistryRef::load(ctx.evidence_registry.as_ref())?.member(node_index)?;
-        let node: Account<Node> = Account::try_from(&ctx.remaining[0])?;
+        let node: Account<Member> = Account::try_from(&ctx.remaining[0])?;
         require!(
             node.key() == Pubkey::new_from_array(member.node),
             MolphaError::InvalidNodeAccount

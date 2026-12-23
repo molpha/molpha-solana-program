@@ -13,7 +13,7 @@ members = ["."]
 [dependencies]
 libfuzzer-sys = "0.4"
 molpha = { path = "../programs/molpha", features = ["no-entrypoint"] }
-molpha-verifier = { git = "https://github.com/Molpha/molpha-verifier", rev = "f7da7c9b000a244845b196ac864fa2c7fbacf0cf", features = ["anchor"] }
+molpha-verifier = { git = "https://github.com/Molpha/molpha-verifier", rev = "9ccf1d18745e98edb3f137ac7ea82267dddc94eb", features = ["anchor"] }
 anchor-lang = "=1.2.1"
 anchor-spl = { version = "=1.2.1", default-features = false, features = ["solana-v3", "associated_token", "token", "token_2022"] }
 borsh = "1.7.0"

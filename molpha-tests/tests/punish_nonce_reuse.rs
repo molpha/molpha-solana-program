@@ -3,7 +3,7 @@
 use molpha::error::MolphaError;
 use molpha::events::{NodePunished, OffenceProven};
 use molpha::state::{
-    CommittedNoncePair, Evidence, MembershipAction, Node, NodeStatus, NonceReuseEvidence,
+    CommittedNoncePair, Evidence, Member, MemberStatus, MembershipAction, NonceReuseEvidence,
     OffenceKind, PartialTranscript, PunishmentCase, MAX_COMMITMENT_PROOF_DEPTH,
 };
 use molpha_tests::crypto::{self, CommitmentBatchTree, CommittedSlot, NodeKey};
@@ -186,16 +186,16 @@ fn a_node_that_rotated_since_its_batch_is_still_convicted_by_the_key_it_signed_w
 
     case.p
         .rotate_node_key(index, crypto::node_keys("nonce-reuse-rotated", 1).remove(0));
-    let on_chain: Node = case.p.env.get(&guilty);
+    let on_chain: Member = case.p.env.get(&guilty);
     assert_ne!(
-        (on_chain.secp256k1_pubkey_x, on_chain.secp256k1_pubkey_y),
+        (on_chain.x, on_chain.y),
         (case.node_key.x, case.node_key.y),
         "the node no longer holds the key it signed the batch with"
     );
 
     file(&mut case, args);
-    let account: Node = case.p.env.get(&guilty);
-    assert_eq!(account.status, NodeStatus::Tombstoned);
+    let account: Member = case.p.env.get(&guilty);
+    assert_eq!(account.status, MemberStatus::Tombstoned);
 }
 
 /// The key a node rotated to did not exist under the earlier version, so evidence signed by it
@@ -242,8 +242,8 @@ fn a_proven_nonce_reuse_takes_the_whole_deposit_tombstones_and_evicts_the_node()
         meta.compute_units_consumed
     );
 
-    let account: Node = case.p.env.get(&guilty);
-    assert_eq!(account.status, NodeStatus::Tombstoned);
+    let account: Member = case.p.env.get(&guilty);
+    assert_eq!(account.status, MemberStatus::Tombstoned);
     assert_eq!(account.locked_amount, 0, "the full deposit is slashed");
     assert_eq!(
         account.withdrawable_slot,
@@ -254,14 +254,14 @@ fn a_proven_nonce_reuse_takes_the_whole_deposit_tombstones_and_evicts_the_node()
     );
     for node in case.p.node_pdas() {
         if node != guilty {
-            let other: Node = case.p.env.get(&node);
-            assert_eq!(other.status, NodeStatus::Active);
+            let other: Member = case.p.env.get(&node);
+            assert_eq!(other.status, MemberStatus::Active);
             assert_eq!(other.locked_amount, locked);
         }
     }
 
     let after = case.p.env.registry(new_version);
-    assert_eq!(after.live_slots().len(), NODE_COUNT - 1);
+    assert_eq!(after.live_nodes().len(), NODE_COUNT - 1);
     assert!(!after.nodes.contains(&guilty));
 
     let reporter_usdc = pda::ata(&case.reporter.pubkey(), &case.p.usdc_mint);
@@ -569,8 +569,8 @@ fn a_single_slot_batch_files_with_an_empty_proof() {
     assert!(args.merkle_proof.is_empty());
     file(&mut case, args);
     assert_eq!(
-        case.p.env.get::<Node>(&case.guilty_pda()).status,
-        NodeStatus::Tombstoned
+        case.p.env.get::<Member>(&case.guilty_pda()).status,
+        MemberStatus::Tombstoned
     );
 }
 
@@ -614,7 +614,7 @@ fn the_deepest_accepted_proof_still_lands_within_the_compute_budget() {
     );
     assert!(meta.compute_units_consumed < MAX_COMPUTE_UNITS);
     assert_eq!(
-        case.p.env.get::<Node>(&case.guilty_pda()).status,
-        NodeStatus::Tombstoned
+        case.p.env.get::<Member>(&case.guilty_pda()).status,
+        MemberStatus::Tombstoned
     );
 }

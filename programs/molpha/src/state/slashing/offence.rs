@@ -3,7 +3,7 @@ use anchor_lang::prelude::*;
 use molpha_verifier::bitmap::Bitmap;
 
 use crate::error::MolphaError;
-use crate::state::{Node, NodeStatus, ProtocolConfig, Registry};
+use crate::state::{Member, MemberStatus, ProtocolConfig, Registry};
 
 use super::{
     CommitmentReuseEvidence, EquivocationEvidence, InactivityEvidence, NonceReuseEvidence,
@@ -87,7 +87,7 @@ pub fn bps_of(amount: u64, bps: u16) -> u64 {
 pub trait Evidence {
     /// Verify the evidence and return the guilty registry positions, in the evidence registry.
     ///
-    /// `ctx.remaining` then carries the guilty `Node` accounts in ascending bit order, followed
+    /// `ctx.remaining` then carries the guilty nodes' `Member` accounts in ascending bit order, followed
     /// by any accounts the offence needs to prove itself (see [`InactivityEvidence`]).
     fn validate(&self, ctx: &EvidenceAccounts<'_, '_>) -> Result<Bitmap>;
     fn hash(&self) -> [u8; 32];
@@ -169,9 +169,9 @@ impl OffenceKind {
 }
 
 impl Penalty {
-    pub fn apply(&self, node: &mut Node, now: i64) -> Result<PenaltyOutcome> {
+    pub fn apply(&self, node: &mut Member, now: i64) -> Result<PenaltyOutcome> {
         require!(
-            node.status != NodeStatus::Tombstoned,
+            node.status != MemberStatus::Tombstoned,
             MolphaError::NodeTombstoned
         );
         let slashed_locked = bps_of(node.locked_amount, self.slash_bps);
@@ -187,15 +187,15 @@ impl Penalty {
         })
     }
 
-    fn apply_membership_action(&self, node: &mut Node, now: i64) {
+    fn apply_membership_action(&self, node: &mut Member, now: i64) {
         match self.membership {
             MembershipAction::None => {}
             MembershipAction::Freeze => {
-                node.status = NodeStatus::Frozen;
+                node.status = MemberStatus::Frozen;
                 node.frozen_until = now.saturating_add(self.freeze_secs.unwrap_or(0));
             }
             MembershipAction::Tombstone => {
-                node.status = NodeStatus::Tombstoned;
+                node.status = MemberStatus::Tombstoned;
             }
         }
     }

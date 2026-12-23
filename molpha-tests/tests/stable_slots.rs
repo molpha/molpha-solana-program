@@ -8,7 +8,7 @@
 
 use anchor_lang::prelude::Pubkey;
 use molpha::error::MolphaError;
-use molpha::state::{Node, NodeStatus, UnsolicitedSigningEvidence};
+use molpha::state::{Member, MemberStatus, UnsolicitedSigningEvidence};
 use molpha_tests::crypto;
 use molpha_tests::env::assert_molpha_error;
 use molpha_tests::scenario::{Duty, Protocol};
@@ -37,8 +37,8 @@ fn removed_nodes_leave_holes_and_the_others_keep_their_slots() {
 
     let after = p.env.registry(p.current_version());
     assert_eq!(after.node_count as usize, NODE_COUNT);
-    assert_eq!(after.live_slots(), vec![0, 1, 3, 4, 6, 7]);
-    for slot in after.live_slots() {
+    assert_eq!(after.live_nodes(), vec![0, 1, 3, 4, 6, 7]);
+    for slot in after.live_nodes() {
         assert_eq!(after.nodes[slot], before.nodes[slot], "slot {slot} moved");
         assert_eq!(
             after.keys[slot], before.keys[slot],
@@ -77,7 +77,7 @@ fn the_selection_draws_over_live_members_only() {
     remove(&mut p, 2);
     remove(&mut p, 6);
     let version = p.current_version();
-    let live = p.env.registry(version).live_slots();
+    let live = p.env.registry(version).live_nodes();
     assert_eq!(live.len(), NODE_COUNT - 2);
 
     for w in 0..16u64 {
@@ -174,7 +174,7 @@ fn unsolicited_signing_is_still_slashable_over_a_registry_with_holes() {
     let reporter = p.reporter();
     let duty = Duty::new(p.current_version(), 4);
     let selection = p.selection_bits(&duty);
-    let live = p.env.registry(duty.registry_version).live_slots();
+    let live = p.env.registry(duty.registry_version).live_nodes();
     let intruder = *live
         .iter()
         .find(|bit| !selection.contains(bit))
@@ -197,9 +197,9 @@ fn unsolicited_signing_is_still_slashable_over_a_registry_with_holes() {
     let ix = p.slash_unsolicited_signing_ix(&reporter.pubkey(), evidence);
     p.env.send_ok(&[ix], &[&reporter]);
 
-    let node: Node = p.env.get(&intruder_pda);
-    assert_eq!(node.status, NodeStatus::Tombstoned);
+    let node: Member = p.env.get(&intruder_pda);
+    assert_eq!(node.status, MemberStatus::Tombstoned);
     let after = p.env.registry(p.current_version());
     assert!(!after.nodes.contains(&intruder_pda));
-    assert_eq!(after.live_slots().len(), NODE_COUNT - 2);
+    assert_eq!(after.live_nodes().len(), NODE_COUNT - 2);
 }

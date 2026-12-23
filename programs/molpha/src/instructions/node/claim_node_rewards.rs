@@ -1,4 +1,4 @@
-//! Withdraw epoch rewards credited to a permanent Node account.
+//! Withdraw epoch rewards credited to a node.
 
 use anchor_lang::prelude::*;
 use anchor_spl::{
@@ -9,11 +9,12 @@ use anchor_spl::{
 use crate::{
     error::MolphaError,
     events::RewardsClaimed,
-    state::{Node, ProtocolConfig},
+    state::{Member, ProtocolConfig},
 };
 
 pub fn claim_node_rewards(ctx: Context<ClaimNodeRewards>) -> Result<()> {
-    let amount = ctx.accounts.node.claimable_rewards;
+    ctx.accounts.member.require_node()?;
+    let amount = ctx.accounts.member.claimable_rewards;
     require!(amount > 0, MolphaError::NothingToClaim);
     require!(
         ctx.accounts.treasury.amount >= amount,
@@ -25,7 +26,7 @@ pub fn claim_node_rewards(ctx: Context<ClaimNodeRewards>) -> Result<()> {
         .reward_liability
         .checked_sub(amount)
         .ok_or(MolphaError::RewardLiabilityUnderflow)?;
-    ctx.accounts.node.claimable_rewards = 0;
+    ctx.accounts.member.claimable_rewards = 0;
 
     token::transfer(
         CpiContext::new_with_signer(
@@ -41,7 +42,7 @@ pub fn claim_node_rewards(ctx: Context<ClaimNodeRewards>) -> Result<()> {
     )?;
 
     emit!(RewardsClaimed {
-        beneficiary: ctx.accounts.node.authority,
+        beneficiary: ctx.accounts.member.authority,
         amount,
         claimed_at: Clock::get()?.unix_timestamp,
     });
@@ -62,11 +63,11 @@ pub struct ClaimNodeRewards<'info> {
 
     #[account(
         mut,
-        has_one = authority,
-        seeds = [Node::SEED_PREFIX, authority.key().as_ref()],
-        bump = node.bump,
+        has_one = authority @ MolphaError::UnauthorizedNodeAuthority,
+        seeds = [Member::SEED_PREFIX, member.id.to_le_bytes().as_ref()],
+        bump = member.bump,
     )]
-    pub node: Account<'info, Node>,
+    pub member: Account<'info, Member>,
 
     #[account(
         mut,

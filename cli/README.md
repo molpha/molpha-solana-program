@@ -27,7 +27,7 @@ You also need a funded wallet and a reachable RPC. Global options, with their de
 | Group | Commands |
 |---|---|
 | `init` | initialize protocol |
-| `registry` | `register` \| `rotate-key` \| `rotation-digest` \| `update-endpoint` \| `deactivate` \| `withdraw-deposit` \| `set-buffer` \| `reinstate` \| `start-root-chain` \| `set-admission-delay` \| `activate` \| `cancel` |
+| `registry` | `register` \| `rotate-key` \| `rotation-digest` \| `update-endpoint` \| `deactivate` \| `withdraw-deposit` \| `set-buffer` \| `reinstate` \| `set-admission-delay` \| `activate` \| `cancel` |
 | `plan` | `add` \| `update` \| `show` |
 | `subscription` | `subscribe` \| `extend` |
 | `delegate` | `add` \| `remove` |
@@ -39,7 +39,7 @@ You also need a funded wallet and a reachable RPC. Global options, with their de
 | `attestation` | `sign` \| `submit` |
 | `slash` | `inactivity` \| `offence` |
 | `admin` | `update-config` |
-| `account` | `protocol-config` \| `registry` \| `registry-version` \| `node` \| `plan` \| `subscription` \| `feed` \| `delegate` \| `gateway` \| `epoch` \| `ticket-marker` \| `secp-key` \| `punishment-case` |
+| `account` | `protocol-config` \| `registry` \| `registry-version` \| `member` \| `plan` \| `subscription` \| `feed` \| `delegate` \| `gateway` \| `epoch` \| `ticket-marker` \| `secp-key` \| `punishment-case` |
 
 ## Example Flow
 
@@ -112,9 +112,14 @@ yarn molpha plan add \
 yarn molpha subscription subscribe --plan-id 1
 ```
 
-Register a node and submit an attestation. The first submit lazy-inits the feed:
+Register the Molpha signer, which is a registry's first member (id 0), then a node, and submit an
+attestation. The first submit lazy-inits the feed:
 
 ```bash
+yarn molpha provider register --molpha-signer --authority-wallet <SIGNER_KEYPAIR> \
+  --secp-pubkey <HEX> --p2p-key <HEX_OR_BASE58> --registration-salt <HEX> \
+  --pop-sig-r <HEX> --pop-sig-s <HEX>
+
 yarn molpha registry register \
   --secp-pubkey <COMPRESSED_SECP256K1_PUBKEY> \
   --registration-salt <32_BYTE_HEX> \
@@ -123,7 +128,7 @@ yarn molpha registry register \
 
 yarn molpha attestation submit \
   --source-id <SOURCE_ID_HEX> \
-  --registry-version 1 \
+  --registry-version 2 \
   --value <32_BYTE_HEX> \
   --timestamp 1700000123000 \
   --signer-count 1 \
@@ -164,13 +169,14 @@ yarn molpha registry rotate-key \
 ```
 
 Commands that publish a registry version (`register`, `activate`, `rotate-key`, `deactivate`,
-`reinstate`, `set-buffer`, `slash`, `admin update-config --min-signers`) add the `extend_registry` instructions a registry of more than 105 members
+`reinstate`, `slash`, `admin update-config --min-signers`) add the `extend_registry` instructions a registry of more than 105 members
 needs, in the same transaction, paid by the wallet. `account registry-version` prints a snapshot's
 members, which the IDL does not describe: they are decoded from the raw account
 (`lib/registry.ts`).
 
-The signer must be the node owner (`--node-owner-wallet` for a separate keypair). A node can rotate
-once per `max_settlement_delay_seconds`; each rotation creates a new registry version, so peers
+The signer must be the node owner (`--node-owner-wallet` for a separate keypair). Commands that act
+on a node find it by its owner; `--id` names one by member id, and is needed when an owner runs
+several. A node can rotate once per `max_settlement_delay_seconds`; each rotation creates a new registry version, so peers
 that cache the node list must refresh. `registry show` prints, for each member, the key that
 version verifies it with (`signingKey`); `registry node` prints the key it holds now.
 
@@ -249,30 +255,24 @@ yarn molpha gateway deactivate --gateway-authority <GATEWAY_AUTHORITY>
 
 Deactivation stops the gateway's dispatch signatures from admitting tickets immediately.
 
-### Registry root chain and admission delay
+### Admission delay
 
 ```bash
-# Once, after the nodes are registered: the Molpha signer, then the root chain mirrors follow.
-yarn molpha provider register --molpha-signer --authority-wallet <SIGNER_KEYPAIR> \
-  --secp-pubkey <HEX> --p2p-key <HEX_OR_BASE58> --registration-salt <HEX> \
-  --pop-sig-r <HEX> --pop-sig-s <HEX>
-yarn molpha registry start-root-chain
-
 # How long a registration waits. 0 (the default) publishes at once.
 yarn molpha registry set-admission-delay --seconds 172800
 
 # With a delay: anyone puts a waiting member in the registry once its time has passed; its owner or
 # the protocol authority can withdraw it before that.
-yarn molpha registry activate --secp-pubkey <HEX>
-yarn molpha registry cancel --secp-pubkey <HEX>
+yarn molpha registry activate --id <MEMBER_ID>
+yarn molpha registry cancel --id <MEMBER_ID>
 ```
 
-After `start-root-chain`, `set-buffer` prints `"staged": true`: the new buffer applies from the next
-registry version.
+`registry set-buffer` publishes nothing: the new redundancy buffer applies from the next registry
+version.
 
 ## Notes
 
-- Seeds match the current program: `molpha_config`, `molpha_registry`, `molpha_feed`,
+- Seeds match the current program: `molpha_config`, `molpha_registry`, `molpha_member`, `molpha_feed`,
   `molpha_gateway`, `molpha_epoch`, `molpha_ticket`, etc.
 - Feed PDA is `[molpha_feed, source_id, signatures_required, submitter]`. A ticket creates a
   marker keyed by round identity `(source_id, signatures_required, timestamp)`.

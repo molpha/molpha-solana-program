@@ -2,7 +2,7 @@
 
 use molpha::error::MolphaError;
 use molpha::events::NodeDepositWithdrawn;
-use molpha::state::{Node, NodeStatus, PlanConfig, PlanType};
+use molpha::state::{Member, MemberStatus, PlanConfig, PlanType};
 use molpha_tests::env::{assert_anchor_error, assert_molpha_error, only_event};
 use molpha_tests::pda;
 use molpha_tests::scenario::Protocol;
@@ -38,8 +38,8 @@ fn a_deactivated_node_withdraws_its_deposit_at_the_exact_cooldown_boundary() {
     // desynchronises the node from `reward_liability`.
     assert_eq!(p.total_locked_deposits(), p.node_deposit_balance());
 
-    let node: Node = p.env.get(&node_pda);
-    assert_eq!(node.status, NodeStatus::Deactivated);
+    let node: Member = p.env.get(&node_pda);
+    assert_eq!(node.status, MemberStatus::Deactivated);
     assert_eq!(node.locked_amount, 0);
     assert_eq!(
         node.claimable_rewards, 77,
@@ -73,7 +73,7 @@ fn active_and_frozen_nodes_cannot_withdraw_deposits() {
     let frozen = p.nodes[1].owner.insecure_clone();
     let node_pda = p.nodes[1].pda;
     p.overwrite_node(&node_pda, |node| {
-        node.status = NodeStatus::Frozen;
+        node.status = MemberStatus::Frozen;
         node.frozen_until = i64::MAX;
     });
     let failed = p
@@ -97,7 +97,7 @@ fn node_withdrawal_requires_the_owner_and_its_canonical_usdc_account() {
     let mut wrong_authority = p.withdraw_node_deposit_ix(&owner.pubkey());
     wrong_authority.accounts[0].pubkey = stranger.pubkey();
     let failed = p.env.send_err(&[wrong_authority], &[&stranger]);
-    assert_anchor_error(&failed, anchor_lang::error::ErrorCode::ConstraintSeeds);
+    assert_molpha_error(&failed, MolphaError::UnauthorizedNodeAuthority);
 
     let mut wrong_destination = p.withdraw_node_deposit_ix(&owner.pubkey());
     let canonical = pda::ata(&owner.pubkey(), &p.usdc_mint);
@@ -124,7 +124,7 @@ fn a_tombstoned_node_withdraws_after_its_cooldown_slot() {
         .slot()
         .saturating_add(p.args.withdrawal_cooldown_slots);
     p.overwrite_node(&node_pda, |node| {
-        node.status = NodeStatus::Tombstoned;
+        node.status = MemberStatus::Tombstoned;
         node.locked_amount = survivor;
         node.withdrawable_slot = withdrawable_slot;
     });
@@ -201,7 +201,7 @@ fn node_principal_is_never_available_to_pay_rewards() {
     let credited: u64 = p
         .node_pdas()
         .iter()
-        .map(|node| p.env.get::<Node>(node).claimable_rewards)
+        .map(|node| p.env.get::<Member>(node).claimable_rewards)
         .sum();
     assert!(
         credited <= pool,

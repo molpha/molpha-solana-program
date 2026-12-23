@@ -8,16 +8,16 @@ use crate::utils::registry_account::RegistryAllocation;
 use crate::{
     error::MolphaError,
     state::{
-        Registry, RegistryBuilder, RegistryMut, RegistryRef, MAX_REDUNDANCY_BUFFER,
-        MAX_REGISTRY_NODES,
+        AdmissionDelay, MemberKind, Registry, RegistryBuilder, RegistryMut, RegistryRef,
+        MAX_REDUNDANCY_BUFFER, MAX_REGISTRY_NODES,
     },
 };
 
 /// Mutable pointer to the current immutable registry snapshot, and the head of the root chain the
 /// EVM and Starknet mirrors follow.
 ///
-/// Encoding of the chain: `docs/registry-sync.md` in `molpha-verifier`, frozen. Once it has started
-/// ([`RegistryState::start_root_chain`]) every published version extends it, and
+/// Encoding of the chain: `docs/registry-sync.md` in `molpha-verifier`, frozen. The first version
+/// published, which adds the Molpha signer, starts it and every later one extends it.
 /// [`RegistryState::publish`] is the only writer.
 ///
 /// `REGISTRY_SOURCE` reads `root` straight from the account bytes (offset 12, length 32), so the
@@ -26,20 +26,21 @@ use crate::{
 #[derive(InitSpace)]
 pub struct RegistryState {
     pub current_version: u32,
-    /// The current version's root, all zero until the chain starts.
+    /// The current version's root; all zero for the empty genesis version 0.
     pub root: [u8; 32],
     pub next_version: u32,
     pub bump: u8,
-    /// The id of the next provider to register. Starts at 1 and only grows: ids are never reused.
-    pub next_provider_id: u32,
+    /// The id of the next member to register. Starts at 0 and only grows: ids are never reused.
+    pub next_member_id: u32,
     /// The key-table hashes in `root`, which a new version is compared with.
     pub node_keys_hash: [u8; 32],
     pub provider_keys_hash: [u8; 32],
     /// Redundancy buffer the next published version takes; `0` when no change is staged.
     pub staged_redundancy_buffer: u8,
+    pub admission_delay: AdmissionDelay,
 }
 
-const _: () = assert!(RegistryState::SPACE == 8 + 4 + 32 + 4 + 1 + 4 + 64 + 1);
+const _: () = assert!(RegistryState::SPACE == 8 + 4 + 32 + 4 + 1 + 4 + 64 + 1 + 16);
 
 /// The accounts a registry transition reads and writes.
 pub struct RegistryTransition<'a, 'info> {
@@ -64,48 +65,37 @@ impl RegistryState {
     pub fn init(&mut self, bump: u8) {
         self.next_version = 1;
         self.bump = bump;
-        self.next_provider_id = 1;
     }
 
-    /// Hand out the next provider id.
-    pub fn take_provider_id(&mut self) -> Result<u32> {
-        let id = self.next_provider_id;
-        self.next_provider_id = id
+    /// Hand out the next member id.
+    pub fn take_member_id(&mut self) -> Result<u32> {
+        let id = self.next_member_id;
+        self.next_member_id = id
             .checked_add(1)
-            .ok_or(error!(crate::error::MolphaError::ProviderIdExhausted))?;
+            .ok_or(error!(MolphaError::MemberIdExhausted))?;
         Ok(id)
     }
 
-    /// Whether versions have roots. A caller has no say in it, so no publish can skip the chain.
-    pub fn root_chain_started(&self) -> bool {
+    /// Whether a version has been published since genesis, so that there is a root to extend. A
+    /// caller has no say in it, so no publish can skip the chain.
+    pub fn has_root(&self) -> bool {
         self.root != [0; 32]
     }
 
-    /// Start the root chain at the current version, `registry`. Its previous root is the anchor
-    /// value of this program, which is returned.
-    pub fn start_root_chain(
-        &mut self,
-        registry: &mut RegistryMut<'_>,
-        min_signatures: u8,
-    ) -> Result<[u8; 32]> {
-        require!(
-            !self.root_chain_started(),
-            MolphaError::RootChainAlreadyStarted
-        );
-        let anchor = registry_anchor(&crate::ID.to_bytes());
-        self.set_root(registry, anchor, min_signatures)?;
-        Ok(anchor)
-    }
-
-    /// Extend the chain by `next`, the version after the current one. A version that changes none
-    /// of the keys and not `min_signatures` has no valid preimage, and would stop every mirror for
-    /// good, so it is refused.
+    /// Extend the chain by `next`, the version after the current one; the first version starts it
+    /// from this program's anchor value. A later version that changes none of the keys and not
+    /// `min_signatures` has no valid preimage, and would stop every mirror for good, so it is
+    /// refused.
     fn extend_root_chain(
         &mut self,
         next: &mut RegistryMut<'_>,
         previous_min_signatures: u8,
         min_signatures: u8,
     ) -> Result<()> {
+        if !self.has_root() {
+            let anchor = registry_anchor(&crate::ID.to_bytes());
+            return self.set_root(next, anchor, min_signatures);
+        }
         let before = (self.node_keys_hash, self.provider_keys_hash);
         self.set_root(next, self.root, min_signatures)?;
         require!(
@@ -171,8 +161,8 @@ impl RegistryState {
     }
 
     /// Publish the next registry version: copy the current snapshot into the next account, run
-    /// `apply` on the copy, and size the account to the members it ends up with. Once the root
-    /// chain has started, extend it by the version.
+    /// `apply` on the copy, size the account to the members it ends up with, and extend the root
+    /// chain by the version.
     ///
     /// `added` is how many members `apply` may add; one that takes a hole adds no slot.
     fn publish<F, R>(
@@ -219,13 +209,11 @@ impl RegistryState {
             }
             let result = apply(&mut builder)?;
             let slot_count = builder.header.records();
-            if self.root_chain_started() {
-                self.extend_root_chain(
-                    &mut next,
-                    previous_min_signatures,
-                    transition.min_signatures,
-                )?;
-            }
+            self.extend_root_chain(
+                &mut next,
+                previous_min_signatures,
+                transition.min_signatures,
+            )?;
             (result, slot_count)
         };
         allocation.settle(Registry::space(slot_count))?;
@@ -235,92 +223,45 @@ impl RegistryState {
         Ok(result)
     }
 
-    /// Publish a version with `node` added, carrying its signing key: in the lowest vacant slot,
-    /// or after the last slot when there is none. Returns its slot.
-    pub fn insert_node(
+    /// Publish a version with a member added, carrying its signing key: a node or a provider in the
+    /// lowest free slot of its table, the Molpha signer in provider slot 0. Returns the slot.
+    pub fn insert_member(
         &mut self,
         transition: &RegistryTransition<'_, '_>,
-        node: Pubkey,
+        kind: MemberKind,
+        account: Pubkey,
         key: SignerXy,
-    ) -> Result<u32> {
+    ) -> Result<u8> {
         self.publish(transition, 1, |next| {
-            let slot = next.insert_node(node, key)?;
-            Ok(u32::try_from(slot).unwrap())
+            let slot = match kind {
+                MemberKind::Node => next.insert_node(account, key)?,
+                MemberKind::Provider => next.insert_provider(account, key)?,
+                MemberKind::MolphaSigner => next.insert_molpha_signer(account, key)?,
+            };
+            // Both tables end below 256.
+            Ok(slot as u8)
         })
     }
 
-    /// Publish a version with a provider added, carrying its signing key: in the lowest free
-    /// provider slot. A new slot past the last one adds its record (and slot 0, the reserved hole,
-    /// the first time); a freed slot adds none. Returns the slot.
-    pub fn insert_provider(
+    /// Publish a version without `account`. Its slot becomes a hole; every other member keeps its
+    /// slot.
+    pub fn remove_member(
         &mut self,
         transition: &RegistryTransition<'_, '_>,
-        provider: Pubkey,
-        key: SignerXy,
-    ) -> Result<u32> {
-        let (expected_slot, providers) = {
-            let current = RegistryRef::load(transition.current.as_ref())?;
-            (
-                current
-                    .first_free_provider_slot()
-                    .ok_or(error!(MolphaError::ProviderSlotsFull))?,
-                usize::from(current.provider_count),
-            )
-        };
-        let added = (expected_slot + 1).saturating_sub(providers);
-        self.publish(transition, added, |next| {
-            let slot = next.insert_provider(provider, key)?;
-            debug_assert_eq!(slot, expected_slot);
-            Ok(u32::try_from(slot).unwrap())
-        })
+        account: Pubkey,
+    ) -> Result<()> {
+        self.publish(transition, 0, |next| next.remove_member(account))
     }
 
-    /// Publish a version with the Molpha signer in the reserved provider slot 0.
-    pub fn insert_molpha_signer(
+    /// Publish a version in which `account` signs with `key`, at the slot it already holds. Every
+    /// other member, and the policy, carry over unchanged.
+    pub fn replace_member_key(
         &mut self,
         transition: &RegistryTransition<'_, '_>,
-        provider: Pubkey,
+        account: Pubkey,
         key: SignerXy,
     ) -> Result<()> {
-        let added = usize::from(transition.current.load()?.provider_count == 0);
-        self.publish(transition, added, |next| {
-            next.insert_molpha_signer(provider, key)
-        })
-    }
-
-    /// Publish a version without `provider`. Its record becomes a hole; every other member keeps
-    /// its slot. Returns the provider slot it held.
-    pub fn remove_provider(
-        &mut self,
-        transition: &RegistryTransition<'_, '_>,
-        provider: Pubkey,
-    ) -> Result<u32> {
-        self.publish(transition, 0, |next| {
-            Ok(u32::try_from(next.remove_provider(provider)?).unwrap())
-        })
-    }
-
-    /// Publish a version in which `node` signs with `key`, at the index it already holds.
-    /// Returns that index. Every other member, and the policy, carry over unchanged.
-    pub fn replace_node_key(
-        &mut self,
-        transition: &RegistryTransition<'_, '_>,
-        node: Pubkey,
-        key: SignerXy,
-    ) -> Result<u32> {
-        self.publish(transition, 0, |next| {
-            let index = next.replace_key(node, key)?;
-            Ok(u32::try_from(index).unwrap())
-        })
-    }
-
-    /// Publish a version without `node`. Its slot becomes a hole; every other member keeps its slot.
-    pub fn remove_node(
-        &mut self,
-        transition: &RegistryTransition<'_, '_>,
-        node: Pubkey,
-    ) -> Result<()> {
-        self.publish(transition, 0, |next| next.remove_node(node))
+        self.publish(transition, 0, |next| next.replace_key(account, key))
     }
 
     /// Publish a version without `nodes`. Returns the node slot count of the new version.
@@ -349,16 +290,6 @@ impl RegistryState {
     /// buffer.
     pub fn republish(&mut self, transition: &RegistryTransition<'_, '_>) -> Result<u8> {
         self.publish(transition, 0, |next| Ok(next.header.redundancy_buffer))
-    }
-
-    pub fn set_redundancy_buffer(
-        &mut self,
-        transition: &RegistryTransition<'_, '_>,
-        redundancy_buffer: u8,
-    ) -> Result<()> {
-        self.publish(transition, 0, |next| {
-            next.header.set_redundancy_buffer(redundancy_buffer)
-        })
     }
 
     pub fn seeds(&self) -> [&[u8]; 2] {

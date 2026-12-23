@@ -4,7 +4,7 @@
 
 use molpha::error::MolphaError;
 use molpha::events::NodeReinstated;
-use molpha::state::{Node, NodeStatus, OffenceKind};
+use molpha::state::{Member, MemberStatus, OffenceKind};
 use molpha_tests::env::{assert_anchor_error, assert_molpha_error, only_event};
 use molpha_tests::scenario::Protocol;
 use solana_signer::Signer;
@@ -23,7 +23,7 @@ fn frozen_protocol() -> (Protocol, usize) {
     let index = 1;
     let node_pda = p.nodes[index].pda;
     p.freeze_via_inactivity(&gateway, &node_pda);
-    assert_eq!(p.env.get::<Node>(&node_pda).status, NodeStatus::Frozen);
+    assert_eq!(p.env.get::<Member>(&node_pda).status, MemberStatus::Frozen);
     (p, index)
 }
 
@@ -44,8 +44,8 @@ fn a_thawed_node_is_reinstated_by_anyone_and_rejoins_the_registry() {
     let ix = p.reinstate_node_ix(&stranger.pubkey(), &owner);
     let meta = p.env.send_ok(&[ix], &[&stranger]);
 
-    let node: Node = p.env.get(&node_pda);
-    assert_eq!(node.status, NodeStatus::Active);
+    let node: Member = p.env.get(&node_pda);
+    assert_eq!(node.status, MemberStatus::Active);
     let registry = p.env.registry(expected_version);
     assert_eq!(registry.node_count as usize, NODE_COUNT);
     assert!(registry.nodes.contains(&node_pda));
@@ -68,8 +68,8 @@ fn a_still_frozen_node_cannot_be_reinstated_by_a_stranger() {
     let failed = p.env.send_err(&[ix], &[&stranger]);
     assert_molpha_error(&failed, MolphaError::NodeStillFrozen);
     assert_eq!(
-        p.env.get::<Node>(&p.nodes[index].pda).status,
-        NodeStatus::Frozen
+        p.env.get::<Member>(&p.nodes[index].pda).status,
+        MemberStatus::Frozen
     );
 }
 
@@ -82,8 +82,8 @@ fn a_still_frozen_node_cannot_be_reinstated_early_by_its_owner() {
     let failed = p.env.send_err(&[ix], &[&owner]);
     assert_molpha_error(&failed, MolphaError::NodeStillFrozen);
     assert_eq!(
-        p.env.get::<Node>(&p.nodes[index].pda).status,
-        NodeStatus::Frozen
+        p.env.get::<Member>(&p.nodes[index].pda).status,
+        MemberStatus::Frozen
     );
 }
 
@@ -96,8 +96,8 @@ fn the_protocol_authority_may_thaw_a_node_early() {
     let ix = p.reinstate_node_ix(&authority.pubkey(), &owner);
     p.env.send_ok(&[ix], &[&authority]);
     assert_eq!(
-        p.env.get::<Node>(&p.nodes[index].pda).status,
-        NodeStatus::Active
+        p.env.get::<Member>(&p.nodes[index].pda).status,
+        MemberStatus::Active
     );
 }
 
@@ -136,7 +136,7 @@ fn a_tombstoned_node_is_never_reinstated_even_by_the_authority() {
     p.env.send_ok(&[ix], &[&owner]);
     let node_pda = p.nodes[0].pda;
     p.overwrite_node(&node_pda, |node| {
-        node.status = NodeStatus::Tombstoned;
+        node.status = MemberStatus::Tombstoned;
     });
 
     let authority = p.authority.insecure_clone();
@@ -152,7 +152,7 @@ fn a_frozen_node_that_is_still_in_the_registry_is_not_added_twice() {
     // Freeze in place, without removing the node from the registry first.
     let node_pda = p.nodes[0].pda;
     p.overwrite_node(&node_pda, |node| {
-        node.status = NodeStatus::Frozen;
+        node.status = MemberStatus::Frozen;
         node.frozen_until = 0;
     });
 

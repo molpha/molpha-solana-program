@@ -27,8 +27,9 @@ fn phase_protocol() -> Protocol {
 }
 
 fn duty(signers: usize, timestamp: u64) -> Duty {
-    // A selected coalition is quorum + redundancy_buffer (one here).
-    Duty::new(18, (signers - 1) as u8)
+    // A selected coalition is quorum + redundancy_buffer (one here). Version 19 is the first with
+    // 18 nodes.
+    Duty::new(19, (signers - 1) as u8)
         .source_id([signers as u8; 32])
         .at_secs(timestamp)
 }
@@ -87,7 +88,7 @@ fn submit_attestation_cu_matrix() {
 fn submit_attestation_18_signer_verifier_phases() {
     let mut protocol = phase_protocol();
     let submitter = protocol.env.keypair();
-    let duty = Duty::new(30, 17)
+    let duty = Duty::new(31, 17)
         .source_id([0x18; 32])
         .at_secs(1_700_010_000);
     let signed = protocol.sign_duty(duty);
@@ -185,8 +186,7 @@ fn registry_transition_cu() {
     let ix = protocol.register_node_ix(&owner.pubkey(), &args, &authority.pubkey());
     let register = protocol.env.send_ok(&[ix], &[&authority, &owner]);
 
-    let next = protocol.current_version() + 1;
-    let ix = protocol.update_registry_policy_ix(&authority.pubkey(), next, 2);
+    let ix = protocol.update_registry_policy_ix(&authority.pubkey(), 2);
     let policy = protocol.env.send_ok(&[ix], &[&authority]);
 
     let node_owner = protocol.nodes[0].owner.insecure_clone();
@@ -196,7 +196,7 @@ fn registry_transition_cu() {
     let mut small = Protocol::start();
     small.register_nodes("registry-transition-cu-slash", 8);
     let reporter = small.reporter();
-    let duty = Duty::new(8, 4);
+    let duty = Duty::new(small.current_version(), 4);
     let selection = small.selection_bits(&duty);
     let a = small.sign_duty_with_bits(duty.value([0x01; 32]), &selection[0..4], None);
     let b = small.sign_duty_with_bits(duty.value([0x02; 32]), &selection[2..6], None);

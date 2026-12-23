@@ -35,7 +35,7 @@ fn javascript_wire_signatures_execute_through_sbf_without_reencoding_loss() {
         let mut scalar = [0; 32];
         scalar[31] = 5;
         p.register_provider(NodeKey::from_secret(scalar));
-        assert_eq!(p.current_version(), 5);
+        assert_eq!(p.current_version(), 6);
         let wire = unhex(case["args_hex"].as_str().unwrap());
         let args = SubmitAttestationArgs::try_from_slice(&wire).unwrap();
         assert_eq!(borsh::to_vec(&args).unwrap(), wire);

@@ -4,7 +4,7 @@ use anchor_lang::prelude::Pubkey;
 use molpha::error::MolphaError;
 use molpha::events::{NodePunished, OffenceProven};
 use molpha::state::{
-    Evidence, Node, NodeStatus, OffenceKind, PunishmentCase, UnsolicitedSigningEvidence,
+    Evidence, Member, MemberStatus, OffenceKind, PunishmentCase, UnsolicitedSigningEvidence,
 };
 use molpha_tests::crypto;
 use molpha_tests::env::{assert_anchor_error, assert_molpha_error, events, only_event};
@@ -25,7 +25,7 @@ struct Case {
 }
 
 fn duty() -> Duty {
-    Duty::new(NODE_COUNT as u32, SIGS)
+    Duty::new(NODE_COUNT as u32 + 1, SIGS)
 }
 
 /// An attestation from three selected nodes plus one that was never asked.
@@ -94,19 +94,19 @@ fn a_proven_unsolicited_signer_is_slashed_tombstoned_and_evicted_alone() {
     let meta = case.p.env.send_ok(&[ix], &[&reporter]);
 
     for node in &guilty {
-        let account: Node = case.p.env.get(node);
-        assert_eq!(account.status, NodeStatus::Tombstoned);
+        let account: Member = case.p.env.get(node);
+        assert_eq!(account.status, MemberStatus::Tombstoned);
         assert_eq!(account.locked_amount, 0);
     }
     // The nodes that were actually selected co-signed a valid attestation; they did nothing wrong.
     for node in &honest_cosigners {
-        let account: Node = case.p.env.get(node);
-        assert_eq!(account.status, NodeStatus::Active);
+        let account: Member = case.p.env.get(node);
+        assert_eq!(account.status, MemberStatus::Active);
         assert_eq!(account.locked_amount, locked_each);
     }
 
     let after = case.p.env.registry(new_version);
-    assert_eq!(after.live_slots().len(), NODE_COUNT - guilty.len());
+    assert_eq!(after.live_nodes().len(), NODE_COUNT - guilty.len());
     for node in &guilty {
         assert!(!after.nodes.contains(node));
     }
@@ -178,7 +178,7 @@ fn a_wrong_coalition_key_fails_the_filing_without_punishing_anyone() {
     let failed = case.p.env.send_err(&[ix], &[&reporter]);
     assert_molpha_error(&failed, MolphaError::InvalidCoalitionKey);
     for node in case.p.node_pdas() {
-        assert_eq!(case.p.env.get::<Node>(&node).status, NodeStatus::Active);
+        assert_eq!(case.p.env.get::<Member>(&node).status, MemberStatus::Active);
     }
 }
 
@@ -195,7 +195,7 @@ fn an_attestation_whose_signature_does_not_verify_proves_nothing() {
     let failed = case.p.env.send_err(&[ix], &[&reporter]);
     assert_molpha_error(&failed, MolphaError::InvalidAggregateSignature);
     for node in case.p.node_pdas() {
-        assert_eq!(case.p.env.get::<Node>(&node).status, NodeStatus::Active);
+        assert_eq!(case.p.env.get::<Member>(&node).status, MemberStatus::Active);
     }
 }
 
@@ -308,7 +308,10 @@ fn two_intruders_in_one_attestation_are_both_punished() {
 
     for bit in &intruders {
         let node = pda_for_bit(&case, *bit);
-        assert_eq!(case.p.env.get::<Node>(&node).status, NodeStatus::Tombstoned);
+        assert_eq!(
+            case.p.env.get::<Member>(&node).status,
+            MemberStatus::Tombstoned
+        );
     }
     let record: PunishmentCase = case.p.env.get(&pda::punishment_case(&args.hash()));
     assert_eq!(record.guilty_count, 2);
