@@ -366,8 +366,10 @@ version's rent.
 
 ### `slash_offence`
 
-A legacy transaction holds up to 8 guilty nodes. For more, use a version 0 transaction with an
-address lookup table: 20 guilty nodes take 737 bytes and about 540K CU.
+A legacy transaction holds up to 8 guilty nodes when neither attestation names a provider. Each
+provider key account adds 32 bytes, so it is 7 with one key and 6 with two different ones. For more,
+use a version 0 transaction with an address lookup table: 20 guilty nodes take 737 bytes and about
+540K CU.
 
 ### Registry snapshots
 
