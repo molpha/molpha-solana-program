@@ -24,7 +24,7 @@ fn with_nodes(domain: &str) -> Protocol {
 }
 
 fn duty() -> Duty {
-    Duty::new(NODE_COUNT as u32, SIGS_REQUIRED)
+    Duty::new(NODE_COUNT as u32 + 1, SIGS_REQUIRED)
 }
 
 /// Sign `duty` with the full selection set and submit it.
@@ -150,9 +150,7 @@ fn submit_attestation_refuses_to_move_the_registry_version_backwards() {
     let mut p = with_nodes("submit-version-ratchet");
     let submitter = p.env.keypair();
     let old_version = p.current_version();
-    let authority = p.authority.insecure_clone();
-    let ix = p.update_registry_policy_ix(&authority.pubkey(), old_version + 1, 4);
-    p.env.send_ok(&[ix], &[&authority]);
+    p.register_nodes("submit-version-next", 1);
 
     let current = Duty::new(old_version + 1, SIGS_REQUIRED).at_secs(1_700_000_500);
     submit(&mut p, &submitter, current);
@@ -423,7 +421,7 @@ fn submit_attestation_accepts_a_quorum_drawn_entirely_outside_the_selection() {
     let mut p = Protocol::builder().redundancy_buffer(1).start();
     p.register_nodes("submit-all-unselected", 16);
     let submitter = p.env.keypair();
-    let duty = Duty::new(16, 5);
+    let duty = Duty::new(p.current_version(), 5);
     let selected = p.selection_bits(&duty);
     assert_eq!(selected.len(), 6);
     let outside: Vec<usize> = (0..16).filter(|bit| !selected.contains(bit)).collect();

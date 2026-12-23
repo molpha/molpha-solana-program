@@ -4,21 +4,20 @@ use anchor_lang::prelude::*;
 
 use crate::{
     events::AdmissionDelaySet,
-    state::{AdmissionPolicy, ProtocolConfig},
+    state::{ProtocolConfig, RegistryState},
 };
 
 /// Raising the delay applies at once, lowering it only after the delay in force has passed.
 /// Members already waiting keep the time they were given.
 pub fn set_admission_delay(ctx: Context<SetAdmissionDelay>, delay_seconds: u32) -> Result<()> {
     let now = Clock::get()?.unix_timestamp;
-    let policy = &mut ctx.accounts.admission_policy;
-    policy.bump = ctx.bumps.admission_policy;
-    policy.set(delay_seconds, now)?;
+    let delay = &mut ctx.accounts.registry_state.admission_delay;
+    delay.set(delay_seconds, now)?;
 
     emit!(AdmissionDelaySet {
-        delay_seconds: policy.delay_seconds,
-        next_delay_seconds: policy.next_delay_seconds,
-        next_effective_at: policy.next_effective_at,
+        delay_seconds: delay.delay_seconds,
+        next_delay_seconds: delay.next_delay_seconds,
+        next_effective_at: delay.next_effective_at,
         set_at: now,
     });
     Ok(())
@@ -26,7 +25,6 @@ pub fn set_admission_delay(ctx: Context<SetAdmissionDelay>, delay_seconds: u32) 
 
 #[derive(Accounts)]
 pub struct SetAdmissionDelay<'info> {
-    #[account(mut)]
     pub authority: Signer<'info>,
 
     #[account(
@@ -36,16 +34,10 @@ pub struct SetAdmissionDelay<'info> {
     )]
     pub protocol_config: Box<Account<'info, ProtocolConfig>>,
 
-    // `init_if_needed`: a missing policy already means a delay of 0, which is what a new account
-    // holds, and nothing ever closes it.
     #[account(
-        init_if_needed,
-        payer = authority,
-        space = AdmissionPolicy::SPACE,
-        seeds = [AdmissionPolicy::SEED_PREFIX],
-        bump,
+        mut,
+        seeds = [RegistryState::SEED_PREFIX],
+        bump = registry_state.bump,
     )]
-    pub admission_policy: Box<Account<'info, AdmissionPolicy>>,
-
-    pub system_program: Program<'info, System>,
+    pub registry_state: Box<Account<'info, RegistryState>>,
 }

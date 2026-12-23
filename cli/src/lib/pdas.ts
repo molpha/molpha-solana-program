@@ -5,15 +5,10 @@ import { u32Le, u64Le } from "./utils";
 export const PROTOCOL_CONFIG_SEED = Buffer.from("molpha_config");
 export const REGISTRY_STATE_SEED = Buffer.from("molpha_registry");
 export const REGISTRY_SEED = Buffer.from("molpha_registry");
-export const ADMISSION_POLICY_SEED = Buffer.from("molpha_admission");
-/** `PendingAddition` seed prefix: `[PENDING_ADDITION_SEED, x]`. */
-export const PENDING_ADDITION_SEED = Buffer.from("molpha_pending");
-/** Permanent owner-keyed node identity and reward account. */
-export const NODE_SEED = Buffer.from("molpha_node");
-/** `KeyXClaim` seed prefix: `[KEY_X_CLAIM_SEED, x]`, the x coordinate of a node or provider key. */
+/** `Member` seed prefix: `[MEMBER_SEED, id_u32_le]`, for nodes, providers and the Molpha signer. */
+export const MEMBER_SEED = Buffer.from("molpha_member");
+/** `KeyXClaim` seed prefix: `[KEY_X_CLAIM_SEED, x]`, the x coordinate of a member's key. */
 export const KEY_X_CLAIM_SEED = Buffer.from("molpha_key_x");
-/** `Provider` seed prefix: `[PROVIDER_SEED, id_u32_le]`. */
-export const PROVIDER_SEED = Buffer.from("molpha_provider");
 export const PLAN_SEED = Buffer.from("molpha_plan");
 export const SUBSCRIPTION_SEED = Buffer.from("molpha_subscription");
 export const FEED_SEED = Buffer.from("molpha_feed");
@@ -68,33 +63,12 @@ export function findRegistryPda(
   );
 }
 
-export function findAdmissionPolicyPda(
+/** The account of the member with id `id`; also its registry record's `account`. */
+export function findMemberPda(
   programId: PublicKey,
+  id: number,
 ): [PublicKey, number] {
-  return PublicKey.findProgramAddressSync([ADMISSION_POLICY_SEED], programId);
-}
-
-/** The pending record of a member waiting out the admission delay, by its key's x coordinate. */
-export function findPendingAdditionPda(
-  programId: PublicKey,
-  x: Uint8Array,
-): [PublicKey, number] {
-  if (x.length !== 32) throw new Error("x coordinate must be 32 bytes");
-  return PublicKey.findProgramAddressSync(
-    [PENDING_ADDITION_SEED, Buffer.from(x)],
-    programId,
-  );
-}
-
-/** Permanent owner-keyed `Node` account. */
-export function findNodePda(
-  programId: PublicKey,
-  owner: PublicKey,
-): [PublicKey, number] {
-  return PublicKey.findProgramAddressSync(
-    [NODE_SEED, owner.toBuffer()],
-    programId,
-  );
+  return PublicKey.findProgramAddressSync([MEMBER_SEED, u32Le(id)], programId);
 }
 
 /**
@@ -111,17 +85,6 @@ export function findKeyXClaimPda(
   else throw new Error("secp256k1 key must be 33 (compressed) or 32 (x) bytes");
   return PublicKey.findProgramAddressSync(
     [KEY_X_CLAIM_SEED, Buffer.from(x)],
-    programId,
-  );
-}
-
-/** `Provider` PDA of the provider with stable id `id`; also its registry record's `account`. */
-export function findProviderPda(
-  programId: PublicKey,
-  id: number,
-): [PublicKey, number] {
-  return PublicKey.findProgramAddressSync(
-    [PROVIDER_SEED, u32Le(id)],
     programId,
   );
 }

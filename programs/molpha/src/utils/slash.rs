@@ -16,7 +16,7 @@ use molpha_verifier::{attestation_selection, CoalitionKey, RegistryView};
 use crate::{
     error::{map_attestation_accounts_err, map_attestation_err, MolphaError},
     events::NodePunished,
-    state::{EvidenceAccounts, Node, NodeStatus, Offence, Registry, RegistryRef},
+    state::{EvidenceAccounts, Member, MemberStatus, Offence, Registry, RegistryRef},
 };
 
 /// Whether two attestations sign different values for one duty — every payload field but `value`
@@ -86,7 +86,7 @@ pub(crate) fn slash_guilty_nodes<'info>(
     let mut batch = PunishmentBatch::default();
     let kind = input.offence.kind();
 
-    // Guilty sets are nodes only: a provider has no deposit to slash and no `Node` account.
+    // Guilty sets are nodes only: a provider has no deposit to slash.
     require!(
         input.guilty_bitmap.node_bits() == input.guilty_bitmap,
         MolphaError::ProviderBitInNodeSet
@@ -108,9 +108,10 @@ pub(crate) fn slash_guilty_nodes<'info>(
             MolphaError::InvalidNodeAccount
         );
 
-        let mut node: Account<Node> = Account::try_from(account_info)?;
+        let mut node: Account<Member> = Account::try_from(account_info)?;
+        node.require_node()?;
 
-        if node.status == NodeStatus::Tombstoned {
+        if node.status == MemberStatus::Tombstoned {
             return Ok(());
         }
 
@@ -118,7 +119,7 @@ pub(crate) fn slash_guilty_nodes<'info>(
             .offence
             .penalty()
             .apply(&mut node, clock.unix_timestamp)?;
-        if node.status == NodeStatus::Tombstoned {
+        if node.status == MemberStatus::Tombstoned {
             node.withdrawable_slot = clock
                 .slot
                 .checked_add(withdrawal_cooldown_slots)
@@ -140,7 +141,7 @@ pub(crate) fn slash_guilty_nodes<'info>(
             punished_at: clock.unix_timestamp,
         });
         batch.victims.push(node.key());
-        node.exit(&Node::owner())?;
+        node.exit(&Member::owner())?;
 
         Ok::<(), Error>(())
     })?;
@@ -150,7 +151,7 @@ pub(crate) fn slash_guilty_nodes<'info>(
 
 /// Proof output from an offence handler, fed into [`slash_guilty_nodes`].
 pub struct SlashInput<'info, 'a> {
-    /// The guilty `Node` accounts, in ascending bit order of `guilty_bitmap`. Accounts after
+    /// The guilty nodes' `Member` accounts, in ascending bit order of `guilty_bitmap`. Accounts after
     /// them are ignored.
     pub guilty_accounts: &'info [AccountInfo<'info>],
     /// The registry snapshot the guilty positions index into.

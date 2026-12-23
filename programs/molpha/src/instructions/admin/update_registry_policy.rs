@@ -1,69 +1,33 @@
 use anchor_lang::prelude::*;
 
 use crate::{
-    events::{RedundancyBufferStaged, RegistryUpdated, RegistryVersionReason},
-    state::{ProtocolConfig, Registry, RegistryState, RegistryTransition},
+    events::RedundancyBufferStaged,
+    state::{ProtocolConfig, Registry, RegistryState},
 };
 
-/// Change the redundancy buffer.
+/// Change the redundancy buffer, from the next registry version on.
 ///
 /// The buffer is not in the root, so a version that changes only the buffer would be empty to a
-/// mirror. Once the root chain has started the change is staged, and the next version published for
-/// any other reason takes it. It cannot be applied to the current version in place: slashing and
-/// tickets redraw past committees with the buffer in the snapshot.
+/// mirror. The change is staged instead, and the next version published for any other reason takes
+/// it. It cannot be applied to the current version in place: slashing and tickets redraw past
+/// committees with the buffer in the snapshot.
 pub fn update_registry_policy(
     ctx: Context<UpdateRegistryPolicy>,
     redundancy_buffer: u8,
 ) -> Result<()> {
-    let now = Clock::get()?.unix_timestamp;
-    if ctx.accounts.registry_state.root_chain_started() {
-        let in_force = ctx.accounts.current_registry.load()?.redundancy_buffer;
-        ctx.accounts
-            .registry_state
-            .stage_buffer(redundancy_buffer, in_force)?;
-        emit!(RedundancyBufferStaged {
-            redundancy_buffer,
-            current_version: ctx.accounts.registry_state.current_version,
-            staged_at: now,
-        });
-        return Ok(());
-    }
-
-    let grace_active_until = ctx.accounts.protocol_config.get_grace_active_until(now)?;
-    // Membership is unchanged; read before the transition bumps `registry_state.next_version`,
-    // which would break exit validation on `new_registry`'s version seed.
-    let (node_count, provider_count) = {
-        let current = ctx.accounts.current_registry.load()?;
-        (current.node_count, current.provider_count)
-    };
-    ctx.accounts.registry_state.set_redundancy_buffer(
-        &RegistryTransition {
-            current: &ctx.accounts.current_registry,
-            next: &ctx.accounts.new_registry,
-            payer: &ctx.accounts.authority,
-            system_program: &ctx.accounts.system_program,
-            grace_active_until,
-            min_signatures: ctx.accounts.protocol_config.min_signers,
-            now,
-            bump: ctx.bumps.new_registry,
-        },
+    let in_force = ctx.accounts.current_registry.load()?.redundancy_buffer;
+    let state = &mut ctx.accounts.registry_state;
+    state.stage_buffer(redundancy_buffer, in_force)?;
+    emit!(RedundancyBufferStaged {
         redundancy_buffer,
-    )?;
-
-    emit!(RegistryUpdated {
-        new_version: ctx.accounts.registry_state.current_version,
-        node_count: u16::from(node_count),
-        redundancy_buffer,
-        reason: RegistryVersionReason::PolicyChanged,
-        updated_at: now,
-        provider_count: u16::from(provider_count),
+        current_version: state.current_version,
+        staged_at: Clock::get()?.unix_timestamp,
     });
     Ok(())
 }
 
 #[derive(Accounts)]
 pub struct UpdateRegistryPolicy<'info> {
-    #[account(mut)]
     pub authority: Signer<'info>,
 
     #[account(
@@ -81,20 +45,8 @@ pub struct UpdateRegistryPolicy<'info> {
     pub registry_state: Account<'info, RegistryState>,
 
     #[account(
-        mut,
         seeds = [Registry::SEED_PREFIX, registry_state.current_version.to_le_bytes().as_ref()],
         bump = current_registry.load()?.bump,
     )]
     pub current_registry: AccountLoader<'info, Registry>,
-
-    /// CHECK: the next registry version's PDA. The handler creates it, or takes over one that
-    /// `extend_registry` allocated, and writes the snapshot.
-    #[account(
-        mut,
-        seeds = [Registry::SEED_PREFIX, registry_state.next_version.to_le_bytes().as_ref()],
-        bump,
-    )]
-    pub new_registry: UncheckedAccount<'info>,
-
-    pub system_program: Program<'info, System>,
 }

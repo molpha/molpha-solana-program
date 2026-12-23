@@ -12,10 +12,10 @@ use molpha::events::{
     AdditionCancelled, AdditionQueued, AdmissionDelaySet, NodeRegistered, ProviderRegistered,
     RedundancyBufferStaged, RegistryAnchored, RegistryUpdated, RegistryVersionReason,
 };
-use molpha::instructions::{MemberEndpoint, UpdateConfigArgs};
+use molpha::instructions::UpdateConfigArgs;
 use molpha::state::{
-    AdmissionPolicy, EquivocationEvidence, Node, NodeStatus, OffenceKind, PendingAddition,
-    Provider, ProviderStatus, RegistryState, MAX_ADMISSION_DELAY_SECONDS,
+    EquivocationEvidence, Member, MemberEndpoint, MemberKind, MemberStatus, OffenceKind,
+    RegistryState, MAX_ADMISSION_DELAY_SECONDS,
 };
 use molpha_tests::crypto::{self, NodeKey};
 use molpha_tests::env::{
@@ -114,16 +114,9 @@ fn follow(p: &Protocol, mut mirror: MirrorState) -> MirrorState {
     mirror
 }
 
-fn with_signer() -> Protocol {
+fn anchored() -> Protocol {
     let mut p = Protocol::builder().min_availability_samples(3).start();
     p.register_nodes("registry-sync", NODES);
-    p.register_molpha_signer(key("molpha-signer"));
-    p
-}
-
-fn anchored() -> Protocol {
-    let mut p = with_signer();
-    p.start_root_chain();
     p
 }
 
@@ -159,12 +152,11 @@ fn set_min_signers(p: &mut Protocol, min_signers: u8) -> litesvm::types::Transac
     p.env.send_ok(&[ix], &[&authority])
 }
 
-/// A signed registration of a node or a provider, without the pending record.
+/// A registration of a node or a provider, not sent yet.
 struct Registration {
     owner: Keypair,
     key: NodeKey,
     member: anchor_lang::prelude::Pubkey,
-    is_node: bool,
     ix: Instruction,
 }
 
@@ -176,10 +168,9 @@ fn node_registration(p: &mut Protocol, domain: &str) -> Registration {
     let args = p.register_node_args(&owner.pubkey(), &key, [0x51; 32], 9_600);
     let ix = p.register_node_ix(&owner.pubkey(), &args, &p.authority.pubkey());
     Registration {
-        member: pda::node(&owner.pubkey()),
+        member: pda::member(p.next_member_id()),
         owner,
         key,
-        is_node: true,
         ix,
     }
 }
@@ -187,44 +178,27 @@ fn node_registration(p: &mut Protocol, domain: &str) -> Registration {
 fn provider_registration(p: &mut Protocol, domain: &str) -> Registration {
     let pending = p.prepare_provider(key(domain));
     Registration {
-        member: pda::provider(pending.id),
+        member: pda::member(pending.id),
         owner: pending.authority,
         key: pending.key,
-        is_node: false,
         ix: pending.ix,
     }
 }
 
 impl Registration {
-    fn delayed_ix(&self) -> Instruction {
-        Protocol::with_pending_addition(self.ix.clone(), &self.key.x)
-    }
-
-    fn queue(&self, p: &mut Protocol) -> litesvm::types::TransactionMetadata {
+    fn send(&self, p: &mut Protocol) -> litesvm::types::TransactionMetadata {
         let authority = p.authority.insecure_clone();
         p.env
-            .send_ok(&[self.delayed_ix()], &[&authority, &self.owner])
+            .send_ok(std::slice::from_ref(&self.ix), &[&authority, &self.owner])
     }
 
     fn activate(&self, p: &mut Protocol, caller: &Keypair) -> litesvm::types::TransactionResult {
-        let ix = p.activate_addition_ix(
-            &caller.pubkey(),
-            &self.key.x,
-            &self.owner.pubkey(),
-            self.member,
-            self.is_node,
-        );
+        let ix = p.activate_addition_ix(&caller.pubkey(), self.member);
         p.env.send(&[ix], &[caller])
     }
 
     fn cancel(&self, p: &mut Protocol, caller: &Keypair) -> litesvm::types::TransactionResult {
-        let ix = p.cancel_addition_ix(
-            &caller.pubkey(),
-            &self.key.x,
-            &self.owner.pubkey(),
-            self.member,
-            self.is_node,
-        );
+        let ix = p.cancel_addition_ix(&caller.pubkey(), self.member);
         p.env.send(&[ix], &[caller])
     }
 }
@@ -249,58 +223,31 @@ fn the_head_root_keeps_its_byte_layout() {
     assert_eq!(data[12..44], root);
 }
 
+/// The first member starts the chain, so every version but the empty genesis one has a root.
 #[test]
-fn the_chain_starts_at_the_current_version_from_the_programs_anchor_value() {
-    let mut p = with_signer();
-    let meta = p.start_root_chain();
-    let version = p.current_version();
-    let mirror = mirror_at(&p, version);
-    follow(&p, mirror.clone());
+fn the_molpha_signer_starts_the_chain_from_the_programs_anchor_value() {
+    let mut p = Protocol::builder().without_molpha_signer().start();
+    let genesis = p.env.registry(0);
+    assert_eq!((genesis.root, genesis.min_signatures), ([0; 32], 0));
+    assert_eq!(state_of(&p).root, [0; 32]);
 
-    let snapshot = p.env.registry(version);
+    let meta = p.register_molpha_signer(key("molpha-signer"));
+    let mirror = mirror_at(&p, 1);
+    let snapshot = p.env.registry(1);
     let event: RegistryAnchored = only_event(&meta);
-    assert_eq!((event.version, event.root), (version, mirror.root()));
+    assert_eq!((event.version, event.root), (1, mirror.root()));
     assert_eq!(event.previous_root, registry_anchor(&molpha::ID.to_bytes()));
     assert_eq!(event.min_signatures, p.config().min_signers);
     assert_eq!(event.published_at, snapshot.active_from as u64);
-}
+    assert_eq!(
+        (snapshot.nodes[64], p.next_member_id()),
+        (pda::member(0), 1)
+    );
+    let event: ProviderRegistered = only_event(&meta);
+    assert_eq!((event.id, event.slot), (0, 0));
 
-#[test]
-fn the_chain_needs_the_molpha_signer_first_and_starts_once() {
-    let mut p = Protocol::start();
-    p.register_nodes("registry-sync-anchor", NODES);
-    // An ordinary provider leaves the reserved slot 0 empty.
-    p.register_provider(key("ordinary-provider"));
-    let authority = p.authority.insecure_clone();
-    let ix = p.start_root_chain_ix(&authority.pubkey());
-    let err = p.env.send_err(&[ix], &[&authority]);
-    assert_molpha_error(&err, MolphaError::MolphaSignerMissing);
-
-    p.register_molpha_signer(key("molpha-signer"));
-    let stranger = p.env.keypair();
-    let ix = p.start_root_chain_ix(&stranger.pubkey());
-    let err = p.env.send_err(&[ix], &[&stranger]);
-    assert_anchor_error(&err, anchor_lang::error::ErrorCode::ConstraintHasOne);
-
-    p.start_root_chain();
-    let ix = p.start_root_chain_ix(&authority.pubkey());
-    let err = p.env.send_err(&[ix], &[&authority]);
-    assert_molpha_error(&err, MolphaError::RootChainAlreadyStarted);
-    p.register_nodes("registry-sync-anchor-later", 1);
-    let ix = p.start_root_chain_ix(&authority.pubkey());
-    let err = p.env.send_err(&[ix], &[&authority]);
-    assert_molpha_error(&err, MolphaError::RootChainAlreadyStarted);
-    follow(&p, mirror_at(&p, p.current_version() - 1));
-}
-
-#[test]
-fn versions_before_the_anchor_have_no_root() {
-    let p = with_signer();
-    for version in 0..=p.current_version() {
-        let snapshot = p.env.registry(version);
-        assert_eq!((snapshot.root, snapshot.min_signatures), ([0; 32], 0));
-    }
-    assert_eq!(state_of(&p).root, [0; 32]);
+    p.register_nodes("after-anchor", NODES);
+    follow(&p, mirror);
 }
 
 // ---------------------------------------------------------------------------
@@ -308,72 +255,267 @@ fn versions_before_the_anchor_have_no_root() {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn the_molpha_signer_takes_the_reserved_slot_beside_existing_providers() {
-    let mut p = Protocol::start();
-    p.register_nodes("molpha-signer-slot", NODES);
-    let ordinary = p.register_provider(key("ordinary-provider"));
-    let next_id = p.next_provider_id();
-    let signer = p.register_molpha_signer(key("molpha-signer"));
+fn the_molpha_signer_is_the_first_member_and_the_only_one() {
+    let mut p = Protocol::builder().without_molpha_signer().start();
+    let authority = p.authority.insecure_clone();
+    for r in [
+        node_registration(&mut p, "too-early-node"),
+        provider_registration(&mut p, "too-early-provider"),
+    ] {
+        let err = p.env.send_err(&[r.ix], &[&authority, &r.owner]);
+        assert_molpha_error(&err, MolphaError::MolphaSignerMissing);
+    }
+    assert_eq!((p.current_version(), p.next_member_id()), (0, 0));
 
-    assert_eq!(p.providers[ordinary].slot, Some(1));
-    assert_eq!(p.providers[signer].bit(), 64);
-    assert_eq!(p.next_provider_id(), next_id, "id 0 is reserved for it");
-    let snapshot = p.env.registry(p.current_version());
-    assert_eq!(snapshot.nodes[64], pda::provider(0));
-    assert_eq!(snapshot.nodes[65], p.providers[ordinary].pda);
+    p.register_molpha_signer(key("molpha-signer"));
+    let owner = p.env.keypair();
+    let p2p = p.p2p_key();
+    let args = p.molpha_signer_args(&owner.pubkey(), &key("another-signer"), p2p);
+    let ix = p.register_provider_ix(&owner.pubkey(), &args);
+    let err = p.env.send_err(&[ix], &[&authority, &owner]);
+    assert_molpha_error(&err, MolphaError::MolphaSignerAlreadyRegistered);
 }
 
 #[test]
-fn the_molpha_signer_registers_once_with_the_authority_and_a_valid_proof() {
-    let mut p = Protocol::start();
-    p.register_nodes("molpha-signer-once", NODES);
-    let signer = p.env.keypair();
-    let stranger = p.env.keypair();
+fn the_molpha_signer_registers_with_the_authority_and_a_valid_proof() {
+    let mut p = Protocol::builder().without_molpha_signer().start();
+    let (signer, stranger) = (p.env.keypair(), p.env.keypair());
     let authority = p.authority.insecure_clone();
-    let k = key("molpha-signer");
     let p2p = p.p2p_key();
-    let args = p.register_provider_args(&signer.pubkey(), &k, p2p);
+    let args = p.molpha_signer_args(&signer.pubkey(), &key("molpha-signer"), p2p);
 
-    let ix = p.register_molpha_signer_ix(&stranger.pubkey(), &signer.pubkey(), &args);
+    let mut ix = p.register_provider_ix(&signer.pubkey(), &args);
+    ix.accounts[0].pubkey = stranger.pubkey();
     let err = p.env.send_err(&[ix], &[&stranger, &signer]);
     assert_anchor_error(&err, anchor_lang::error::ErrorCode::ConstraintHasOne);
 
     // The proof is bound to the authority that registers the key.
-    let ix = p.register_molpha_signer_ix(&authority.pubkey(), &stranger.pubkey(), &args);
+    let ix = p.register_provider_ix(&stranger.pubkey(), &args);
     let err = p.env.send_err(&[ix], &[&authority, &stranger]);
     assert_molpha_error(&err, MolphaError::InvalidPoP);
 
     let mut wrong = args.clone();
-    wrong.endpoint = MemberEndpoint::Node {
-        ip: [127, 0, 0, 1],
-        port: 1,
-    };
-    let ix = p.register_molpha_signer_ix(&authority.pubkey(), &signer.pubkey(), &wrong);
+    wrong.endpoint = MemberEndpoint::MolphaSigner { p2p_key: [0; 32] };
+    let ix = p.register_provider_ix(&signer.pubkey(), &wrong);
     let err = p.env.send_err(&[ix], &[&authority, &signer]);
-    assert_molpha_error(&err, MolphaError::MemberKindMismatch);
+    assert_molpha_error(&err, MolphaError::InvalidP2pKey);
 
-    let ix = p.register_molpha_signer_ix(&authority.pubkey(), &signer.pubkey(), &args);
-    let meta = p.env.send_ok(&[ix], &[&authority, &signer]);
-    let event: ProviderRegistered = only_event(&meta);
-    assert_eq!((event.id, event.slot), (0, 0));
-
-    let other = p.register_provider_args(&signer.pubkey(), &key("another-signer"), p2p);
-    let ix = p.register_molpha_signer_ix(&authority.pubkey(), &signer.pubkey(), &other);
-    p.env.send_err(&[ix], &[&authority, &signer]);
+    let ix = p.register_provider_ix(&signer.pubkey(), &args);
+    p.env.send_ok(&[ix], &[&authority, &signer]);
 }
 
 #[test]
 fn the_molpha_signer_rotates_but_never_leaves() {
     let mut p = anchored();
     let mirror = mirror_at(&p, p.current_version());
-    let authority = p.providers[0].authority.insecure_clone();
+    let authority = p.molpha_signer.as_ref().unwrap().authority.insecure_clone();
     let ix = p.eject_provider_ix(&authority.pubkey(), 0);
     let err = p.env.send_err(&[ix], &[&authority]);
     assert_molpha_error(&err, MolphaError::MolphaSignerNotRemovable);
 
-    p.rotate_provider_key(0, key("molpha-signer-2"));
+    p.rotate_molpha_signer_key(key("molpha-signer-2"));
     let mirror = follow(&p, mirror);
-    assert_eq!(mirror.key_at(64).unwrap()[..32], p.providers[0].key.x);
+    let signer = p.molpha_signer.as_ref().unwrap();
+    assert_eq!(mirror.key_at(64).unwrap()[..32], signer.key.x);
+}
+
+/// A delay set before the first member applies to it as to any other. Nothing enters the registry
+/// before it, and it cannot be cancelled, which would leave the protocol without a signer.
+#[test]
+fn a_delayed_molpha_signer_still_comes_first() {
+    let mut p = Protocol::builder().without_molpha_signer().start();
+    p.set_admission_delay(60);
+    // Waiting publishes nothing, so only the id check keeps a node from taking the signer's id.
+    let authority = p.authority.insecure_clone();
+    let early = node_registration(&mut p, "ahead-of-the-signer");
+    let err = p.env.send_err(&[early.ix], &[&authority, &early.owner]);
+    assert_molpha_error(&err, MolphaError::MolphaSignerMissing);
+
+    p.register_molpha_signer(key("molpha-signer"));
+    assert_eq!(p.member(0).status, MemberStatus::Pending);
+    let node = node_registration(&mut p, "behind-the-signer");
+    node.send(&mut p);
+    let ix = p.cancel_addition_ix(&authority.pubkey(), pda::member(0));
+    let err = p.env.send_err(&[ix], &[&authority]);
+    assert_molpha_error(&err, MolphaError::MolphaSignerNotRemovable);
+
+    p.env.advance_seconds(60);
+    let caller = p.env.keypair();
+    let err = node.activate(&mut p, &caller).unwrap_err();
+    assert_molpha_error(&err, MolphaError::MolphaSignerMissing);
+    assert_eq!(p.current_version(), 0);
+
+    let ix = p.activate_addition_ix(&caller.pubkey(), pda::member(0));
+    let meta = p.env.send_ok(&[ix], &[&caller]);
+    let event: RegistryAnchored = only_event(&meta);
+    assert_eq!(event.version, 1);
+    let mirror = mirror_at(&p, 1);
+    node.activate(&mut p, &caller).unwrap();
+    follow(&p, mirror);
+}
+
+/// Settings can change before the first member. There is no version to publish yet; the first one
+/// takes them.
+#[test]
+fn policy_set_before_the_first_member_applies_to_it() {
+    let mut p = Protocol::builder().without_molpha_signer().start();
+    let min_signers = p.config().min_signers + 1;
+    let meta = set_min_signers(&mut p, min_signers);
+    assert!(events::<RegistryUpdated>(&meta).is_empty());
+    let authority = p.authority.insecure_clone();
+    let buffer = p.env.registry(0).redundancy_buffer + 1;
+    let ix = p.update_registry_policy_ix(&authority.pubkey(), buffer);
+    p.env.send_ok(&[ix], &[&authority]);
+    assert_eq!(p.current_version(), 0);
+
+    p.register_molpha_signer(key("molpha-signer"));
+    let first = p.env.registry(1);
+    assert_eq!(
+        (first.min_signatures, first.redundancy_buffer),
+        (min_signers, buffer)
+    );
+    mirror_at(&p, 1);
+}
+
+// ---------------------------------------------------------------------------
+// one account for every kind
+// ---------------------------------------------------------------------------
+
+/// Only a node locks a deposit, earns rewards or is reinstated, whatever state another kind is in.
+#[test]
+fn node_only_instructions_refuse_the_other_kinds() {
+    let mut p = anchored();
+    let index = p.register_provider(key("kind-provider"));
+    let gateway = p.register_gateway();
+    let provider = p.providers[index].pda;
+    let owner = p.providers[index].authority.insecure_clone();
+    p.fund_usdc(&owner.pubkey(), 0);
+    // States and balances no instruction gives a provider, so that only the kind stops them.
+    let refuse = |p: &mut Protocol, status: MemberStatus, ix: Instruction| {
+        p.overwrite_node(&provider, |m| {
+            m.status = status;
+            m.locked_amount = 1;
+            m.claimable_rewards = 1;
+        });
+        let err = p.env.send_err(&[ix], &[&owner]);
+        assert_molpha_error(&err, MolphaError::MemberKindMismatch);
+    };
+    let ix = p.claim_member_rewards_ix(&owner.pubkey(), provider);
+    refuse(&mut p, MemberStatus::Active, ix);
+    let ix = p.withdraw_member_deposit_ix(&owner.pubkey(), provider);
+    refuse(&mut p, MemberStatus::Deactivated, ix);
+    let ix = p.reinstate_member_ix(&owner.pubkey(), provider, p.current_version() + 1);
+    refuse(&mut p, MemberStatus::Frozen, ix);
+    p.overwrite_node(&provider, |m| {
+        m.status = MemberStatus::Active;
+        m.locked_amount = 0;
+        m.claimable_rewards = 0;
+    });
+
+    // Slashing takes the guilty nodes' accounts from the caller, too.
+    let victim = p.nodes[0].pda;
+    let epoch = p.run_epoch_missing(&gateway, &victim, 3);
+    let reporter = p.reporter();
+    let mut ix = p.slash_inactivity_ix(&reporter.pubkey(), epoch, &victim);
+    for account in &mut ix.accounts {
+        if account.pubkey == victim {
+            account.pubkey = provider;
+        }
+    }
+    p.env.send_err(&[ix], &[&reporter]);
+    assert_eq!(p.member(p.providers[index].id).status, MemberStatus::Active);
+}
+
+/// Nobody acts on another member's account, and an endpoint is of its member's kind.
+#[test]
+fn members_are_told_apart_by_their_authority_and_kind() {
+    let mut p = anchored();
+    let index = p.register_provider(key("apart-provider"));
+    let provider = p.providers[index].pda;
+    let node_owner = p.nodes[0].owner.insecure_clone();
+    let next = p.current_version() + 1;
+    let proof = p.provider_key_rotation_proof(index, &key("apart-rotation"));
+    let p2p_key = p.p2p_key();
+    p.fund_usdc(&node_owner.pubkey(), 0);
+    for ix in [
+        p.deactivate_member_ix(&node_owner.pubkey(), provider),
+        p.rotate_member_key_ix(&node_owner.pubkey(), provider, proof, next),
+        p.update_endpoint_raw_ix(
+            &node_owner.pubkey(),
+            provider,
+            MemberEndpoint::Provider { p2p_key },
+        ),
+        p.claim_member_rewards_ix(&node_owner.pubkey(), p.nodes[1].pda),
+        p.withdraw_member_deposit_ix(&node_owner.pubkey(), p.nodes[1].pda),
+    ] {
+        let err = p.env.send_err(&[ix], &[&node_owner]);
+        assert_molpha_error(&err, MolphaError::UnauthorizedNodeAuthority);
+    }
+
+    let node = MemberEndpoint::Node {
+        ip: [127, 0, 0, 1],
+        port: 1,
+    };
+    let provider_owner = p.providers[index].authority.insecure_clone();
+    let signer_owner = p.molpha_signer.as_ref().unwrap().authority.insecure_clone();
+    for (owner, member, endpoint) in [
+        (
+            &node_owner,
+            p.nodes[0].pda,
+            MemberEndpoint::Provider { p2p_key },
+        ),
+        (&provider_owner, provider, node),
+        (
+            &provider_owner,
+            provider,
+            MemberEndpoint::MolphaSigner { p2p_key },
+        ),
+        (
+            &signer_owner,
+            pda::member(0),
+            MemberEndpoint::Provider { p2p_key },
+        ),
+    ] {
+        let ix = p.update_endpoint_raw_ix(&owner.pubkey(), member, endpoint);
+        let err = p.env.send_err(&[ix], &[owner]);
+        assert_molpha_error(&err, MolphaError::MemberKindMismatch);
+    }
+    let ix = p.update_endpoint_raw_ix(
+        &signer_owner.pubkey(),
+        pda::member(0),
+        MemberEndpoint::MolphaSigner { p2p_key },
+    );
+    p.env.send_ok(&[ix], &[&signer_owner]);
+    assert_eq!(p.member(0).p2p_key, p2p_key);
+}
+
+/// One counter numbers every kind, and one owner can hold several members.
+#[test]
+fn member_ids_are_shared_and_an_owner_can_hold_several() {
+    let mut p = anchored();
+    let id = p.next_member_id();
+    assert_eq!(id as usize, 1 + NODES);
+    let owner = p.env.keypair();
+    let deposit = p.args.minimum_node_deposit;
+    p.fund_usdc(&owner.pubkey(), deposit * 2);
+    let authority = p.authority.insecure_clone();
+    for (i, domain) in ["several-0", "several-1"].into_iter().enumerate() {
+        let args = p.register_node_args(&owner.pubkey(), &key(domain), [0x52; 32], 9_700);
+        let ix = p.register_node_ix(&owner.pubkey(), &args, &authority.pubkey());
+        p.env.send_ok(&[ix], &[&authority, &owner]);
+        let member = p.member(id + i as u32);
+        assert_eq!((member.id, member.kind), (id + i as u32, MemberKind::Node));
+        assert_eq!(usize::from(member.slot), NODES + i);
+    }
+    let index = p.register_provider(key("shared-ids"));
+    assert_eq!(p.providers[index].id, id + 2);
+    assert_eq!(p.member(id + 2).kind, MemberKind::Provider);
+
+    // Leaving with one of them does not touch the other.
+    let ix = p.deactivate_member_ix(&owner.pubkey(), pda::member(id));
+    p.env.send_ok(&[ix], &[&owner]);
+    assert_eq!(p.member(id).status, MemberStatus::Deactivated);
+    assert_eq!(p.member(id + 1).status, MemberStatus::Active);
 }
 
 // ---------------------------------------------------------------------------
@@ -392,13 +534,13 @@ fn a_mirror_follows_every_way_a_version_is_published() {
     p.register_provider(key("provider-2"));
     p.env.advance_seconds(30);
     p.rotate_node_key(1, key("rotated-node"));
-    p.rotate_provider_key(1, key("rotated-provider"));
+    p.rotate_provider_key(0, key("rotated-provider"));
     deactivate(&mut p, 2);
-    p.eject_provider(1);
+    p.eject_provider(0);
     // The hole is taken again.
     p.register_nodes("registry-sync-refill", 1);
     set_min_signers(&mut p, 4);
-    p.rotate_provider_key(0, key("rotated-molpha-signer"));
+    p.rotate_molpha_signer_key(key("rotated-molpha-signer"));
     assert_eq!(p.current_version(), start + 12);
     let middle = follow(&p, anchor.clone());
 
@@ -424,7 +566,7 @@ fn a_mirror_follows_every_way_a_version_is_published() {
 }
 
 /// The caller cannot publish off the chain: every publishing instruction pins the registry state,
-/// which holds the head root, the snapshots and, for a registration, the admission policy.
+/// which holds the head root and the admission delay, and the snapshots.
 #[test]
 fn a_version_cannot_be_published_around_the_chain() {
     let refuse = |p: &mut Protocol, name: &str, ix: &Instruction, signers: &[&Keypair]| {
@@ -432,15 +574,11 @@ fn a_version_cannot_be_published_around_the_chain() {
         // A foreign account is refused by its owner, before its address is compared.
         let seeds = anchor_lang::error::ErrorCode::ConstraintSeeds;
         let foreign = anchor_lang::error::ErrorCode::AccountOwnedByWrongProgram;
-        let mut pinned = vec![
+        for (account, expected) in [
             (pda::registry_state(), foreign),
             (pda::registry(next - 1), foreign),
             (pda::registry(next), seeds),
-        ];
-        if name.starts_with("register_node") {
-            pinned.push((pda::admission_policy(), seeds));
-        }
-        for (account, expected) in pinned {
+        ] {
             let slot = ix
                 .accounts
                 .iter()
@@ -458,22 +596,21 @@ fn a_version_cannot_be_published_around_the_chain() {
         assert_eq!(p.current_version() + 1, next, "{name}");
     };
 
-    let mut p = Protocol::start();
-    p.register_nodes("around-the-chain", 8);
+    let mut p = Protocol::builder().without_molpha_signer().start();
     let authority = p.authority.insecure_clone();
     let signer = p.env.keypair();
     let p2p = p.p2p_key();
-    let args = p.register_provider_args(&signer.pubkey(), &key("molpha-signer"), p2p);
-    let ix = p.register_molpha_signer_ix(&authority.pubkey(), &signer.pubkey(), &args);
+    let args = p.molpha_signer_args(&signer.pubkey(), &key("molpha-signer"), p2p);
+    let ix = p.register_provider_ix(&signer.pubkey(), &args);
     refuse(
         &mut p,
-        "register_molpha_signer",
+        "register_node, Molpha signer",
         &ix,
         &[&authority, &signer],
     );
 
     p.register_molpha_signer(key("molpha-signer"));
-    p.start_root_chain();
+    p.register_nodes("around-the-chain", 8);
     let owner = p.nodes[0].owner.insecure_clone();
     let ix = p.deactivate_node_ix(0, &owner.pubkey());
     refuse(&mut p, "deactivate_node", &ix, &[&owner]);
@@ -485,8 +622,6 @@ fn a_version_cannot_be_published_around_the_chain() {
     let args = config_args(&p, 4);
     let ix = update_config_ix(&authority.pubkey(), &args, p.current_version());
     refuse(&mut p, "update_config", &ix, &[&authority]);
-    let ix = p.update_registry_policy_ix(&authority.pubkey(), p.current_version() + 1, 3);
-    refuse(&mut p, "update_registry_policy", &ix, &[&authority]);
 
     let duty = Duty::new(p.current_version(), 4);
     let selection = p.selection_bits(&duty);
@@ -520,16 +655,10 @@ fn a_version_cannot_be_published_around_the_chain() {
     );
 
     p.set_admission_delay(1);
-    node.queue(&mut p);
+    node.send(&mut p);
     p.env.advance_seconds(1);
     let caller = p.env.keypair();
-    let ix = p.activate_addition_ix(
-        &caller.pubkey(),
-        &node.key.x,
-        &node.owner.pubkey(),
-        node.member,
-        true,
-    );
+    let ix = p.activate_addition_ix(&caller.pubkey(), node.member);
     refuse(&mut p, "activate_addition", &ix, &[&caller]);
 }
 
@@ -557,8 +686,6 @@ fn published_at_does_not_follow_the_clock_backwards() {
 fn punishing_nodes_that_already_left_publishes_nothing() {
     let mut p = Protocol::start();
     p.register_nodes("departed", 8);
-    p.register_molpha_signer(key("molpha-signer"));
-    p.start_root_chain();
     let mirror = mirror_at(&p, p.current_version());
 
     let duty = Duty::new(p.current_version(), 4);
@@ -587,10 +714,10 @@ fn punishing_nodes_that_already_left_publishes_nothing() {
     assert!(events::<RegistryUpdated>(&meta).is_empty());
     // They are punished all the same.
     for bit in guilty {
-        let node: Node = p.env.get(&p.nodes[bit].pda);
+        let node: Member = p.env.get(&p.nodes[bit].pda);
         assert_eq!(
             (node.status, node.locked_amount),
-            (NodeStatus::Tombstoned, 0)
+            (MemberStatus::Tombstoned, 0)
         );
     }
     assert_eq!(
@@ -643,7 +770,7 @@ fn a_redundancy_buffer_change_waits_for_the_next_version() {
     let in_force = p.env.registry(version).redundancy_buffer;
     let authority = p.authority.insecure_clone();
     let stage = |p: &mut Protocol, buffer: u8| {
-        let ix = p.update_registry_policy_ix(&authority.pubkey(), p.current_version() + 1, buffer);
+        let ix = p.update_registry_policy_ix(&authority.pubkey(), buffer);
         p.env.send(&[ix], &[&authority])
     };
 
@@ -703,20 +830,17 @@ fn a_redundancy_buffer_change_waits_for_the_next_version() {
 fn without_a_delay_a_registration_publishes_at_once() {
     let mut p = anchored();
     let mirror = mirror_at(&p, p.current_version());
-    let authority = p.authority.insecure_clone();
     for configured in [false, true] {
         if configured {
             p.set_admission_delay(0);
         }
         let r = node_registration(&mut p, &format!("no-delay-{configured}"));
-        // A pending record is refused when nothing has to wait.
-        let err = p.env.send_err(&[r.delayed_ix()], &[&authority, &r.owner]);
-        assert_molpha_error(&err, MolphaError::PendingAdditionMismatch);
         let version = p.current_version();
-        p.env
-            .send_ok(std::slice::from_ref(&r.ix), &[&authority, &r.owner]);
+        let meta = r.send(&mut p);
         assert_eq!(p.current_version(), version + 1);
-        assert_eq!(p.env.get::<Node>(&r.member).status, NodeStatus::Active);
+        assert!(events::<AdditionQueued>(&meta).is_empty());
+        let member: Member = p.env.get(&r.member);
+        assert_eq!(member.status, MemberStatus::Active);
     }
     follow(&p, mirror);
 }
@@ -727,40 +851,34 @@ fn a_delayed_member_waits_and_then_anyone_activates_it() {
     let mirror = mirror_at(&p, p.current_version());
     p.set_admission_delay(3_600);
     let stranger = p.env.keypair();
-    let authority = p.authority.insecure_clone();
 
-    for is_node in [true, false] {
-        let r = if is_node {
+    for kind in [MemberKind::Node, MemberKind::Provider] {
+        let r = if kind == MemberKind::Node {
             node_registration(&mut p, "delayed-node")
         } else {
             provider_registration(&mut p, "delayed-provider")
         };
         let version = p.current_version();
-        // The delay cannot be skipped by leaving the record out.
-        let err = p
-            .env
-            .send_err(std::slice::from_ref(&r.ix), &[&authority, &r.owner]);
-        assert_molpha_error(&err, MolphaError::PendingAdditionMismatch);
-
         let now = p.env.unix_timestamp();
-        let meta = r.queue(&mut p);
+        let meta = r.send(&mut p);
         assert_eq!(p.current_version(), version);
         assert!(!p.env.account_exists(&pda::registry(version + 1)));
-        let pending: PendingAddition = p.env.get(&pda::pending_addition(&r.key.x));
-        assert_eq!(pending.member, r.member);
-        assert_eq!(pending.matures_at, now + 3_600);
+        let member: Member = p.env.get(&r.member);
+        assert_eq!((member.kind, member.status), (kind, MemberStatus::Pending));
+        assert_eq!(
+            (member.slot, member.matures_at),
+            (Member::NO_SLOT, now + 3_600)
+        );
         let event: AdditionQueued = only_event(&meta);
-        assert_eq!((event.member, event.matures_at), (r.member, now + 3_600));
+        assert_eq!(
+            (event.member, event.id, event.kind),
+            (r.member, member.id, kind)
+        );
+        assert_eq!(event.matures_at, now + 3_600);
         assert_eq!((event.pubkey_x, event.pubkey_y), (r.key.x, r.key.y));
         assert_eq!(event.authority, r.owner.pubkey());
-        if is_node {
-            let node: Node = p.env.get(&r.member);
-            assert_eq!(node.status, NodeStatus::Pending);
-            assert_eq!(node.locked_amount, p.args.minimum_node_deposit);
-        } else {
-            let provider: Provider = p.env.get(&r.member);
-            assert_eq!(provider.status, ProviderStatus::Pending);
-            assert_eq!(provider.slot, Provider::NO_SLOT);
+        if kind == MemberKind::Node {
+            assert_eq!(member.locked_amount, p.args.minimum_node_deposit);
         }
 
         p.env.warp_to(now + 3_599);
@@ -768,32 +886,27 @@ fn a_delayed_member_waits_and_then_anyone_activates_it() {
         assert_molpha_error(&err, MolphaError::AdditionNotMature);
 
         p.env.warp_to(now + 3_600);
-        let owner_lamports = p.env.lamports(&r.owner.pubkey());
         let meta = r.activate(&mut p, &stranger).unwrap();
         assert_eq!(p.current_version(), version + 1);
-        assert!(!p.env.account_exists(&pda::pending_addition(&r.key.x)));
-        assert_eq!(
-            p.env.lamports(&r.owner.pubkey()),
-            owner_lamports + p.env.rent_minimum(PendingAddition::SPACE)
-        );
         let snapshot = p.env.registry(version + 1);
         let bit = usize::from(snapshot.index_of(&r.member).unwrap());
         assert_eq!(snapshot.keys[bit], (r.key.x, r.key.y));
-        if is_node {
-            assert_eq!(p.env.get::<Node>(&r.member).status, NodeStatus::Active);
+        let member: Member = p.env.get(&r.member);
+        assert_eq!(member.status, MemberStatus::Active);
+        if kind == MemberKind::Node {
+            assert_eq!(usize::from(member.slot), bit);
             let event: NodeRegistered = only_event(&meta);
             assert_eq!(event.registry_version, version + 1);
-            assert_eq!(event.owner, r.owner.pubkey());
+            assert_eq!((event.owner, event.id), (r.owner.pubkey(), member.id));
             assert_eq!(event.index as usize, bit);
         } else {
-            let provider: Provider = p.env.get(&r.member);
-            assert_eq!(provider.status, ProviderStatus::Active);
-            assert_eq!(usize::from(provider.slot) + 64, bit);
+            assert_eq!(usize::from(member.slot) + 64, bit);
             let event: ProviderRegistered = only_event(&meta);
             assert_eq!(usize::from(event.slot) + 64, bit);
             assert_eq!(event.registry_version, version + 1);
         }
-        r.activate(&mut p, &stranger).unwrap_err();
+        let err = r.activate(&mut p, &stranger).unwrap_err();
+        assert_molpha_error(&err, MolphaError::AdditionNotPending);
     }
     p.assert_solvent();
     follow(&p, mirror);
@@ -804,7 +917,7 @@ fn a_waiting_member_can_do_nothing_else() {
     let mut p = anchored();
     p.set_admission_delay(3_600);
     let r = node_registration(&mut p, "waiting-node");
-    r.queue(&mut p);
+    r.send(&mut p);
 
     let ix = p.deactivate_node_raw_ix(&r.owner.pubkey(), &r.owner.pubkey());
     let err = p.env.send_err(&[ix], &[&r.owner]);
@@ -817,8 +930,8 @@ fn a_waiting_member_can_do_nothing_else() {
     assert_molpha_error(&err, MolphaError::NodeNotFrozen);
 
     let r = provider_registration(&mut p, "waiting-provider");
-    r.queue(&mut p);
-    let ix = p.eject_provider_ix(&r.owner.pubkey(), p.next_provider_id() - 1);
+    r.send(&mut p);
+    let ix = p.eject_provider_ix(&r.owner.pubkey(), p.next_member_id() - 1);
     p.env.send_err(&[ix], &[&r.owner]);
 }
 
@@ -833,9 +946,9 @@ fn an_addition_is_cancelled_by_its_owner_or_the_protocol_authority() {
 
     for (i, by_authority) in [true, false].into_iter().enumerate() {
         let node = node_registration(&mut p, &format!("cancel-node-{i}"));
-        node.queue(&mut p);
+        node.send(&mut p);
         let provider = provider_registration(&mut p, &format!("cancel-provider-{i}"));
-        provider.queue(&mut p);
+        provider.send(&mut p);
         for r in [&node, &provider] {
             let err = r.cancel(&mut p, &stranger).unwrap_err();
             assert_molpha_error(&err, MolphaError::UnauthorizedNodeAuthority);
@@ -846,12 +959,12 @@ fn an_addition_is_cancelled_by_its_owner_or_the_protocol_authority() {
                 (event.member, event.cancelled_by),
                 (r.member, caller.pubkey())
             );
-            assert!(!p.env.account_exists(&pda::pending_addition(&r.key.x)));
-            r.activate(&mut p, &stranger).unwrap_err();
+            let err = r.activate(&mut p, &stranger).unwrap_err();
+            assert_molpha_error(&err, MolphaError::AdditionNotPending);
         }
         assert_eq!(
-            p.env.get::<Provider>(&provider.member).status,
-            ProviderStatus::Removed
+            p.env.get::<Member>(&provider.member).status,
+            MemberStatus::Deactivated
         );
 
         // The deposit comes back at once: the node never signed anything.
@@ -870,74 +983,6 @@ fn an_addition_is_cancelled_by_its_owner_or_the_protocol_authority() {
     follow(&p, mirror);
 }
 
-/// The record names its member, and only that member can be activated or cancelled with it.
-#[test]
-fn a_pending_record_works_for_its_own_member_only() {
-    let mut p = anchored();
-    p.set_admission_delay(60);
-    let early = node_registration(&mut p, "matured");
-    early.queue(&mut p);
-    p.env.advance_seconds(60);
-    let late = node_registration(&mut p, "not-matured");
-    late.queue(&mut p);
-    let provider = provider_registration(&mut p, "waiting-provider");
-    provider.queue(&mut p);
-    let caller = p.env.keypair();
-
-    let ix = p.activate_addition_ix(
-        &caller.pubkey(),
-        &early.key.x,
-        &early.owner.pubkey(),
-        late.member,
-        true,
-    );
-    let err = p.env.send_err(&[ix], &[&caller]);
-    assert_molpha_error(&err, MolphaError::InvalidNodeAccount);
-    let ix = p.activate_addition_ix(
-        &caller.pubkey(),
-        &early.key.x,
-        &early.owner.pubkey(),
-        provider.member,
-        false,
-    );
-    let err = p.env.send_err(&[ix], &[&caller]);
-    assert_molpha_error(&err, MolphaError::InvalidNodeAccount);
-    let ix = p.cancel_addition_ix(
-        &late.owner.pubkey(),
-        &early.key.x,
-        &early.owner.pubkey(),
-        late.member,
-        true,
-    );
-    let err = p.env.send_err(&[ix], &[&late.owner]);
-    assert_molpha_error(&err, MolphaError::InvalidNodeAccount);
-
-    // Neither member, and rent sent to someone else.
-    let mut ix = p.activate_addition_ix(
-        &caller.pubkey(),
-        &early.key.x,
-        &early.owner.pubkey(),
-        early.member,
-        true,
-    );
-    let node = ix.accounts.iter().position(|a| a.pubkey == early.member);
-    ix.accounts[node.unwrap()].pubkey = molpha::ID;
-    ix.accounts[node.unwrap()].is_writable = false;
-    let err = p.env.send_err(&[ix], &[&caller]);
-    assert_molpha_error(&err, MolphaError::ExactlyOneMember);
-    let ix = p.activate_addition_ix(
-        &caller.pubkey(),
-        &early.key.x,
-        &caller.pubkey(),
-        early.member,
-        true,
-    );
-    let err = p.env.send_err(&[ix], &[&caller]);
-    assert_molpha_error(&err, MolphaError::InvalidRentReceiver);
-
-    early.activate(&mut p, &caller).unwrap();
-}
-
 /// A stolen authority key can raise the delay but not switch it off in time to matter.
 #[test]
 fn the_delay_rises_at_once_and_falls_only_after_itself() {
@@ -953,7 +998,7 @@ fn the_delay_rises_at_once_and_falls_only_after_itself() {
 
     p.set_admission_delay(1_000);
     let queued = node_registration(&mut p, "keeps-its-time");
-    queued.queue(&mut p);
+    queued.send(&mut p);
     let matures_at = p.env.unix_timestamp() + 1_000;
 
     let now = p.env.unix_timestamp();
@@ -966,20 +1011,21 @@ fn the_delay_rises_at_once_and_falls_only_after_itself() {
     );
     p.env.warp_to(now + 999);
     let r = node_registration(&mut p, "still-delayed");
-    let err = p
-        .env
-        .send_err(std::slice::from_ref(&r.ix), &[&authority, &r.owner]);
-    assert_molpha_error(&err, MolphaError::PendingAdditionMismatch);
+    r.send(&mut p);
+    let member: Member = p.env.get(&r.member);
+    assert_eq!(member.status, MemberStatus::Pending);
+    assert_eq!(member.matures_at, now + 999 + 1_000);
     p.env.warp_to(now + 1_000);
-    p.env
-        .send_ok(std::slice::from_ref(&r.ix), &[&authority, &r.owner]);
+    let r = node_registration(&mut p, "not-delayed");
+    r.send(&mut p);
+    assert_eq!(p.env.get::<Member>(&r.member).status, MemberStatus::Active);
 
     // Neither change moved the member that was already waiting.
-    let pending: PendingAddition = p.env.get(&pda::pending_addition(&queued.key.x));
-    assert_eq!(pending.matures_at, matures_at);
+    let member: Member = p.env.get(&queued.member);
+    assert_eq!(member.matures_at, matures_at);
     queued.activate(&mut p, &stranger).unwrap();
-    let policy: AdmissionPolicy = p.env.get(&pda::admission_policy());
-    assert_eq!(policy.current(p.env.unix_timestamp()), 0);
+    let delay = state_of(&p).admission_delay;
+    assert_eq!(delay.current(p.env.unix_timestamp()), 0);
 }
 
 // ---------------------------------------------------------------------------
@@ -987,39 +1033,20 @@ fn the_delay_rises_at_once_and_falls_only_after_itself() {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn a_delayed_registration_fits_a_legacy_packet() {
+fn a_registration_fits_a_legacy_packet() {
     let mut p = anchored();
-    p.set_admission_delay(60);
     for r in [
         node_registration(&mut p, "size-node"),
         provider_registration(&mut p, "size-provider"),
     ] {
         let authority = p.authority.insecure_clone();
         let size = p.env.transaction_size(
-            &[set_compute_unit_limit(600_000), r.delayed_ix()],
+            &[set_compute_unit_limit(600_000), r.ix],
             &[&authority, &r.owner],
         );
-        println!("register_node, delayed: {size} bytes");
+        println!("register_node: {size} bytes");
         assert!(size <= PACKET_DATA_SIZE);
     }
-}
-
-/// What the chain adds to a publish. The hashes cover both full tables whatever the registry
-/// holds, so this does not grow with it.
-#[test]
-fn the_root_chain_costs_a_bounded_amount_of_compute() {
-    let measure = |anchor: bool| {
-        let mut p = with_signer();
-        if anchor {
-            p.start_root_chain();
-        }
-        let owner = p.nodes[0].owner.insecure_clone();
-        let ix = p.deactivate_node_ix(0, &owner.pubkey());
-        p.env.send_ok(&[ix], &[&owner]).compute_units_consumed
-    };
-    let (without, with) = (measure(false), measure(true));
-    println!("deactivate_node: {without} CU without a root chain, {with} CU with it");
-    assert!(with - without < 60_000, "{} CU", with - without);
 }
 
 /// A full registry: the heaviest publish there is, on the default heap.
@@ -1027,8 +1054,6 @@ fn the_root_chain_costs_a_bounded_amount_of_compute() {
 fn a_full_registry_still_publishes_with_a_root() {
     let mut p = Protocol::start();
     p.register_nodes("full-sync", 64);
-    p.register_molpha_signer(key("molpha-signer"));
-    p.start_root_chain();
     let mirror = mirror_at(&p, p.current_version());
     p.add_active_providers("full-sync-providers", 191);
     assert_eq!(p.env.registry(p.current_version()).live_slots().len(), 256);

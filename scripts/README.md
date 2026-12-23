@@ -18,7 +18,8 @@ yarn register-nodes --input generated-nodes.json
 ```
 
 `register-nodes` needs a built IDL (`anchor build -p molpha`), an initialized protocol
-(`yarn molpha init`) and an authority wallet funded with SOL and USDC. It refuses to send anything
+(`yarn molpha init`) whose Molpha signer is registered
+(`yarn molpha provider register --molpha-signer`), and an authority wallet funded with SOL and USDC. It refuses to send anything
 until every unregistered node has `ip` and `port` set. Each script documents its options in its
 header.
 

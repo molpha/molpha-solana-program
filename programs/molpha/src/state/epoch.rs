@@ -21,7 +21,7 @@ const BPS: u128 = 10_000;
 /// One epoch of the reward pool: its window, pinned ticket threshold, swept income and the
 /// per-node participation counters fed by tickets.
 ///
-/// Counters are keyed by an epoch-local roster of `Node` PDAs rather than by registry slot,
+/// Counters are keyed by an epoch-local roster of node `Member` PDAs rather than by registry slot,
 /// because a slot is handed to another node once its holder leaves (a new registration takes the
 /// lowest hole) while one epoch spans several versions.
 /// The roster fills lazily as tickets name nodes for the first time.
@@ -211,7 +211,7 @@ impl EpochState {
         hints: &[u16],
     ) -> Result<u32> {
         // The roster is for nodes. Selection is node-only by construction; masking here keeps a
-        // provider record from ever being resolved as a `Node` account.
+        // provider record from ever being resolved as a node.
         let selection = selection.node_bits();
         let signers = signers.node_bits();
         require!(

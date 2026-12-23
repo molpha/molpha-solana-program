@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 
 /**
- * Sync node endpoint (IP/port) from a generated-nodes manifest to on-chain
- * permanent owner-keyed Node accounts via `update_node_endpoint`.
+ * Sync node endpoint (IP/port) from a generated-nodes manifest to the
+ * registered nodes via `update_node_endpoint`.
  *
  * For each node in the manifest, fetches the on-chain endpoint and sends an
  * update transaction when it differs from the manifest values.
@@ -26,15 +26,15 @@
 const fs = require("fs");
 const path = require("path");
 const anchor = require("@coral-xyz/anchor");
-const { Keypair, PublicKey, ComputeBudgetProgram } = require("@solana/web3.js");
+const { Keypair, ComputeBudgetProgram } = require("@solana/web3.js");
 const {
   resolveConnectionOptions,
   resolveManifestRpc,
   loadProgram,
   VALID_CLUSTERS,
 } = require("./lib/molpha-provider");
+const { loadNodeMembers } = require("./lib/node-manifest");
 
-const NODE_SEED = Buffer.from("molpha_node");
 const DEFAULT_INPUT = path.resolve(process.cwd(), "generated-nodes.json");
 
 function parseArgs(argv) {
@@ -92,11 +92,16 @@ function formatIpv4(ipBytes) {
   return Array.from(ipBytes).join(".");
 }
 
-function findNodePda(programId, nodeOwner) {
-  return PublicKey.findProgramAddressSync(
-    [NODE_SEED, nodeOwner.toBuffer()],
-    programId,
-  )[0];
+/** The node `owner` runs: its active one, else the last it registered. */
+function nodeOfOwner(members, owner) {
+  const owned = members.filter(({ member }) => member.authority.equals(owner));
+  const active = owned.filter(({ member }) => member.status.active);
+  if (active.length > 1) {
+    throw new Error(
+      `${owner.toBase58()} runs nodes ${active.map(({ id }) => id).join(", ")}; use \`molpha registry update-endpoint --id\``,
+    );
+  }
+  return active[0] ?? owned[owned.length - 1] ?? null;
 }
 
 function loadManifest(filepath) {
@@ -169,6 +174,8 @@ async function main() {
     console.log(`Fee payer: ${provider.wallet.publicKey.toBase58()}\n`);
   }
 
+  const members = await loadNodeMembers(program);
+
   let checked = 0;
   let skipped = 0;
   let updated = 0;
@@ -197,19 +204,15 @@ async function main() {
       );
     }
 
-    const nodePda = findNodePda(programId, nodeOwner.publicKey);
     checked += 1;
 
-    let chainNode;
-    try {
-      chainNode = await program.account.node.fetch(nodePda);
-    } catch {
-      console.log(
-        `${label} (${ownerPk}): skipping — Node not found at ${nodePda.toBase58()}`,
-      );
+    const found = nodeOfOwner(members, nodeOwner.publicKey);
+    if (!found) {
+      console.log(`${label} (${ownerPk}): skipping — no node registered`);
       skipped += 1;
       continue;
     }
+    const { address: nodePda, member: chainNode } = found;
 
     const chainEndpoint = `${formatIpv4(chainNode.ip)}:${chainNode.port}`;
     const targetEndpoint = `${node.ip}:${node.port}`;
@@ -248,8 +251,7 @@ async function main() {
       .updateNodeEndpoint(args)
       .accountsPartial({
         nodeOwner: nodeOwner.publicKey,
-        node: nodePda,
-        provider: null,
+        member: nodePda,
       })
       .preInstructions([
         ComputeBudgetProgram.setComputeUnitLimit({ units: 200_000 }),

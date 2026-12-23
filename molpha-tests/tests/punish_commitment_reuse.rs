@@ -3,7 +3,7 @@
 use molpha::error::MolphaError;
 use molpha::events::{NodePunished, OffenceProven};
 use molpha::state::{
-    CommitmentReuseEvidence, Evidence, MembershipAction, Node, NodeStatus, OffenceKind,
+    CommitmentReuseEvidence, Evidence, Member, MemberStatus, MembershipAction, OffenceKind,
     PunishmentCase,
 };
 use molpha_tests::crypto;
@@ -26,11 +26,11 @@ struct Case {
 }
 
 fn duty_a() -> Duty {
-    Duty::new(NODE_COUNT as u32, SIGS).source_id([0x11; 32])
+    Duty::new(NODE_COUNT as u32 + 1, SIGS).source_id([0x11; 32])
 }
 
 fn duty_b() -> Duty {
-    Duty::new(NODE_COUNT as u32, SIGS)
+    Duty::new(NODE_COUNT as u32 + 1, SIGS)
         .source_id([0x22; 32])
         .value([0xbb; 32])
 }
@@ -108,8 +108,8 @@ fn a_proven_commitment_reuse_halves_the_stake_tombstones_and_evicts_the_intersec
     let meta = case.p.env.send_ok(&[ix], &[&reporter]);
 
     for node in &guilty {
-        let account: Node = case.p.env.get(node);
-        assert_eq!(account.status, NodeStatus::Tombstoned);
+        let account: Member = case.p.env.get(node);
+        assert_eq!(account.status, MemberStatus::Tombstoned);
         assert_eq!(
             account.locked_amount,
             locked_each - locked_each / 2,
@@ -125,14 +125,14 @@ fn a_proven_commitment_reuse_halves_the_stake_tombstones_and_evicts_the_intersec
     }
     for node in case.p.node_pdas() {
         if !guilty.contains(&node) {
-            let account: Node = case.p.env.get(&node);
-            assert_eq!(account.status, NodeStatus::Active);
+            let account: Member = case.p.env.get(&node);
+            assert_eq!(account.status, MemberStatus::Active);
             assert_eq!(account.locked_amount, locked_each);
         }
     }
 
     let after = case.p.env.registry(new_version);
-    assert_eq!(after.live_slots().len(), NODE_COUNT - guilty.len());
+    assert_eq!(after.live_nodes().len(), NODE_COUNT - guilty.len());
     for node in &guilty {
         assert!(!after.nodes.contains(node));
     }
@@ -176,13 +176,13 @@ fn a_proven_commitment_reuse_halves_the_stake_tombstones_and_evicts_the_intersec
             .expect("guilty node is registered")
             .owner
             .insecure_clone();
-        let survivor = case.p.env.get::<Node>(node).locked_amount;
+        let survivor = case.p.env.get::<Member>(node).locked_amount;
         let destination = pda::ata(&owner.pubkey(), &case.p.usdc_mint);
         let before = case.p.env.token_balance(&destination);
         let ix = case.p.withdraw_node_deposit_ix(&owner.pubkey());
         case.p.env.send_ok(&[ix], &[&owner]);
         assert_eq!(case.p.env.token_balance(&destination), before + survivor);
-        assert_eq!(case.p.env.get::<Node>(node).locked_amount, 0);
+        assert_eq!(case.p.env.get::<Member>(node).locked_amount, 0);
     }
 }
 
@@ -366,7 +366,7 @@ fn an_attestation_whose_signature_does_not_verify_proves_nothing() {
     let failed = case.p.env.send_err(&[ix], &[&reporter]);
     assert_molpha_error(&failed, MolphaError::InvalidAggregateSignature);
     for node in case.p.node_pdas() {
-        assert_eq!(case.p.env.get::<Node>(&node).status, NodeStatus::Active);
+        assert_eq!(case.p.env.get::<Member>(&node).status, MemberStatus::Active);
     }
 }
 
@@ -441,7 +441,7 @@ fn a_second_filing_does_not_compound_the_slash_on_an_already_tombstoned_node() {
     case.p.env.send_ok(&[ix], &[&reporter]);
     let balances: Vec<u64> = guilty
         .iter()
-        .map(|n| case.p.env.get::<Node>(n).locked_amount)
+        .map(|n| case.p.env.get::<Member>(n).locked_amount)
         .collect();
 
     // A second, genuinely distinct nonce-reuse case over the same (now tombstoned) coalition.
@@ -470,7 +470,7 @@ fn a_second_filing_does_not_compound_the_slash_on_an_already_tombstoned_node() {
     assert_molpha_error(&failed, MolphaError::NothingToPunish);
 
     for (node, expected) in guilty.iter().zip(balances) {
-        assert_eq!(case.p.env.get::<Node>(node).locked_amount, expected);
+        assert_eq!(case.p.env.get::<Member>(node).locked_amount, expected);
     }
 }
 

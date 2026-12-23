@@ -13,13 +13,13 @@ pub enum MolphaError {
     InvalidNodeIndex,
     #[msg("Node account does not match expected index/owner")]
     InvalidNodeAccount,
-    #[msg("Caller is not node.owner or registry.authority")]
+    #[msg("the signer is not the authority of this member")]
     UnauthorizedNodeAuthority,
     #[msg("pending_node_count >= registry.node_count or node_index_hint >= registry.node_count")]
     NodeCapExceeded,
     #[msg("PoP Schnorr verification failed at registration")]
     InvalidPoP,
-    #[msg("Instruction requires Active node status")]
+    #[msg("the member is not active")]
     NodeNotActive,
     #[msg("Submitted compressed pubkey does not decompress to a valid curve point")]
     PubkeyNotOnCurve,
@@ -227,33 +227,25 @@ pub enum MolphaError {
     RegistryNotAllocated,
     #[msg("evidence against a superseded registry version must be filed within max_settlement_delay_seconds of its grace window ending")]
     EvidenceExpired,
-    #[msg("provider ids are exhausted")]
-    ProviderIdExhausted,
+    #[msg("member ids are exhausted")]
+    MemberIdExhausted,
     #[msg("provider is already in the registry")]
     ProviderAlreadyInRegistry,
     #[msg("all provider slots are taken")]
     ProviderSlotsFull,
-    #[msg("provider is not in the registry")]
-    ProviderNotInRegistry,
     #[msg("p2p key is not a valid ed25519 public key")]
     InvalidP2pKey,
-    #[msg("provider is not active")]
-    ProviderNotActive,
-    #[msg("provider was removed")]
-    ProviderRemoved,
     #[msg("a node bitmap may not name a provider bit")]
     ProviderBitInNodeSet,
     #[msg("no set provider bit names the required provider")]
     ProviderAbsent,
-    #[msg("pass exactly one of the node and provider accounts")]
-    ExactlyOneMember,
-    #[msg("the endpoint kind does not match the account being registered")]
+    #[msg("the member is not of the kind this needs")]
     MemberKindMismatch,
     #[msg("a node registration needs the owner's USDC account and the node deposit vault")]
     NodeDepositAccountsMissing,
     #[msg("the registry version changes nothing a mirror can follow")]
     EmptyRegistryVersion,
-    #[msg("the Molpha signer is not registered; call register_molpha_signer first")]
+    #[msg("the Molpha signer has to enter the registry first")]
     MolphaSignerMissing,
     #[msg("the Molpha signer is already registered; rotate its key instead")]
     MolphaSignerAlreadyRegistered,
@@ -261,14 +253,10 @@ pub enum MolphaError {
     MolphaSignerNotRemovable,
     #[msg("the admission delay is above its ceiling")]
     InvalidAdmissionDelay,
-    #[msg("pass pending_addition exactly when an admission delay is in force")]
-    PendingAdditionMismatch,
     #[msg("the admission delay has not passed yet")]
     AdditionNotMature,
     #[msg("the member is not waiting to be admitted")]
     AdditionNotPending,
-    #[msg("the root chain has already started")]
-    RootChainAlreadyStarted,
 }
 
 pub(crate) fn map_attestation_err(error: AttestationError) -> anchor_lang::error::Error {

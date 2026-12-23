@@ -378,7 +378,7 @@ export function remainingBitsFromOffence(
         ),
       ),
     );
-    // A provider is not a committee member and has no Node account.
+    // A provider is not a committee member and is never slashed.
     return bitmapBits(nodeBitsOf(signersBitmap)).filter(
       (bit) => !selection.has(bit),
     );

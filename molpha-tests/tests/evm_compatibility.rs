@@ -9,7 +9,7 @@
 //! this duty; [`FIXTURE_MESSAGE_HASH`] pins the same value on the Solana side, and the test
 //! below checks the two agree. The key material, duty and coalition are live inputs.
 
-use molpha::state::{Feed, Node};
+use molpha::state::{Feed, Member};
 use molpha_tests::crypto::{self, NodeKey};
 use molpha_tests::pda;
 use molpha_tests::scenario::{Duty, Protocol};
@@ -197,15 +197,24 @@ fn the_program_accepts_an_attestation_from_the_fixture_coalition() {
     for key in &fixture.keys {
         p.register_node_with_key(key.clone());
     }
-    assert_eq!(p.current_version(), fixture.registry_version);
+    // The fixture's coalition signed one version per node, counted from an empty registry. Here
+    // the Molpha signer took version 1, so the version that holds all of them is one later: put
+    // its member table under the version the fixture signed.
+    assert_eq!(p.current_version(), fixture.registry_version + 1);
+    let signed_version = pda::registry(fixture.registry_version);
+    let header = p.env.account_data(&signed_version);
+    let mut data = p.env.account_data(&pda::registry(p.current_version()));
+    data[8..28].copy_from_slice(&header[8..28]); // the live window and the version
+    data[31] = header[31]; // the bump
+    p.env.overwrite_account(&signed_version, data);
 
     // Registry rows carry the fixture's keys in the fixture's own order, so bit `i` of the
     // fixture bitmap really does mean `nodePubkeys[i]`.
     let registry = p.env.registry(fixture.registry_version);
-    for (bit, node_pda) in registry.nodes.iter().enumerate() {
-        let node: Node = p.env.get(node_pda);
-        assert_eq!(node.secp256k1_pubkey_x, fixture.keys[bit].x);
-        assert_eq!(node.secp256k1_pubkey_y, fixture.keys[bit].y);
+    for (bit, node_pda) in registry.node_table().iter().enumerate() {
+        let node: Member = p.env.get(node_pda);
+        assert_eq!(node.x, fixture.keys[bit].x);
+        assert_eq!(node.y, fixture.keys[bit].y);
         // The snapshot the program verifies against names the same key.
         assert_eq!(
             registry.keys[bit],

@@ -1,6 +1,6 @@
 //! Bump allocator with a 256 KiB heap — enough for large-coalition punishment filings.
 //!
-//! The default 32 KiB heap is exhausted when many `Node` accounts are deserialized in one
+//! The default 32 KiB heap is exhausted when many `Member` accounts are deserialized in one
 //! instruction; production callers also raise the frame via `RequestHeapFrame`.
 
 #[cfg(target_os = "solana")]

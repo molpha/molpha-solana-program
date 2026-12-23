@@ -6,9 +6,8 @@
 use anchor_lang::prelude::Pubkey;
 use anchor_lang::solana_program::bpf_loader_upgradeable;
 use molpha::state::{
-    AdmissionPolicy, Delegate, EpochState, Feed, Gateway, KeyXClaim, Node, PendingAddition, Plan,
-    PlanType, ProtocolConfig, Provider, PunishmentCase, Registry, RegistryState, Subscription,
-    TicketMarker,
+    Delegate, EpochState, Feed, Gateway, KeyXClaim, Member, Plan, PlanType, ProtocolConfig,
+    PunishmentCase, Registry, RegistryState, Subscription, TicketMarker,
 };
 
 pub const ASSOCIATED_TOKEN_PROGRAM_ID: Pubkey =
@@ -41,17 +40,9 @@ pub fn registry(version: u32) -> Pubkey {
     pda(&[Registry::SEED_PREFIX, &version.to_le_bytes()])
 }
 
-pub fn admission_policy() -> Pubkey {
-    pda(&[AdmissionPolicy::SEED_PREFIX])
-}
-
-/// The pending record of a member waiting out the admission delay, by its key's x coordinate.
-pub fn pending_addition(x: &[u8; 32]) -> Pubkey {
-    pda(&[PendingAddition::SEED_PREFIX, x])
-}
-
-pub fn node(owner: &Pubkey) -> Pubkey {
-    pda(&[Node::SEED_PREFIX, owner.as_ref()])
+/// A member of any kind, by id.
+pub fn member(id: u32) -> Pubkey {
+    pda(&[Member::SEED_PREFIX, &id.to_le_bytes()])
 }
 
 /// The claim on a signing key's x coordinate (a node's or a provider's).
@@ -62,10 +53,6 @@ pub fn key_x_claim(x: &[u8; 32]) -> Pubkey {
 /// [`key_x_claim`] of a compressed key.
 pub fn key_x_claim_for(compressed: &[u8; 33]) -> Pubkey {
     pda(&[KeyXClaim::SEED_PREFIX, &compressed[1..33]])
-}
-
-pub fn provider(id: u32) -> Pubkey {
-    pda(&[Provider::SEED_PREFIX, &id.to_le_bytes()])
 }
 
 pub fn plan(plan_type: PlanType) -> Pubkey {

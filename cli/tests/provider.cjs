@@ -4,11 +4,8 @@ const path = require("node:path");
 const { test } = require("node:test");
 const { PublicKey } = require("@solana/web3.js");
 
-const {
-  findKeyXClaimPda,
-  findNodePda,
-  findProviderPda,
-} = require("../dist/lib/pdas");
+const { findKeyXClaimPda, findMemberPda } = require("../dist/lib/pdas");
+const { nodeOfOwner } = require("../dist/lib/members");
 const { deriveKeyRotationDigest } = require("../dist/lib/signing/key-rotation");
 const {
   FIRST_PROVIDER_SLOT,
@@ -59,13 +56,13 @@ function readVectors() {
   };
 }
 
-test("provider PDAs are the verifier's: [molpha_provider, id u32 LE]", () => {
+test("member PDAs are the verifier's: [molpha_member, id u32 LE]", () => {
   const vectors = readVectors();
   const programId = new PublicKey(vectors.program[1]);
   assert.equal(hex(programId.toBytes()), vectors.program[2]);
   assert.ok(vectors.providers.length >= 4);
   for (const [, id, pda] of vectors.providers) {
-    const [address] = findProviderPda(programId, Number(id));
+    const [address] = findMemberPda(programId, Number(id));
     assert.equal(hex(address.toBytes()), pda, `provider ${id}`);
   }
 });
@@ -309,6 +306,19 @@ test("a provider registration carries the p2p key under the name Anchor derives"
   assert.equal(data[40], 1);
   assert.deepEqual([...data.subarray(41, 73)], [...p2pKey]);
   assert.deepEqual([...data.subarray(73, 106)], new Array(33).fill(2));
+  // The Molpha signer is the same argument with the third endpoint kind.
+  const signer = program.coder.instruction.encode("registerNode", {
+    args: registerProviderArgs({
+      registrationSalt: new Uint8Array(32).fill(9),
+      p2pKey,
+      secpPubkey: new Uint8Array(33).fill(2),
+      popSigR: new Uint8Array(32).fill(3),
+      popSigS: new Uint8Array(32).fill(4),
+      molphaSigner: true,
+    }),
+  });
+  assert.equal(signer[40], 2);
+  assert.deepEqual([...signer.subarray(41)], [...data.subarray(41)]);
   // The spelling the CLI used before serialises as zeros: the failure this test exists to prevent.
   const wrong = program.coder.instruction.encode("registerNode", {
     args: {
@@ -321,35 +331,61 @@ test("a provider registration carries the p2p key under the name Anchor derives"
 
 const idlFile = path.join(__dirname, "../../target/idl/molpha.json");
 
-test("a provider rotates through rotate_node_key and deactivate_node, with the provider account optional", () => {
+test("one member account serves every kind and every registry instruction", () => {
   if (!fs.existsSync(idlFile)) return; // `anchor build` writes the IDL
   const idl = JSON.parse(fs.readFileSync(idlFile, "utf8"));
-  for (const gone of [
-    "eject_provider",
-    "register_provider",
-    "approve_provider",
-    "activate_provider",
-    "update_registry_manager",
-  ]) {
+  for (const gone of ["register_molpha_signer", "start_root_chain"])
     assert.ok(!idl.instructions.some((i) => i.name === gone), gone);
-  }
-  for (const name of ["register_node", "rotate_node_key", "deactivate_node"]) {
+  for (const name of [
+    "register_node",
+    "activate_addition",
+    "cancel_addition",
+    "rotate_node_key",
+    "update_node_endpoint",
+    "deactivate_node",
+  ]) {
     const ix = idl.instructions.find((i) => i.name === name);
-    for (const account of ["node", "provider"]) {
-      assert.equal(
-        ix.accounts.find((a) => a.name === account).optional,
-        true,
-        `${name}.${account} is optional`,
-      );
-    }
+    const member = ix.accounts.find((a) => a.name === "member");
+    assert.ok(member && !member.optional, `${name} takes one member`);
+    for (const old of ["node", "provider", "pending_addition"])
+      assert.ok(!ix.accounts.some((a) => a.name === old), `${name}.${old}`);
   }
-  const provider = idl.accounts.find((a) => a.name === "Provider");
-  const fields = idl.types.find((t) => t.name === "Provider").type.fields;
-  assert.ok(provider);
-  assert.equal(fields[fields.length - 1].name, "key_rotated_at");
-  assert.ok(
-    !fields.some((f) => f.name === "approved_at" || f.name === "activates_at"),
+  const accounts = idl.accounts.map((a) => a.name);
+  assert.ok(accounts.includes("Member"));
+  for (const gone of ["Node", "Provider", "PendingAddition", "AdmissionPolicy"])
+    assert.ok(!accounts.includes(gone), gone);
+  const kinds = idl.types.find((t) => t.name === "MemberKind").type.variants;
+  assert.deepEqual(
+    kinds.map((k) => k.name),
+    ["Node", "Provider", "MolphaSigner"],
   );
+});
+
+test("an owner names its node, unless it runs several", () => {
+  const owner = new PublicKey(new Uint8Array(32).fill(1));
+  const other = new PublicKey(new Uint8Array(32).fill(2));
+  const entry = (id, kind, status, authority = owner) => ({
+    address: PublicKey.default,
+    id,
+    member: { kind: { [kind]: {} }, status: { [status]: {} }, authority },
+  });
+  const members = [
+    entry(0, "molphaSigner", "active"),
+    entry(1, "provider", "active"),
+    entry(2, "node", "deactivated"),
+    entry(3, "node", "frozen"),
+    entry(4, "node", "active", other),
+  ];
+  // The node still in play, not the one that left, nor a provider of the same owner.
+  assert.equal(nodeOfOwner(members, owner).id, 3);
+  assert.equal(nodeOfOwner(members, other).id, 4);
+  // A node that left is found while it is the only one: its deposit is still there.
+  assert.equal(nodeOfOwner(members.slice(0, 3), owner).id, 2);
+  assert.throws(
+    () => nodeOfOwner([...members, entry(5, "node", "active")], owner),
+    /nodes 2, 3, 5: name one with --id/,
+  );
+  assert.throws(() => nodeOfOwner(members.slice(0, 2), owner), /No node/);
 });
 
 test("the rotation digest is bound to the account that rotates", () => {
@@ -358,23 +394,13 @@ test("the rotation digest is bound to the account that rotates", () => {
     JSON.parse(fs.readFileSync(idlFile, "utf8")).address,
   );
   const newKey = new Uint8Array(33).fill(2);
-  const [provider] = findProviderPda(programId, 1);
-  const [node] = findNodePda(programId, PublicKey.default);
-  const a = deriveKeyRotationDigest(programId, provider, newKey);
+  const [member] = findMemberPda(programId, 1);
+  const [other] = findMemberPda(programId, 2);
+  const a = deriveKeyRotationDigest(programId, member, newKey);
   assert.equal(a.length, 32);
   assert.notDeepEqual(
     [...a],
-    [...deriveKeyRotationDigest(programId, node, newKey)],
-  );
-  assert.notDeepEqual(
-    [...a],
-    [
-      ...deriveKeyRotationDigest(
-        programId,
-        findProviderPda(programId, 2)[0],
-        newKey,
-      ),
-    ],
+    [...deriveKeyRotationDigest(programId, other, newKey)],
   );
 });
 
@@ -387,10 +413,6 @@ test("a p2p key update is update_node_endpoint with the provider endpoint", () =
   assert.ok(
     !idl.instructions.some((i) => i.name === "update_provider_p2p_key"),
   );
-  const ix = idl.instructions.find((i) => i.name === "update_node_endpoint");
-  for (const account of ["node", "provider"]) {
-    assert.equal(ix.accounts.find((a) => a.name === account).optional, true);
-  }
   const program = new Program(
     idl,
     new AnchorProvider(

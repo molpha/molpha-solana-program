@@ -5,10 +5,10 @@ use anchor_lang::prelude::*;
 use crate::{
     error::MolphaError,
     events::EpochRewardCredited,
-    state::{EpochState, Node, NodeStatus, ProtocolConfig},
+    state::{EpochState, Member, MemberStatus, ProtocolConfig},
 };
 
-/// Batched: `slots[i]` is the roster slot of `remaining_accounts[i]` (a writable `Node`). Each
+/// Batched: `slots[i]` is the roster slot of `remaining_accounts[i]` (a node's writable `Member`). Each
 /// weighted slot is credited once, `floor(pool · weight / weight_total)`, into the node's existing
 /// `claimable_rewards`. A tombstoned node's share is forfeited: it stays in the epoch residual and
 /// rolls into a later pool when the epoch closes.
@@ -43,8 +43,9 @@ pub fn credit_epoch_rewards<'info>(
         state.mark_credited(slot);
         state.credited_count += 1;
 
-        let mut node: Account<Node> = Account::try_from(node_ai)?;
-        let forfeited = node.status == NodeStatus::Tombstoned;
+        let mut node: Account<Member> = Account::try_from(node_ai)?;
+        node.require_node()?;
+        let forfeited = node.status == MemberStatus::Tombstoned;
         let amount = if forfeited { 0 } else { state.payout(weight) };
         if amount > 0 {
             node.add_rewards(amount)?;

@@ -2,41 +2,33 @@
 
 use anchor_lang::prelude::*;
 
-use super::register_node::{admit_node, admit_provider};
+use super::register_node::admit_member;
 use crate::{
     error::MolphaError,
-    state::{
-        Node, NodeStatus, PendingAddition, ProtocolConfig, Provider, ProviderStatus, Registry,
-        RegistryState, RegistryTransition,
-    },
+    state::{Member, MemberStatus, ProtocolConfig, Registry, RegistryState, RegistryTransition},
 };
 
-/// Pass exactly one of `node` and `provider`: the member the pending record names.
 pub fn activate_addition(ctx: Context<ActivateAddition>) -> Result<()> {
     let now = Clock::get()?.unix_timestamp;
     let accounts = ctx.accounts;
     require!(
-        now >= accounts.pending_addition.matures_at,
+        now >= accounts.member.matures_at,
         MolphaError::AdditionNotMature
     );
-
-    let transition = RegistryTransition {
-        current: &accounts.current_registry,
-        next: &accounts.new_registry,
-        payer: &accounts.caller,
-        system_program: &accounts.system_program,
-        grace_active_until: accounts.protocol_config.get_grace_active_until(now)?,
-        min_signatures: accounts.protocol_config.min_signers,
-        now,
-        bump: ctx.bumps.new_registry,
-    };
-    match (&mut accounts.node, &mut accounts.provider) {
-        (Some(node), None) => admit_node(node, &mut accounts.registry_state, &transition),
-        (None, Some(provider)) => {
-            admit_provider(provider, &mut accounts.registry_state, &transition)
-        }
-        _ => err!(MolphaError::ExactlyOneMember),
-    }
+    admit_member(
+        &mut accounts.member,
+        &mut accounts.registry_state,
+        &RegistryTransition {
+            current: &accounts.current_registry,
+            next: &accounts.new_registry,
+            payer: &accounts.caller,
+            system_program: &accounts.system_program,
+            grace_active_until: accounts.protocol_config.get_grace_active_until(now)?,
+            min_signatures: accounts.protocol_config.min_signers,
+            now,
+            bump: ctx.bumps.new_registry,
+        },
+    )
 }
 
 #[derive(Accounts)]
@@ -74,33 +66,14 @@ pub struct ActivateAddition<'info> {
     )]
     pub new_registry: UncheckedAccount<'info>,
 
+    /// The waiting member.
     #[account(
         mut,
-        close = rent_payer,
-        seeds = [PendingAddition::SEED_PREFIX, pending_addition.key_x.as_ref()],
-        bump = pending_addition.bump,
+        constraint = member.status == MemberStatus::Pending @ MolphaError::AdditionNotPending,
+        seeds = [Member::SEED_PREFIX, member.id.to_le_bytes().as_ref()],
+        bump = member.bump,
     )]
-    pub pending_addition: Box<Account<'info, PendingAddition>>,
-
-    /// CHECK: rent receiver; must be the account that paid for the pending record.
-    #[account(mut, address = pending_addition.payer @ MolphaError::InvalidRentReceiver)]
-    pub rent_payer: UncheckedAccount<'info>,
-
-    /// The waiting node; omit it for a provider.
-    #[account(
-        mut,
-        address = pending_addition.member @ MolphaError::InvalidNodeAccount,
-        constraint = node.status == NodeStatus::Pending @ MolphaError::AdditionNotPending,
-    )]
-    pub node: Option<Box<Account<'info, Node>>>,
-
-    /// The waiting provider; omit it for a node.
-    #[account(
-        mut,
-        address = pending_addition.member @ MolphaError::InvalidNodeAccount,
-        constraint = provider.status == ProviderStatus::Pending @ MolphaError::AdditionNotPending,
-    )]
-    pub provider: Option<Box<Account<'info, Provider>>>,
+    pub member: Box<Account<'info, Member>>,
 
     pub system_program: Program<'info, System>,
 }

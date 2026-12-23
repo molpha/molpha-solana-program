@@ -5,50 +5,45 @@ use anchor_lang::prelude::*;
 use crate::{
     error::MolphaError,
     events::NodeReinstated,
-    state::{Node, NodeStatus, ProtocolConfig, Registry, RegistryState, RegistryTransition},
+    state::{Member, MemberStatus, ProtocolConfig, Registry, RegistryState, RegistryTransition},
 };
 
 pub fn reinstate_node(ctx: Context<ReinstateNode>) -> Result<()> {
+    ctx.accounts.member.require_node()?;
     let config = &ctx.accounts.protocol_config;
     let now = Clock::get()?.unix_timestamp;
     let is_authority = ctx.accounts.caller.key() == config.authority;
 
     require!(
-        is_authority || now >= ctx.accounts.node.frozen_until,
+        is_authority || now >= ctx.accounts.member.frozen_until,
         MolphaError::NodeStillFrozen
     );
 
-    let node_key = ctx.accounts.node.key();
-    // The node re-enters the registry with the key it holds now, which a rotation may have
-    // changed while it was out.
-    let key = (
-        ctx.accounts.node.secp256k1_pubkey_x,
-        ctx.accounts.node.secp256k1_pubkey_y,
-    );
-    let grace_active_until = ctx.accounts.protocol_config.get_grace_active_until(now)?;
-    let index: u32 = ctx.accounts.registry_state.insert_node(
+    let accounts = ctx.accounts;
+    // The node re-enters the registry with the key it holds, in the lowest free slot.
+    let node = &mut accounts.member;
+    let slot = accounts.registry_state.insert_member(
         &RegistryTransition {
-            current: &ctx.accounts.current_registry,
-            next: &ctx.accounts.new_registry,
-            payer: &ctx.accounts.caller,
-            system_program: &ctx.accounts.system_program,
-            grace_active_until,
-            min_signatures: ctx.accounts.protocol_config.min_signers,
+            current: &accounts.current_registry,
+            next: &accounts.new_registry,
+            payer: &accounts.caller,
+            system_program: &accounts.system_program,
+            grace_active_until: accounts.protocol_config.get_grace_active_until(now)?,
+            min_signatures: accounts.protocol_config.min_signers,
             now,
             bump: ctx.bumps.new_registry,
         },
-        node_key,
-        key,
+        node.kind,
+        node.key(),
+        node.xy(),
     )?;
-
-    let node = &mut ctx.accounts.node;
-    node.status = NodeStatus::Active;
+    node.activate(slot);
 
     emit!(NodeReinstated {
-        node: node_key,
+        node: node.key(),
         node_authority: node.authority,
-        index,
-        registry_version: ctx.accounts.registry_state.current_version,
+        index: u32::from(slot),
+        registry_version: accounts.registry_state.current_version,
         reinstated_at: now,
     });
 
@@ -92,11 +87,11 @@ pub struct ReinstateNode<'info> {
 
     #[account(
         mut,
-        constraint = node.status == NodeStatus::Frozen @ MolphaError::NodeNotFrozen,
-        seeds = [Node::SEED_PREFIX, node.authority.as_ref()],
-        bump = node.bump,
+        constraint = member.status == MemberStatus::Frozen @ MolphaError::NodeNotFrozen,
+        seeds = [Member::SEED_PREFIX, member.id.to_le_bytes().as_ref()],
+        bump = member.bump,
     )]
-    pub node: Box<Account<'info, Node>>,
+    pub member: Box<Account<'info, Member>>,
 
     pub system_program: Program<'info, System>,
 }

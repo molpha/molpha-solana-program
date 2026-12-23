@@ -24,7 +24,8 @@ pub struct UpdateConfigArgs {
 }
 
 /// A new `min_signers` publishes a registry version, because the root commits to it: mirrors learn
-/// it the way they learn a new member. Nothing else here reaches the registry.
+/// it the way they learn a new member. Before the first member there is no root yet, and the first
+/// version takes it. Nothing else here reaches the registry.
 pub fn update_config(ctx: Context<UpdateConfig>, args: UpdateConfigArgs) -> Result<()> {
     let protocol_config = &mut ctx.accounts.protocol_config;
     let min_signers_changed = protocol_config.min_signers != args.min_signers;
@@ -59,7 +60,7 @@ pub fn update_config(ctx: Context<UpdateConfig>, args: UpdateConfigArgs) -> Resu
         protocol_fee_bps: args.protocol_fee_bps,
     });
 
-    if min_signers_changed {
+    if min_signers_changed && ctx.accounts.registry_state.has_root() {
         publish_min_signers(ctx)?;
     }
     Ok(())

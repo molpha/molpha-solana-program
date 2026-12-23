@@ -76,7 +76,7 @@ function buildCorpus() {
     const fields = {
       value,
       sourceId: Buffer.from(keccak_256(Buffer.from(`security-vector:${name}`))),
-      registryVersion: 5,
+      registryVersion: 6,
       signaturesRequired: 3,
       timestamp: new BN(timestamp),
       signersBitmap: bitmap,

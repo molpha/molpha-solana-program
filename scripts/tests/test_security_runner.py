@@ -31,7 +31,7 @@ class SecurityRunnerTests(unittest.TestCase):
     def test_all_public_instructions_and_real_test_references_are_reviewed(self):
         summary = runner.validate_matrix()
         self.assertEqual(summary["schema_version"], 2)
-        self.assertEqual(summary["instructions"], 33)
+        self.assertEqual(summary["instructions"], 31)
         self.assertGreater(summary["program_sources"], 60)
         self.assertGreater(summary["production_errors"], 100)
         self.assertGreater(summary["account_constraints"], 150)

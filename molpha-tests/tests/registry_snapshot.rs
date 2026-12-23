@@ -127,7 +127,7 @@ fn snapshot_copy_and_remove_do_not_mutate_source() {
     next.builder()
         .copy_from_previous(&mut source.header, &source.members, 8, 3, 2)
         .unwrap();
-    next.builder().remove_node(members[1]).unwrap();
+    next.builder().remove_member(members[1]).unwrap();
 
     assert_eq!(source.header.node_count, 3);
     assert_eq!(source.node(1), members[1]);
@@ -150,7 +150,7 @@ fn removing_the_last_member_trims_the_slot_count() {
     let members = nodes(3);
     let mut current = Snapshot::of(&members);
     let mut next = current.successor(3);
-    next.builder().remove_node(members[2]).unwrap();
+    next.builder().remove_member(members[2]).unwrap();
     assert_eq!(next.header.node_count, 2);
     assert!(next.members[2].is_vacant(), "the freed slot is cleared");
 }
@@ -162,16 +162,16 @@ fn trailing_holes_are_trimmed_back_to_the_last_live_member() {
     let mut next = current.successor(5);
 
     // A hole in the middle stays; once the tail is removed the table ends on a live member.
-    next.builder().remove_node(members[3]).unwrap();
+    next.builder().remove_member(members[3]).unwrap();
     assert_eq!(next.header.node_count, 5);
-    next.builder().remove_node(members[4]).unwrap();
+    next.builder().remove_member(members[4]).unwrap();
     assert_eq!(next.header.node_count, 3);
     assert_eq!(next.node(2), members[2]);
 
-    next.builder().remove_node(members[1]).unwrap();
-    next.builder().remove_node(members[2]).unwrap();
+    next.builder().remove_member(members[1]).unwrap();
+    next.builder().remove_member(members[2]).unwrap();
     assert_eq!(next.header.node_count, 1);
-    next.builder().remove_node(members[0]).unwrap();
+    next.builder().remove_member(members[0]).unwrap();
     assert_eq!(next.header.node_count, 0);
 }
 
@@ -210,9 +210,9 @@ fn the_default_pubkey_never_matches_a_hole() {
     let members = nodes(3);
     let mut current = Snapshot::of(&members);
     let mut next = current.successor(3);
-    next.builder().remove_node(members[1]).unwrap();
+    next.builder().remove_member(members[1]).unwrap();
 
-    assert!(next.builder().remove_node(Pubkey::default()).is_err());
+    assert!(next.builder().remove_member(Pubkey::default()).is_err());
     assert!(!next.builder().is_node_in_registry(Pubkey::default()));
     assert!(next.builder().get_index(Pubkey::default()).is_err());
     assert!(next.builder().get_index(members[1]).is_err());
@@ -267,7 +267,7 @@ fn a_full_registry_with_a_hole_still_takes_a_node() {
         .insert_node(Pubkey::new_unique(), key(0xee))
         .is_err());
 
-    snapshot.builder().remove_node(all[40]).unwrap();
+    snapshot.builder().remove_member(all[40]).unwrap();
     assert_eq!(usize::from(snapshot.header.node_count), NODE_SLOTS);
     let newcomer = Pubkey::new_unique();
     assert_eq!(
@@ -304,7 +304,8 @@ fn a_registry_holds_at_most_64_nodes_and_192_provider_records() {
         "the 65th node has no node bit"
     );
 
-    // Providers take the lowest free slot from 1: slot 0 is reserved.
+    // Providers take the lowest free slot from 1: slot 0 is the Molpha signer's.
+    let signer = with_signer(&mut snapshot);
     for slot in 1..MAX_PROVIDER_SLOTS {
         let got = snapshot
             .builder()
@@ -318,10 +319,7 @@ fn a_registry_holds_at_most_64_nodes_and_192_provider_records() {
         MAX_PROVIDER_SLOTS
     );
     assert_eq!(snapshot.header.records(), MAX_REGISTRY_NODES);
-    assert!(
-        snapshot.record(NODE_SLOTS).is_vacant(),
-        "slot 0 stays empty"
-    );
+    assert_eq!(snapshot.record(NODE_SLOTS).node, signer.to_bytes());
     assert!(
         snapshot
             .builder()
@@ -337,6 +335,7 @@ fn a_provider_takes_the_lowest_free_slot_and_leaves_holes_below_it() {
     let node = Pubkey::new_unique();
     snapshot.builder().insert_node(node, key(1)).unwrap();
     assert_eq!(usize::from(snapshot.header.node_count), 1);
+    let signer = with_signer(&mut snapshot);
 
     let a = Pubkey::new_unique();
     let b = Pubkey::new_unique();
@@ -344,7 +343,7 @@ fn a_provider_takes_the_lowest_free_slot_and_leaves_holes_below_it() {
     assert_eq!(snapshot.builder().insert_provider(a, key(0xa1)).unwrap(), 1);
     assert_eq!(snapshot.builder().insert_provider(b, key(0xb2)).unwrap(), 2);
     assert_eq!(snapshot.builder().insert_provider(c, key(0xc3)).unwrap(), 3);
-    // The provider table follows the one node: slot 0 (reserved), a, b, c. Five records, no
+    // The provider table follows the one node: slot 0 (the Molpha signer), a, b, c. Five records, no
     // padding up to bit 64.
     assert_eq!(
         (snapshot.header.node_count, snapshot.header.provider_count),
@@ -353,10 +352,10 @@ fn a_provider_takes_the_lowest_free_slot_and_leaves_holes_below_it() {
     assert_eq!(snapshot.header.records(), 5);
     assert_eq!(snapshot.node(65), a);
     assert_eq!(Pubkey::new_from_array(snapshot.members[2].node), a);
-    assert!(snapshot.record(64).is_vacant());
+    assert_eq!(snapshot.node(64), signer);
 
     // A hole in the middle is the next one taken; the others keep their slots and keys.
-    snapshot.builder().remove_provider(b).unwrap();
+    snapshot.builder().remove_member(b).unwrap();
     assert!(snapshot.record(66).is_vacant());
     assert_eq!(snapshot.header.provider_count, 4);
     let d = Pubkey::new_unique();
@@ -365,17 +364,41 @@ fn a_provider_takes_the_lowest_free_slot_and_leaves_holes_below_it() {
     assert_eq!(snapshot.node(65), a);
     assert_eq!(snapshot.key(67), key(0xc3));
 
-    // Removing the last provider trims back to the last live one, and the reserved slot 0 goes
-    // with the last provider.
-    snapshot.builder().remove_provider(c).unwrap();
+    // Removing the last provider trims back to the last live one, and to the Molpha signer at the
+    // end, which cannot be removed.
+    snapshot.builder().remove_member(c).unwrap();
     assert_eq!(snapshot.header.provider_count, 3);
-    snapshot.builder().remove_provider(d).unwrap();
-    snapshot.builder().remove_provider(a).unwrap();
+    snapshot.builder().remove_member(d).unwrap();
+    snapshot.builder().remove_member(a).unwrap();
     assert_eq!(
         (snapshot.header.node_count, snapshot.header.provider_count),
-        (1, 0)
+        (1, 1)
     );
     assert_eq!(snapshot.node(0), node);
+    assert!(snapshot.builder().remove_member(signer).is_err());
+    assert_eq!(snapshot.node(64), signer);
+}
+
+/// Slot 0 is the Molpha signer's, and it comes before any provider.
+#[test]
+fn the_molpha_signer_comes_before_any_provider_and_once() {
+    let mut snapshot = Snapshot::with_room(NODE_SLOTS + 4);
+    assert!(snapshot
+        .builder()
+        .insert_provider(Pubkey::new_unique(), key(1))
+        .is_err());
+    with_signer(&mut snapshot);
+    assert!(snapshot
+        .builder()
+        .insert_molpha_signer(Pubkey::new_unique(), key(2))
+        .is_err());
+}
+
+fn with_signer(snapshot: &mut Snapshot) -> Pubkey {
+    let signer = Pubkey::new_unique();
+    let slot = snapshot.builder().insert_molpha_signer(signer, key(0x51));
+    assert_eq!(slot.unwrap(), 0);
+    signer
 }
 
 #[test]
@@ -384,9 +407,10 @@ fn the_provider_table_moves_with_the_last_node_slot() {
     let n0 = Pubkey::new_unique();
     let n1 = Pubkey::new_unique();
     snapshot.builder().insert_node(n0, key(1)).unwrap();
+    with_signer(&mut snapshot);
     let a = Pubkey::new_unique();
     assert_eq!(snapshot.builder().insert_provider(a, key(0xa1)).unwrap(), 1);
-    // [n0 | hole a]
+    // [n0 | signer a]
 
     // Appending a node slot moves the provider table one record on; nothing changes its bit.
     assert_eq!(snapshot.builder().insert_node(n1, key(2)).unwrap(), 1);
@@ -396,14 +420,14 @@ fn the_provider_table_moves_with_the_last_node_slot() {
     assert_eq!(snapshot.key(65), key(0xa1));
 
     // Trimming trailing node slots moves it back and zeroes the records it leaves.
-    snapshot.builder().remove_node(n1).unwrap();
+    snapshot.builder().remove_member(n1).unwrap();
     assert_eq!(
         (snapshot.header.node_count, snapshot.header.provider_count),
         (1, 2)
     );
     assert_eq!(snapshot.node(65), a);
     assert!(snapshot.members[3].is_vacant());
-    snapshot.builder().remove_node(n0).unwrap();
+    snapshot.builder().remove_member(n0).unwrap();
     assert_eq!(
         (snapshot.header.node_count, snapshot.header.provider_count),
         (0, 2)
@@ -418,32 +442,32 @@ fn the_provider_table_moves_with_the_last_node_slot() {
     for (i, node) in nodes.iter().enumerate() {
         snapshot.builder().insert_node(*node, key(i as u8)).unwrap();
     }
+    with_signer(&mut snapshot);
     snapshot.builder().insert_provider(a, key(0xa1)).unwrap();
-    snapshot.builder().remove_node(nodes[1]).unwrap();
+    snapshot.builder().remove_member(nodes[1]).unwrap();
     assert_eq!(snapshot.header.records(), 5);
     assert_eq!(snapshot.node(65), a);
 
     // A full table refuses another node slot even though a provider slot would fit nowhere either.
     let mut tight = Snapshot::with_room(3);
     tight.builder().insert_node(n0, key(1)).unwrap();
+    with_signer(&mut tight);
     tight.builder().insert_provider(a, key(0xa1)).unwrap();
     assert!(tight.builder().insert_node(n1, key(2)).is_err());
 }
 
 #[test]
-fn a_node_and_a_provider_cannot_be_removed_through_each_others_lane() {
+fn a_node_batch_never_removes_a_provider() {
     let mut snapshot = Snapshot::with_room(NODE_SLOTS + 4);
     let node = Pubkey::new_unique();
     let provider = Pubkey::new_unique();
     snapshot.builder().insert_node(node, key(1)).unwrap();
+    with_signer(&mut snapshot);
     snapshot
         .builder()
         .insert_provider(provider, key(2))
         .unwrap();
 
-    assert!(snapshot.builder().remove_provider(node).is_err());
-    assert!(snapshot.builder().remove_node(provider).is_err());
-    // A node-only removal batch refuses a provider; it never silently drops one.
     assert!(snapshot.builder().remove_nodes(&[provider]).is_err());
     assert_eq!(snapshot.node(0), node);
     assert_eq!(snapshot.node(65), provider);
@@ -481,7 +505,7 @@ fn removal_does_not_move_a_members_key() {
     let members = nodes(3);
     let mut current = Snapshot::of(&members);
     let mut next = current.successor(3);
-    next.builder().remove_node(members[0]).unwrap();
+    next.builder().remove_member(members[0]).unwrap();
 
     // Nobody fills the hole: every remaining member keeps its own slot and key.
     assert!(next.members[0].is_vacant());
@@ -497,9 +521,8 @@ fn replace_key_changes_one_member_and_keeps_its_index() {
     let mut current = Snapshot::of(&members);
     let mut next = current.successor(3);
 
-    let index = next.builder().replace_key(members[1], key(0x40)).unwrap();
+    next.builder().replace_key(members[1], key(0x40)).unwrap();
 
-    assert_eq!(index, 1);
     assert_eq!(next.header.node_count, 3);
     assert_eq!(next.node(1), members[1]);
     assert_eq!(next.key(1), key(0x40));
@@ -663,7 +686,7 @@ fn a_hole_in_an_account_is_not_a_readable_member() {
     {
         let info = account.info();
         let mut registry = RegistryMut::load(&info).unwrap();
-        registry.builder().remove_node(members[1]).unwrap();
+        registry.builder().remove_member(members[1]).unwrap();
     }
 
     let info = account.info();

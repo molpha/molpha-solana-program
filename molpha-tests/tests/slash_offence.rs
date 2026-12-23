@@ -3,7 +3,7 @@
 use molpha::error::MolphaError;
 use molpha::events::{NodePunished, OffenceProven, RegistryUpdated, RegistryVersionReason};
 use molpha::state::{
-    InactivityEvidence, Node, NodeStatus, Offence, OffenceKind, PunishmentCase,
+    InactivityEvidence, Member, MemberStatus, Offence, OffenceKind, PunishmentCase,
     INACTIVITY_FREEZE_SECS,
 };
 use molpha_tests::env::{assert_molpha_error, events, only_event};
@@ -44,7 +44,7 @@ fn inactivity_freezes_without_slashing_and_records_a_unique_case() {
     assert_eq!(state.selected[slot], SAMPLES);
     assert!(state.below_availability_floor(slot));
 
-    let before: Node = p.env.get(&node_pda);
+    let before: Member = p.env.get(&node_pda);
     let vault = p.node_deposit_balance();
     let treasury = p.treasury_balance();
     let version = p.current_version();
@@ -53,8 +53,8 @@ fn inactivity_freezes_without_slashing_and_records_a_unique_case() {
     let hash = Offence::Inactivity(evidence.clone()).hash();
     let meta = file(&mut p, evidence).expect("inactivity filing succeeds");
 
-    let node: Node = p.env.get(&node_pda);
-    assert_eq!(node.status, NodeStatus::Frozen);
+    let node: Member = p.env.get(&node_pda);
+    assert_eq!(node.status, MemberStatus::Frozen);
     assert_eq!(node.frozen_until, now + INACTIVITY_FREEZE_SECS);
     assert_eq!(node.locked_amount, before.locked_amount);
     assert_eq!(node.claimable_rewards, before.claimable_rewards);
@@ -83,7 +83,7 @@ fn inactivity_freezes_without_slashing_and_records_a_unique_case() {
     let punished = events::<NodePunished>(&meta);
     assert_eq!(punished.len(), 1);
     assert_eq!(punished[0].node, node_pda);
-    assert_eq!(punished[0].new_status, NodeStatus::Frozen);
+    assert_eq!(punished[0].new_status, MemberStatus::Frozen);
     p.assert_solvent();
 }
 
@@ -97,7 +97,7 @@ fn a_node_that_signed_its_share_is_above_the_floor() {
     let evidence = p.inactivity_evidence(epoch, &healthy);
     let failed = file(&mut p, evidence).unwrap_err();
     assert_molpha_error(&failed, MolphaError::AvailabilityAboveFloor);
-    assert_eq!(p.env.get::<Node>(&healthy).status, NodeStatus::Active);
+    assert_eq!(p.env.get::<Member>(&healthy).status, MemberStatus::Active);
 }
 
 /// The sample minimum keeps the floor from firing on noise: a node sampled fewer times keeps its
@@ -152,7 +152,7 @@ fn evidence_must_name_the_node_on_both_the_roster_and_the_registry() {
     );
     let failed = file(&mut p, evidence).unwrap_err();
     assert_molpha_error(&failed, MolphaError::InvalidNodeAccount);
-    assert_eq!(p.env.get::<Node>(&node_pda).status, NodeStatus::Active);
+    assert_eq!(p.env.get::<Member>(&node_pda).status, MemberStatus::Active);
 }
 
 #[test]
@@ -181,7 +181,7 @@ fn a_node_is_punished_at_most_once_per_epoch() {
     let owner = p.nodes[1].owner.pubkey();
     let ix = p.reinstate_node_ix(&authority.pubkey(), &owner);
     p.env.send_ok(&[ix], &[&authority]);
-    assert_eq!(p.env.get::<Node>(&node_pda).status, NodeStatus::Active);
+    assert_eq!(p.env.get::<Member>(&node_pda).status, MemberStatus::Active);
 
     let evidence = p.inactivity_evidence(epoch, &node_pda);
     let failed = file(&mut p, evidence).unwrap_err();
@@ -193,7 +193,7 @@ fn a_node_is_punished_at_most_once_per_epoch() {
             .any(|line| line.contains("already in use")),
         "expected the existing case to block a refiling"
     );
-    assert_eq!(p.env.get::<Node>(&node_pda).status, NodeStatus::Active);
+    assert_eq!(p.env.get::<Member>(&node_pda).status, MemberStatus::Active);
 }
 
 /// A freeze that overlapped the next epoch already covers the misses it caused there.
@@ -209,7 +209,7 @@ fn a_freeze_overlapping_an_epoch_blocks_a_second_freeze_for_it() {
     p.env.send_ok(&[ix], &[&authority]);
 
     let next = p.run_epoch_missing(&gateway, &node_pda, usize::from(SAMPLES));
-    assert!(p.env.get::<Node>(&node_pda).frozen_until > p.env.epoch(next).start);
+    assert!(p.env.get::<Member>(&node_pda).frozen_until > p.env.epoch(next).start);
     let evidence = p.inactivity_evidence(next, &node_pda);
     let failed = file(&mut p, evidence).unwrap_err();
     assert_molpha_error(&failed, MolphaError::InactivityAlreadyPunished);
@@ -231,5 +231,5 @@ fn a_closed_epoch_is_no_longer_evidence() {
     p.env.send_ok(&[p.close_epoch_ix(epoch, open)], &[]);
 
     assert!(file(&mut p, evidence).is_err());
-    assert_eq!(p.env.get::<Node>(&node_pda).status, NodeStatus::Active);
+    assert_eq!(p.env.get::<Member>(&node_pda).status, MemberStatus::Active);
 }

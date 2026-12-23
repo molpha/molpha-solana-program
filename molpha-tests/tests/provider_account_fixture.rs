@@ -1,15 +1,15 @@
 //! Real account bytes for the Go and TypeScript decoders.
 //!
-//! The node client and the gateway decode `Provider`, `Registry` and `RegistryState` accounts at
+//! The node client and the gateway decode `Member`, `Registry` and `RegistryState` accounts at
 //! fixed offsets (`docs/provider-accounts.md`). This test builds those accounts through the real
 //! instructions in LiteSVM and writes their bytes, with the values every field must decode to, to
 //! `tests/fixtures/provider_accounts.json`, so a decoder is checked against what the program really
 //! produces and not against a second reading of the document.
 //!
-//! The scenario: three nodes; provider A active at slot 1; provider B active at slot 2 and then
-//! ejected (its `Provider` account is `Removed`, and the registry version from before the ejection
+//! The scenario: the Molpha signer at provider slot 0; three nodes; provider A active at slot 1; provider B active at slot 2 and then
+//! ejected (its `Member` account is `Deactivated`, and the registry version from before the ejection
 //! still holds its record); provider C registered after that, taking the freed slot 2, so a
-//! `Removed` provider and an `Active` one both name slot 2 and only the registry says which holds it.
+//! `Deactivated` provider and an `Active` one both name slot 2 and only the registry says which holds it.
 //!
 //! Without MOLPHA_WRITE_FIXTURES=1 the test only checks the scenario's own invariants. Run
 //! `MOLPHA_WRITE_FIXTURES=1 cargo test -p molpha-tests --test suite provider_account_fixture` to rewrite the
@@ -34,7 +34,7 @@ fn i64_at(data: &[u8], at: usize) -> i64 {
     i64::from_le_bytes(data[at..at + 8].try_into().unwrap())
 }
 
-const STATUS: [&str; 2] = ["Active", "Removed"];
+const STATUS: [&str; 2] = ["Active", "Deactivated"];
 
 #[test]
 fn export_provider_account_bytes() {
@@ -56,8 +56,8 @@ fn export_provider_account_bytes() {
     let registry_with_c = p.env.account_data(&pda::registry(version_with_c));
     let state = p.env.account_data(&pda::registry_state());
 
-    // The invariants the decoders rely on: three node records, then the provider table (slot 0
-    // reserved, then A and B).
+    // The invariants the decoders rely on: three node records, then the provider table (the Molpha
+    // signer, then A and B).
     assert_eq!((registry_with_both[28], registry_with_both[29]), (3, 3));
     assert_eq!(
         registry_with_both.len(),
@@ -67,8 +67,8 @@ fn export_provider_account_bytes() {
     assert_eq!(u32_at(&state, 8), version_with_c, "current_version");
     assert_eq!(
         u32_at(&state, 49),
-        4,
-        "next_provider_id after three registrations"
+        7,
+        "next_member_id after the signer, three nodes and three providers"
     );
     let slot_a = p.providers[a].slot.unwrap();
     let slot_b = p.providers[b].slot.unwrap();
@@ -96,8 +96,9 @@ fn export_provider_account_bytes() {
         .map(|n| {
             let data = p.env.account_data(&n.pda);
             format!(
-                "    {{\"address\": \"{}\", \"index\": {}, \"data\": \"{}\", \"x\": \"{}\", \"y\": \"{}\"}}",
+                "    {{\"address\": \"{}\", \"id\": {}, \"index\": {}, \"data\": \"{}\", \"x\": \"{}\", \"y\": \"{}\"}}",
                 n.pda,
+                n.id,
                 n.index,
                 hex(&data),
                 hex(&n.key.x),
@@ -115,13 +116,13 @@ fn export_provider_account_bytes() {
 \"p2p_key\": \"{}\", \"x\": \"{}\", \"y\": \"{}\", \"key_rotated_at\": {}, \"data\": \"{}\"}}",
                 pr.pda,
                 pr.id,
-                STATUS[data[141] as usize],
-                data[140],
+                STATUS[data[13] as usize],
+                data[14],
                 pr.authority.pubkey(),
                 hex(&pr.p2p_key),
                 hex(&pr.key.x),
                 hex(&pr.key.y),
-                i64_at(&data, 143),
+                i64_at(&data, 166),
                 hex(&data),
             )
         })
@@ -130,7 +131,7 @@ fn export_provider_account_bytes() {
         "{{\n  \"comment\": \"Real account bytes built by the program's own LiteSVM harness. Regenerate with \
 MOLPHA_WRITE_FIXTURES=1 cargo test -p molpha-tests --test suite provider_account_fixture and copy to the node client and the gateway.\",\n  \
 \"program_id\": \"{}\",\n  \
-\"registry_state\": {{\"address\": \"{}\", \"data\": \"{}\", \"current_version\": {}, \"next_version\": {}, \"next_provider_id\": {}}},\n  \
+\"registry_state\": {{\"address\": \"{}\", \"data\": \"{}\", \"current_version\": {}, \"next_version\": {}, \"next_member_id\": {}}},\n  \
 \"registries\": [\n    {{\"name\": \"with both providers\", \"version\": {}, \"address\": \"{}\", \"data\": \"{}\"}},\n    \
 {{\"name\": \"after B is ejected\", \"version\": {}, \"address\": \"{}\", \"data\": \"{}\"}},\n    \
 {{\"name\": \"after C registers\", \"version\": {}, \"address\": \"{}\", \"data\": \"{}\"}}\n  ],\n  \

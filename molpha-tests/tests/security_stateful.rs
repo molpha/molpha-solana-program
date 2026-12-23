@@ -8,7 +8,8 @@ use anchor_lang::Discriminator;
 use molpha::error::MolphaError;
 use molpha::instructions::UpdateConfigArgs;
 use molpha::state::{
-    EquivocationEvidence, Evidence, Node, NodeStatus, PunishmentCase, INACTIVITY_FREEZE_SECS,
+    EquivocationEvidence, Evidence, Member, MemberStatus, PunishmentCase, RegistryState,
+    INACTIVITY_FREEZE_SECS,
 };
 use molpha_tests::crypto;
 use molpha_tests::env::{assert_molpha_error, TestEnv};
@@ -44,7 +45,7 @@ impl EpochModel {
 struct NodeModel {
     principal: u64,
     rewards: u64,
-    status: NodeStatus,
+    status: MemberStatus,
     frozen_until: i64,
 }
 
@@ -67,7 +68,7 @@ impl Ledger {
             NodeModel {
                 principal: p.args.minimum_node_deposit,
                 rewards: 0,
-                status: NodeStatus::Active,
+                status: MemberStatus::Active,
                 frozen_until: 0,
             },
         );
@@ -93,7 +94,7 @@ impl Ledger {
             "model principal custody"
         );
         for (key, model) in &self.nodes {
-            let actual: Node = p.env.get(key);
+            let actual: Member = p.env.get(key);
             assert_eq!(
                 (
                     actual.locked_amount,
@@ -105,7 +106,7 @@ impl Ledger {
             );
             assert_eq!(
                 p.env.registry(p.current_version()).index_of(key).is_some(),
-                model.status == NodeStatus::Active,
+                model.status == MemberStatus::Active,
                 "active registry membership for {key}"
             );
         }
@@ -209,7 +210,7 @@ fn sequence(seed: u64, actions: &[u8]) -> [u32; 22] {
             .nodes
             .iter()
             .enumerate()
-            .filter(|(_, n)| model.nodes[&n.pda].status == NodeStatus::Active)
+            .filter(|(_, n)| model.nodes[&n.pda].status == MemberStatus::Active)
             .map(|(i, _)| i)
             .collect();
         let open = p
@@ -354,7 +355,7 @@ fn sequence(seed: u64, actions: &[u8]) -> [u32; 22] {
                     let total: u64 = state.weights.values().sum();
                     for key in keys {
                         let node = model.nodes.get_mut(&key).unwrap();
-                        let share = if node.status == NodeStatus::Tombstoned {
+                        let share = if node.status == MemberStatus::Tombstoned {
                             0
                         } else {
                             payout(state.pool, state.weights[&key], total)
@@ -414,7 +415,7 @@ fn sequence(seed: u64, actions: &[u8]) -> [u32; 22] {
                     p.env
                         .send_ok(&[p.deactivate_node_ix(index, &owner.pubkey())], &[&owner]);
                     model.nodes.get_mut(&p.nodes[index].pda).unwrap().status =
-                        NodeStatus::Deactivated;
+                        MemberStatus::Deactivated;
                     model.registry_version += 1;
                     effective = true;
                 }
@@ -429,7 +430,7 @@ fn sequence(seed: u64, actions: &[u8]) -> [u32; 22] {
             }
             12 => {
                 if let Some(index) = live.first() {
-                    let node: Node = p.env.get(&p.nodes[*index].pda);
+                    let node: Member = p.env.get(&p.nodes[*index].pda);
                     if node.key_rotated_at == 0
                         || p.env.unix_timestamp() - node.key_rotated_at >= 120
                     {
@@ -444,17 +445,18 @@ fn sequence(seed: u64, actions: &[u8]) -> [u32; 22] {
                 }
             }
             13 => {
-                let old = p.env.registry(p.current_version()).redundancy_buffer;
+                // Staged for the next version, whatever publishes it.
+                let staged = p
+                    .env
+                    .get::<RegistryState>(&pda::registry_state())
+                    .staged_redundancy_buffer;
+                let in_force = p.env.registry(p.current_version()).redundancy_buffer;
+                let old = if staged == 0 { in_force } else { staged };
                 let buffer = if old == 2 { 3 } else { 2 };
                 p.env.send_ok(
-                    &[p.update_registry_policy_ix(
-                        &authority.pubkey(),
-                        p.current_version() + 1,
-                        buffer,
-                    )],
+                    &[p.update_registry_policy_ix(&authority.pubkey(), buffer)],
                     &[&authority],
                 );
-                model.registry_version += 1;
                 effective = true;
             }
             14 => {
@@ -483,7 +485,7 @@ fn sequence(seed: u64, actions: &[u8]) -> [u32; 22] {
                         .find(|key| {
                             state.finalized
                                 && state.below_floor(key)
-                                && model.nodes[*key].status == NodeStatus::Active
+                                && model.nodes[*key].status == MemberStatus::Active
                                 && model.nodes[*key].frozen_until <= p.env.epoch(*epoch).start
                                 && !model.cases.contains(&(*epoch, **key))
                         })
@@ -497,7 +499,7 @@ fn sequence(seed: u64, actions: &[u8]) -> [u32; 22] {
                         &[&reporter],
                     );
                     let node = model.nodes.get_mut(&key).unwrap();
-                    node.status = NodeStatus::Frozen;
+                    node.status = MemberStatus::Frozen;
                     node.frozen_until = p.env.unix_timestamp() + INACTIVITY_FREEZE_SECS;
                     model.cases.insert((epoch, key));
                     assert!(model.punishment_accounts.insert(case));
@@ -509,14 +511,14 @@ fn sequence(seed: u64, actions: &[u8]) -> [u32; 22] {
                 if let Some(index) = p
                     .nodes
                     .iter()
-                    .position(|n| model.nodes[&n.pda].status == NodeStatus::Frozen)
+                    .position(|n| model.nodes[&n.pda].status == MemberStatus::Frozen)
                 {
                     let owner = p.nodes[index].owner.pubkey();
                     p.env.send_ok(
                         &[p.reinstate_node_ix(&authority.pubkey(), &owner)],
                         &[&authority],
                     );
-                    model.nodes.get_mut(&p.nodes[index].pda).unwrap().status = NodeStatus::Active;
+                    model.nodes.get_mut(&p.nodes[index].pda).unwrap().status = MemberStatus::Active;
                     model.registry_version += 1;
                     effective = true;
                 }
@@ -546,7 +548,7 @@ fn sequence(seed: u64, actions: &[u8]) -> [u32; 22] {
                         recovered += node.principal + node.rewards;
                         node.principal = 0;
                         node.rewards = 0;
-                        node.status = NodeStatus::Tombstoned;
+                        node.status = MemberStatus::Tombstoned;
                     }
                     let (bounty, _) = fee_split(recovered, p.args.challenger_bounty_bps);
                     model.treasury += principal;
@@ -560,11 +562,11 @@ fn sequence(seed: u64, actions: &[u8]) -> [u32; 22] {
             19 => {
                 if let Some(index) = p.nodes.iter().position(|n| {
                     let m = &model.nodes[&n.pda];
-                    m.status == NodeStatus::Deactivated && m.principal > 0
+                    m.status == MemberStatus::Deactivated && m.principal > 0
                 }) {
                     let key = p.nodes[index].pda;
                     let owner = p.nodes[index].owner.insecure_clone();
-                    let node: Node = p.env.get(&key);
+                    let node: Member = p.env.get(&key);
                     if p.env.slot() < node.withdrawable_slot {
                         p.env.advance_slots(node.withdrawable_slot - p.env.slot());
                     }

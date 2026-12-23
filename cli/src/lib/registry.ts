@@ -4,12 +4,7 @@ import {
   SystemProgram,
   TransactionInstruction,
 } from "@solana/web3.js";
-import {
-  findAdmissionPolicyPda,
-  findPendingAdditionPda,
-  findRegistryPda,
-  findRegistryStatePda,
-} from "./pdas";
+import { findRegistryPda, findRegistryStatePda } from "./pdas";
 import {
   RegistryLike,
   RegistryMemberLike,
@@ -171,42 +166,24 @@ export function providerRegistrationMembers(
   return registryRecords(registry) + Math.max(0, slot + 1 - providers);
 }
 
-/** The admission delay in force at `nowSeconds`; 0 while no policy has been set. */
+/** The admission delay in force at `nowSeconds`, from `RegistryState.admissionDelay`. */
 export function admissionDelayAt(
-  policy: {
+  delay: {
     delaySeconds: number;
     nextDelaySeconds: number;
     nextEffectiveAt: { toString(): string };
-  } | null,
+  },
   nowSeconds: number,
 ): number {
-  if (!policy) return 0;
-  const effectiveAt = Number(policy.nextEffectiveAt.toString());
+  const effectiveAt = Number(delay.nextEffectiveAt.toString());
   return effectiveAt !== 0 && nowSeconds >= effectiveAt
-    ? Number(policy.nextDelaySeconds)
-    : Number(policy.delaySeconds);
+    ? Number(delay.nextDelaySeconds)
+    : Number(delay.delaySeconds);
 }
 
-/**
- * The admission accounts of a registration of the key with x coordinate `x`, and the delay in
- * force. With a delay the member waits in a pending record; without one the record is omitted.
- */
-export async function admissionAccounts(program: Program, x: Uint8Array) {
-  const [admissionPolicy] = findAdmissionPolicyPda(program.programId);
-  const policy = await (program.account as any).admissionPolicy.fetchNullable(
-    admissionPolicy,
-  );
-  const delaySeconds = admissionDelayAt(policy, Math.floor(Date.now() / 1000));
-  return {
-    delaySeconds,
-    accounts: {
-      admissionPolicy,
-      pendingAddition:
-        delaySeconds > 0
-          ? findPendingAdditionPda(program.programId, x)[0]
-          : null,
-    },
-  };
+/** The admission delay a registration sent now waits out; 0 when it is admitted at once. */
+export function currentAdmissionDelay(state: any): number {
+  return admissionDelayAt(state.admissionDelay, Math.floor(Date.now() / 1000));
 }
 
 /** The live registry version, read again after a transaction that may or may not publish one. */

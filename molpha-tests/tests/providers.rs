@@ -10,10 +10,8 @@ use molpha::events::{
     ProviderEjected, ProviderKeyRotated, ProviderP2pKeyUpdated, ProviderRegistered,
     RegistryUpdated, RegistryVersionReason,
 };
-use molpha::instructions::MemberEndpoint;
 use molpha::state::{
-    Feed, KeyXClaim, NodeStatus, Provider, ProviderStatus, RegistryState, NODE_SLOTS,
-    PROVIDER_BIT_BASE,
+    Feed, KeyXClaim, Member, MemberKind, MemberStatus, RegistryState, NODE_SLOTS, PROVIDER_BIT_BASE,
 };
 use molpha_tests::crypto::{self, NodeKey};
 use molpha_tests::env::{assert_anchor_error, assert_molpha_error, only_event};
@@ -23,6 +21,8 @@ use solana_keypair::Keypair;
 use solana_signer::Signer;
 
 const NODE_COUNT: usize = 8;
+/// The first provider's member id: the Molpha signer and the nodes registered before it.
+const FIRST_ID: u32 = 1 + NODE_COUNT as u32;
 
 fn fresh_key(domain: &str) -> NodeKey {
     crypto::node_keys(domain, 1).remove(0)
@@ -45,7 +45,7 @@ fn live(p: &Protocol, required: u8) -> Duty {
 }
 
 // ---------------------------------------------------------------------------
-// registration: `register_node` with the provider account
+// registration: `register_node` with a provider endpoint
 // ---------------------------------------------------------------------------
 
 /// Send a provider registration signed by the protocol authority and the provider authority.
@@ -65,24 +65,26 @@ fn registering_puts_the_provider_in_the_registry_and_reserves_its_key() {
     let authority = p.env.keypair();
     let p2p = p.p2p_key();
     let args = p.register_provider_args(&authority.pubkey(), &key, p2p);
-    assert_eq!(p.next_provider_id(), 1);
+    assert_eq!(p.next_member_id(), FIRST_ID);
     let version = p.current_version();
     let deposits = p.node_deposit_balance();
     let ix = p.register_provider_ix(&authority.pubkey(), &args);
     let meta = send_registration(&mut p, &authority, ix).unwrap();
 
-    let provider: Provider = p.env.get(&pda::provider(1));
-    assert_eq!(provider.id, 1);
+    let provider: Member = p.env.get(&pda::member(FIRST_ID));
+    assert_eq!(provider.id, FIRST_ID);
     assert_eq!(provider.authority, authority.pubkey());
     assert_eq!((provider.x, provider.y), (key.x, key.y));
     assert_eq!(provider.p2p_key, p2p);
-    // Provider slot 0 is reserved for the Molpha signer, so the first provider is slot 1.
+    // Provider slot 0 is the Molpha signer's, so the first provider is slot 1.
     assert_eq!(provider.slot, 1);
-    assert_eq!(provider.status, ProviderStatus::Active);
+    assert_eq!(provider.status, MemberStatus::Active);
     assert_eq!(provider.key_rotated_at, 0);
+    assert_eq!(provider.kind, MemberKind::Provider);
+    assert_eq!(provider.locked_amount, 0);
 
     // In the version this published, at provider slot 1 (bit 65) right after the node table, with
-    // the nodes untouched and the reserved slot 0 a hole: two records more, not 58.
+    // the nodes untouched and the Molpha signer in slot 0.
     assert_eq!(p.current_version(), version + 1);
     let registry = p.env.registry(version + 1);
     assert_eq!(
@@ -93,26 +95,26 @@ fn registering_puts_the_provider_in_the_registry_and_reserves_its_key() {
         registry.data_len,
         molpha::state::Registry::space(NODE_COUNT + 2)
     );
-    assert_eq!(registry.nodes[PROVIDER_BIT_BASE + 1], pda::provider(1));
+    assert_eq!(registry.nodes[PROVIDER_BIT_BASE + 1], pda::member(FIRST_ID));
     assert_eq!(registry.keys[PROVIDER_BIT_BASE + 1], (key.x, key.y));
-    assert!(!registry.is_live(PROVIDER_BIT_BASE));
-    assert_eq!(registry.live_slots().len(), NODE_COUNT + 1);
+    assert_eq!(registry.nodes[PROVIDER_BIT_BASE], pda::member(0));
+    assert_eq!(registry.live_slots().len(), NODE_COUNT + 2);
 
     // The key's x is reserved for the provider, and no deposit was taken.
     let claim: KeyXClaim = p.env.get(&pda::key_x_claim(&key.x));
-    assert_eq!(claim.owner, pda::provider(1));
+    assert_eq!(claim.owner, pda::member(FIRST_ID));
     assert_eq!(
         p.env
             .get::<RegistryState>(&pda::registry_state())
-            .next_provider_id,
-        2
+            .next_member_id,
+        FIRST_ID + 1
     );
     assert_eq!(p.node_deposit_balance(), deposits);
 
     let event: ProviderRegistered = only_event(&meta);
     assert_eq!(
         (event.id, event.slot, event.registry_version),
-        (1, 1, version + 1)
+        (FIRST_ID, 1, version + 1)
     );
     assert_eq!(event.authority, authority.pubkey());
     assert_eq!(event.p2p_key, p2p);
@@ -130,7 +132,7 @@ fn registering_a_provider_needs_the_protocol_authority() {
     ix.accounts[0].pubkey = impostor.pubkey();
     let failed = p.env.send_err(&[ix], &[&impostor, &authority]);
     assert_anchor_error(&failed, anchor_lang::error::ErrorCode::ConstraintHasOne);
-    assert!(!p.env.account_exists(&pda::provider(1)));
+    assert!(!p.env.account_exists(&pda::member(FIRST_ID)));
 }
 
 #[test]
@@ -138,13 +140,16 @@ fn provider_ids_are_assigned_in_order_and_never_reused() {
     let mut p = protocol();
     let a = p.register_provider(fresh_key("id-a"));
     let b = p.register_provider(fresh_key("id-b"));
-    assert_eq!((p.providers[a].id, p.providers[b].id), (1, 2));
+    assert_eq!(
+        (p.providers[a].id, p.providers[b].id),
+        (FIRST_ID, FIRST_ID + 1)
+    );
 
-    // Ejecting frees no id: the next registration gets 3.
+    // Ejecting frees no id: the next registration gets the one after.
     p.eject_provider(a);
     let c = p.register_provider(fresh_key("id-c"));
-    assert_eq!(p.providers[c].id, 3);
-    assert_eq!(p.provider_account(1).status, ProviderStatus::Removed);
+    assert_eq!(p.providers[c].id, FIRST_ID + 2);
+    assert_eq!(p.member(FIRST_ID).status, MemberStatus::Deactivated);
 }
 
 /// A provider proves possession with the node construction: `MOLPHA_NODE_POP_V1` over the node id
@@ -196,8 +201,8 @@ fn the_proof_of_possession_is_the_node_one_bound_to_the_registering_authority() 
     let failed = send_registration(&mut p, &authority, ix).unwrap_err();
     assert_molpha_error(&failed, MolphaError::InvalidRegistrationSalt);
 
-    assert_eq!(p.next_provider_id(), 1);
-    assert!(!p.env.account_exists(&pda::provider(1)));
+    assert_eq!(p.next_member_id(), FIRST_ID);
+    assert!(!p.env.account_exists(&pda::member(FIRST_ID)));
     assert!(!p.env.account_exists(&pda::key_x_claim(&key.x)));
 }
 
@@ -234,59 +239,37 @@ fn the_p2p_key_must_be_an_ed25519_point() {
         let failed = send_registration(&mut p, &authority, ix).unwrap_err();
         assert_molpha_error(&failed, MolphaError::InvalidP2pKey);
     }
-    assert_eq!(p.next_provider_id(), 1);
+    assert_eq!(p.next_member_id(), FIRST_ID);
 }
 
-/// The endpoint's variant names the kind being registered; it must match the one account passed.
+/// The endpoint's variant names the kind, and only a node pays a deposit: it cannot be registered
+/// without the accounts that take one, and a provider that names them pays nothing.
 #[test]
-fn the_endpoint_kind_must_match_the_account_registered() {
+fn a_node_brings_its_deposit_accounts_and_a_provider_pays_nothing() {
     let mut p = protocol();
     let key = fresh_key("kind");
     let authority = p.env.keypair();
     p.fund_usdc(&authority.pubkey(), p.args.minimum_node_deposit * 4);
     let p2p = p.p2p_key();
     let version = p.current_version();
+    let deposits = p.node_deposit_balance();
 
-    // A node endpoint with the provider account.
-    let mut args = p.register_provider_args(&authority.pubkey(), &key, p2p);
-    args.endpoint = MemberEndpoint::Node {
-        ip: [10, 0, 0, 1],
-        port: 9_000,
-    };
-    let ix = p.register_provider_ix(&authority.pubkey(), &args);
+    let node = p.register_node_args(&authority.pubkey(), &key, [5; 32], 9_000);
+    let ix = p.register_provider_ix(&authority.pubkey(), &node);
     let failed = send_registration(&mut p, &authority, ix).unwrap_err();
-    assert_molpha_error(&failed, MolphaError::MemberKindMismatch);
-
-    // A provider endpoint with the node account.
-    let mut args = p.register_node_args(&authority.pubkey(), &key, [5; 32], 9_000);
-    args.endpoint = MemberEndpoint::Provider { p2p_key: p2p };
-    let ix = p.register_node_ix(&authority.pubkey(), &args, &p.authority.pubkey());
-    let failed = send_registration(&mut p, &authority, ix).unwrap_err();
-    assert_molpha_error(&failed, MolphaError::MemberKindMismatch);
-
-    // Both accounts, or neither.
-    let args = p.register_provider_args(&authority.pubkey(), &key, p2p);
-    let provider_ix = p.register_provider_ix(&authority.pubkey(), &args);
-    let node_ix = p.register_node_ix(&authority.pubkey(), &args, &p.authority.pubkey());
-    // `node` and `provider` in `RegisterNode`'s account order.
-    let (node_slot, provider_slot) = (7, 8);
-    assert_eq!(
-        node_ix.accounts[node_slot].pubkey,
-        pda::node(&authority.pubkey())
-    );
-    assert_eq!(provider_ix.accounts[provider_slot].pubkey, pda::provider(1));
-    let mut both = node_ix.clone();
-    both.accounts[provider_slot] = provider_ix.accounts[provider_slot].clone();
-    let failed = send_registration(&mut p, &authority, both).unwrap_err();
-    assert_molpha_error(&failed, MolphaError::ExactlyOneMember);
-    let mut neither = provider_ix.clone();
-    neither.accounts[provider_slot] = node_ix.accounts[provider_slot].clone();
-    assert_eq!(neither.accounts[node_slot].pubkey, molpha::ID);
-    let failed = send_registration(&mut p, &authority, neither).unwrap_err();
-    assert_molpha_error(&failed, MolphaError::ExactlyOneMember);
-
+    assert_molpha_error(&failed, MolphaError::NodeDepositAccountsMissing);
     assert_eq!(p.current_version(), version);
     assert!(!p.env.account_exists(&pda::key_x_claim(&key.x)));
+
+    let args = p.register_provider_args(&authority.pubkey(), &key, p2p);
+    let ix = p.register_node_ix(&authority.pubkey(), &args, &p.authority.pubkey());
+    send_registration(&mut p, &authority, ix).unwrap();
+    let member = p.member(FIRST_ID);
+    assert_eq!(
+        (member.kind, member.locked_amount),
+        (MemberKind::Provider, 0)
+    );
+    assert_eq!(p.node_deposit_balance(), deposits);
 }
 
 #[test]
@@ -316,7 +299,7 @@ fn a_duplicate_or_negated_key_cannot_be_registered_by_a_node_or_a_provider() {
             failed.meta.logs
         );
     }
-    assert_eq!(p.next_provider_id(), 2);
+    assert_eq!(p.next_member_id(), FIRST_ID + 1);
 
     // A node registering the provider's key, or its negation, is refused for the same reason.
     for node_key in [key.clone(), negated(&key)] {
@@ -344,7 +327,7 @@ fn a_duplicate_or_negated_key_cannot_be_registered_by_a_node_or_a_provider() {
             .iter()
             .any(|l| l.contains("already in use")));
     }
-    assert_eq!(p.next_provider_id(), 2);
+    assert_eq!(p.next_member_id(), FIRST_ID + 1);
 }
 
 #[test]
@@ -444,7 +427,7 @@ fn only_the_provider_authority_can_eject_it() {
         assert_molpha_error(&failed, MolphaError::UnauthorizedNodeAuthority);
     }
 
-    assert_eq!(p.provider_account(id).status, ProviderStatus::Active);
+    assert_eq!(p.member(id).status, MemberStatus::Active);
     assert_eq!(p.current_version(), version);
 }
 
@@ -460,8 +443,8 @@ fn ejecting_publishes_a_version_without_the_provider_and_nothing_else() {
 
     assert_eq!(p.current_version(), version + 1);
     assert_eq!(
-        p.provider_account(p.providers[a].id).status,
-        ProviderStatus::Removed
+        p.member(p.providers[a].id).status,
+        MemberStatus::Deactivated
     );
     let registry = p.env.registry(version + 1);
     // Slot 1 is a hole inside the table; slot 2 keeps its record.
@@ -493,7 +476,7 @@ fn ejecting_publishes_a_version_without_the_provider_and_nothing_else() {
     // Terminal.
     let ix = p.eject_provider_ix(&authority.pubkey(), p.providers[b].id);
     let failed = p.env.send_err(&[ix], &[&authority]);
-    assert_molpha_error(&failed, MolphaError::ProviderRemoved);
+    assert_molpha_error(&failed, MolphaError::NodeNotActive);
 }
 
 /// The protocol authority admits nodes and providers, but has no lane that removes either.
@@ -514,17 +497,17 @@ fn the_protocol_authority_removes_no_one() {
 
     assert_eq!(p.current_version(), version);
     assert_eq!(
-        p.env.get::<molpha::state::Node>(&p.nodes[0].pda).status,
-        NodeStatus::Active
+        p.env.get::<molpha::state::Member>(&p.nodes[0].pda).status,
+        MemberStatus::Active
     );
     assert_eq!(
-        p.provider_account(p.providers[provider].id).status,
-        ProviderStatus::Active
+        p.member(p.providers[provider].id).status,
+        MemberStatus::Active
     );
 }
 
 // ---------------------------------------------------------------------------
-// `update_node_endpoint` with the provider account: the p2p key
+// `update_node_endpoint` for a provider: the p2p key
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -539,7 +522,7 @@ fn the_authority_rotates_the_p2p_key_without_a_registry_version() {
 
     let ix = p.update_provider_p2p_key_ix(&authority.pubkey(), id, new);
     let meta = p.env.send_ok(&[ix], &[&authority]);
-    assert_eq!(p.provider_account(id).p2p_key, new);
+    assert_eq!(p.member(id).p2p_key, new);
     assert_eq!(p.current_version(), version);
     let event: ProviderP2pKeyUpdated = only_event(&meta);
     assert_eq!((event.old_p2p_key, event.new_p2p_key), (old, new));
@@ -555,56 +538,7 @@ fn the_authority_rotates_the_p2p_key_without_a_registry_version() {
     p.eject_provider(index);
     let ix = p.update_provider_p2p_key_ix(&authority.pubkey(), id, old);
     let failed = p.env.send_err(&[ix], &[&authority]);
-    assert_molpha_error(&failed, MolphaError::ProviderRemoved);
-}
-
-/// As at registration, the endpoint's variant names the kind and must match the one account
-/// passed.
-#[test]
-fn an_endpoint_update_must_match_the_account_it_names() {
-    let mut p = protocol();
-    let index = p.add_active_provider(fresh_key("endpoint-kind"));
-    let provider = p.providers[index].pda;
-    let authority = p.providers[index].authority.insecure_clone();
-    let node_owner = p.nodes[0].owner.insecure_clone();
-    let node = p.nodes[0].pda;
-    let p2p = p.p2p_key();
-    let address = MemberEndpoint::Node {
-        ip: [203, 0, 113, 9],
-        port: 4_000,
-    };
-
-    // A node address for the provider, and a p2p key for the node.
-    let ix = p.update_endpoint_raw_ix(&authority.pubkey(), None, Some(provider), address.clone());
-    let failed = p.env.send_err(&[ix], &[&authority]);
-    assert_molpha_error(&failed, MolphaError::MemberKindMismatch);
-    let ix = p.update_endpoint_raw_ix(
-        &node_owner.pubkey(),
-        Some(node),
-        None,
-        MemberEndpoint::Provider { p2p_key: p2p },
-    );
-    let failed = p.env.send_err(&[ix], &[&node_owner]);
-    assert_molpha_error(&failed, MolphaError::MemberKindMismatch);
-
-    // Neither account.
-    let ix = p.update_endpoint_raw_ix(&authority.pubkey(), None, None, address);
-    let failed = p.env.send_err(&[ix], &[&authority]);
-    assert_molpha_error(&failed, MolphaError::ExactlyOneMember);
-
-    // A node owner cannot move a provider, nor a provider authority a node.
-    let ix = p.update_endpoint_raw_ix(
-        &node_owner.pubkey(),
-        None,
-        Some(provider),
-        MemberEndpoint::Provider { p2p_key: p2p },
-    );
-    let failed = p.env.send_err(&[ix], &[&node_owner]);
-    assert_molpha_error(&failed, MolphaError::UnauthorizedNodeAuthority);
-    assert_eq!(
-        p.provider_account(p.providers[index].id).p2p_key,
-        p.providers[index].p2p_key
-    );
+    assert_molpha_error(&failed, MolphaError::NodeNotActive);
 }
 
 // ---------------------------------------------------------------------------
@@ -647,12 +581,12 @@ fn a_provider_rotates_its_key_at_the_same_record_and_nothing_else_moves() {
     assert_eq!(replaced.keys[record], (old_key.x, old_key.y));
     assert_eq!(replaced.grace_active_until, now + WINDOW_SECONDS);
 
-    let account = p.provider_account(id);
+    let account = p.member(id);
     assert_eq!(account.xy(), (new_key.x, new_key.y));
     assert_eq!(account.key_rotated_at, now);
-    assert_eq!(account.status, ProviderStatus::Active);
+    assert_eq!(account.status, MemberStatus::Active);
     assert_eq!(account.slot, 2);
-    assert_eq!(p.provider_account(p.providers[a].id).key_rotated_at, 0);
+    assert_eq!(p.member(p.providers[a].id).key_rotated_at, 0);
 
     // Both keys stay reserved for the provider.
     for key in [&new_key, &old_key] {
@@ -724,7 +658,7 @@ fn only_an_active_provider_can_rotate() {
     let proof = p.provider_key_rotation_proof(pending, &new_key);
     let ix = p.rotate_provider_key_ix(pending, proof);
     let failed = p.env.send_err(&[ix], &[&authority]);
-    assert_molpha_error(&failed, MolphaError::ProviderNotActive);
+    assert_molpha_error(&failed, MolphaError::NodeNotActive);
     assert!(!p.env.account_exists(&pda::key_x_claim(&new_key.x)));
 }
 
@@ -763,60 +697,6 @@ fn a_provider_rotation_needs_its_authority_and_its_current_key() {
 
     assert_eq!(p.current_version(), version);
     assert!(!p.env.account_exists(&pda::key_x_claim(&new_key.x)));
-}
-
-#[test]
-fn a_provider_and_a_node_cannot_use_each_others_account_slot() {
-    let mut p = protocol();
-    let index = p.add_active_provider(fresh_key("prot-slot"));
-    let authority = p.providers[index].authority.insecure_clone();
-    let new_key = fresh_key("prot-slot-new");
-    let proof = p.provider_key_rotation_proof(index, &new_key);
-    let version = p.current_version();
-
-    let mut accounts = molpha::accounts::RotateNodeKey {
-        node_owner: authority.pubkey(),
-        protocol_config: pda::protocol_config(),
-        registry_state: pda::registry_state(),
-        current_registry: pda::registry(version),
-        new_registry: pda::registry(version + 1),
-        node: None,
-        provider: Some(p.providers[index].pda),
-        key_x_claim: pda::key_x_claim_for(&proof.new_public_key_compressed),
-        system_program: anchor_lang::solana_program::system_program::ID,
-    };
-    let ix_with = |accounts: &molpha::accounts::RotateNodeKey| {
-        let mut ix = p.rotate_provider_key_ix(index, proof.clone());
-        ix.accounts = anchor_lang::ToAccountMetas::to_account_metas(accounts, None);
-        ix
-    };
-
-    // Neither.
-    accounts.provider = None;
-    let failed = p.env.send_err(&[ix_with(&accounts)], &[&authority]);
-    assert_molpha_error(&failed, MolphaError::ExactlyOneMember);
-
-    // Both: the authority also owns a node here, so both accounts pass their own checks.
-    let node_owner = p.nodes[0].owner.insecure_clone();
-    let node_proof = p.key_rotation_proof(0, &new_key);
-    accounts.node_owner = node_owner.pubkey();
-    accounts.node = Some(p.nodes[0].pda);
-    accounts.provider = Some(p.providers[index].pda);
-    accounts.key_x_claim = pda::key_x_claim_for(&node_proof.new_public_key_compressed);
-    let mut ix = p.rotate_node_key_ix(0, node_proof);
-    ix.accounts = anchor_lang::ToAccountMetas::to_account_metas(&accounts, None);
-    let failed = p.env.send_err(&[ix], &[&node_owner]);
-    // The provider's own authority check fails first when the signer is not its authority.
-    assert!(
-        failed
-            .meta
-            .logs
-            .iter()
-            .any(|l| l.contains("UnauthorizedNodeAuthority") || l.contains("ExactlyOneMember")),
-        "{:?}",
-        failed.meta.logs
-    );
-    assert_eq!(p.current_version(), version);
 }
 
 #[test]
@@ -958,13 +838,8 @@ fn a_provider_bit_must_name_a_live_record_and_be_in_the_signed_sum() {
     let failed = p.env.send_err(&[ix], &[&submitter]);
     assert_molpha_error(&failed, MolphaError::InvalidAggregateSignature);
 
-    // Bits on records that are holes: the reserved slot 0, a slot never taken, one past the table.
-    for hole in [
-        PROVIDER_BIT_BASE,
-        PROVIDER_BIT_BASE + 2,
-        PROVIDER_BIT_BASE + 40,
-        255,
-    ] {
+    // Bits on records that are holes: a slot never taken, one past the table.
+    for hole in [PROVIDER_BIT_BASE + 2, PROVIDER_BIT_BASE + 40, 255] {
         let mut signed = p.sign_duty_with_providers(duty, &nodes, &[a]);
         signed.signers_bitmap = crypto::bitmap_from_bits(&[nodes.as_slice(), &[hole]].concat());
         let mut args = signed.submit_args();
@@ -1140,12 +1015,12 @@ fn a_provider_riding_along_is_not_an_unsolicited_signer() {
     let proven: molpha::events::OffenceProven = only_event(&meta);
     assert_eq!(proven.guilty_bitmap, crypto::bitmap_from_bits(&[intruder]));
     assert_eq!(
-        p.env.get::<molpha::state::Node>(&intruder_pda).status,
-        NodeStatus::Tombstoned
+        p.env.get::<molpha::state::Member>(&intruder_pda).status,
+        MemberStatus::Tombstoned
     );
     assert_eq!(
-        p.provider_account(p.providers[provider].id).status,
-        ProviderStatus::Active
+        p.member(p.providers[provider].id).status,
+        MemberStatus::Active
     );
 }
 
@@ -1177,8 +1052,8 @@ fn equivocation_punishes_the_shared_nodes_and_never_a_shared_provider() {
         crypto::bitmap_from_bits(&selection[2..4])
     );
     assert_eq!(
-        p.provider_account(p.providers[provider].id).status,
-        ProviderStatus::Active
+        p.member(p.providers[provider].id).status,
+        MemberStatus::Active
     );
     let registry = p.env.registry(p.current_version());
     assert!(registry.is_live(p.providers[provider].bit()));
@@ -1301,8 +1176,8 @@ fn commitment_reuse_punishes_the_shared_nodes_and_never_the_provider() {
     let proven: molpha::events::OffenceProven = only_event(&meta);
     assert_eq!(proven.guilty_bitmap, crypto::bitmap_from_bits(&shared[..3]));
     assert_eq!(
-        p.provider_account(p.providers[provider].id).status,
-        ProviderStatus::Active
+        p.member(p.providers[provider].id).status,
+        MemberStatus::Active
     );
     assert!(p
         .env

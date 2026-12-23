@@ -4,13 +4,13 @@
 use anchor_lang::prelude::{AccountInfo, Pubkey};
 use anchor_lang::{AccountDeserialize, AnchorDeserialize, AnchorSerialize, Discriminator};
 use molpha::instructions::{
-    AddDelegateArgs, InitializeArgs, MemberEndpoint, RegisterGatewayArgs, RegisterNodeArgs,
-    RemoveDelegateArgs, SubmitAttestationArgs, UpdateConfigArgs,
+    AddDelegateArgs, InitializeArgs, RegisterGatewayArgs, RegisterNodeArgs, RemoveDelegateArgs,
+    SubmitAttestationArgs, UpdateConfigArgs,
 };
 use molpha::state::{
-    CommitmentReuseEvidence, EpochState, EquivocationEvidence, InactivityEvidence, Node,
-    NodeStatus, NonceReuseEvidence, Offence, PlanConfig, ProtocolConfig, Registry, RegistryMember,
-    RegistryRef, UnsolicitedSigningEvidence, TAU_MIN,
+    CommitmentReuseEvidence, EpochState, EquivocationEvidence, InactivityEvidence, Member,
+    MemberEndpoint, NonceReuseEvidence, Offence, PlanConfig, ProtocolConfig, Registry,
+    RegistryMember, RegistryRef, UnsolicitedSigningEvidence, TAU_MIN,
 };
 use molpha_verifier::{Attestation, CoalitionKey, KeyRotationProof};
 
@@ -34,7 +34,6 @@ fn exercise_registry(registry: &RegistryRef<'_>) {
             .count()
     );
     let _ = registry.providers();
-    let _ = registry.first_free_provider_slot();
     let view = registry.view();
     assert_eq!(usize::from(view.node_count), registry.nodes().len());
     assert_eq!(usize::from(view.provider_count), registry.providers().len());
@@ -210,21 +209,24 @@ pub fn epoch_arithmetic(input: &[u8]) {
         a.checked_add(b).and_then(|sum| sum.checked_add(c))
     );
 
-    let mut node = Node {
-        authority: Pubkey::default(),
-        secp256k1_pubkey_x: [0; 32],
-        secp256k1_pubkey_y: [0; 32],
-        status: NodeStatus::Active,
+    let endpoint = MemberEndpoint::Node {
         ip: [0; 4],
         port: 0,
-        locked_amount: 0,
-        claimable_rewards: a,
-        registered_at: 0,
-        withdrawable_slot: 0,
-        frozen_until: 0,
-        bump: 0,
-        key_rotated_at: 0,
     };
+    let mut member_bytes = vec![0; Member::SPACE];
+    member_bytes[..8].copy_from_slice(Member::DISCRIMINATOR);
+    let mut node = Member::try_deserialize(&mut member_bytes.as_slice()).unwrap();
+    node.init(
+        1,
+        Pubkey::default(),
+        ([0; 32], [0; 32]),
+        &endpoint,
+        0,
+        0,
+        0,
+        0,
+    );
+    node.claimable_rewards = a;
     let expected = a.checked_add(b);
     assert_eq!(node.add_rewards(b).is_ok(), expected.is_some());
     assert_eq!(node.claimable_rewards, expected.unwrap_or(a));
