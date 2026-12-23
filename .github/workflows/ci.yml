@@ -133,3 +133,31 @@ jobs:
         # Fresh SBF + IDL, CLI/Rust suites and bounded stateful/property cases.
         # Extended fuzzing, mutation checks and sensitive outputs stay opt-in and local.
         run: python3 scripts/security-tests.py pr
+
+      # The throwaway program the dev redeploy closes the old accounts with (scripts/dev-deploy).
+      - name: Build and test the dev state wiper
+        working-directory: dev/state-wiper
+        run: |
+          cargo fmt -- --check
+          cargo build-sbf --arch v3
+          cargo clippy --all-targets --locked -- -D warnings
+          cargo test --locked
+
+      # Deploys dev twice on a local validator, the way deploy-dev.yml will after the merge.
+      - name: Rehearse the dev redeploy
+        run: |
+          yarn build:cli
+          scripts/dev-deploy/rehearse.sh
+
+      # deploy-dev.yml ships these files, so dev runs exactly the bytes tested above.
+      - name: Keep the dev build
+        if: github.event_name == 'push' && github.ref == 'refs/heads/dev'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dev-build
+          path: |
+            target/deploy/molpha.so
+            target/idl/molpha.json
+            dev/state-wiper/target/deploy/molpha_state_wiper.so
+          if-no-files-found: error
+          retention-days: 30

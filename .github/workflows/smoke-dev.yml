@@ -1,0 +1,122 @@
+name: Smoke test dev
+
+# Manual end-to-end check of the current dev deployment: health, a subscription round, its submission
+# to Solana, and the same attestation on both mirror verifiers. It spends devnet funds of the smoke
+# wallet only: a Basic plan (20 USDC) when it has no subscription, one round, and fees.
+#
+# Secrets are in the environment `dev-smoke`: scripts/dev-deploy/README.md.
+
+on:
+  workflow_dispatch:
+    inputs:
+      scenarios_ref:
+        description: Branch or commit of molpha/molpha-scenarios
+        type: string
+        default: main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: smoke-dev
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  smoke:
+    name: Smoke test
+    runs-on: ubuntu-latest
+    environment: dev-smoke
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Checkout the scenarios
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: molpha/molpha-scenarios
+          ref: ${{ inputs.scenarios_ref }}
+          path: scenarios
+          token: ${{ secrets.SCENARIOS_TOKEN || github.token }}
+          persist-credentials: false
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 10
+
+      - name: Setup Node
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: "22"
+
+      # No secret before or in this step: install scripts run here.
+      - name: Install
+        run: |
+          yarn install --frozen-lockfile
+          pnpm --dir scenarios install --frozen-lockfile
+
+      - name: Read the deployment
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RPC_URL: ${{ secrets.SMOKE_RPC_URL || 'https://api.devnet.solana.com' }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/contents/dev.json?ref=dev-deployments" \
+            -H 'Accept: application/vnd.github.raw+json' > "$RUNNER_TEMP/dev.json"
+          jq . "$RUNNER_TEMP/dev.json"
+          program=$(jq -er .solana.programId "$RUNNER_TEMP/dev.json")
+          node scripts/keeper/fetch-onchain-idl.cjs --rpc "$RPC_URL" --program "$program" \
+            --out "$RUNNER_TEMP/molpha.json"
+          {
+            echo "PROGRAM_ID=$program"
+            echo "IDL_PATH=$RUNNER_TEMP/molpha.json"
+            echo "EVM_VERIFIER=$(jq -r '.evm.verifier // empty' "$RUNNER_TEMP/dev.json")"
+            echo "STARKNET_VERIFIER=$(jq -r '.starknet.verifier // empty' "$RUNNER_TEMP/dev.json")"
+          } >> "$GITHUB_ENV"
+
+      - name: Run the scenarios
+        working-directory: scenarios
+        env:
+          SMOKE_KEYPAIR: ${{ secrets.SMOKE_KEYPAIR }}
+          SOLANA_RPC_URL: ${{ secrets.SMOKE_RPC_URL || 'https://api.devnet.solana.com' }}
+          GATEWAY_URL: ${{ vars.DEV_GATEWAY_URL || 'https://dev-gateway.molpha.io' }}
+          KEYPAIR_PATH: ${{ runner.temp }}/smoke.json
+          MAX_PLAN_USDC: "20"
+        run: |
+          (umask 077; printf '%s' "$SMOKE_KEYPAIR" > "$KEYPAIR_PATH")
+          unset SMOKE_KEYPAIR
+          if [ -z "$EVM_VERIFIER" ] || [ -z "$STARKNET_VERIFIER" ]; then
+            echo "::error::The last deployment has no verifier on both mirrors; rerun its failed job"
+            exit 1
+          fi
+          failed=0
+          check() {
+            echo "::group::$*"
+            if pnpm scenario "$@"; then result=passed; else result=FAILED; failed=1; fi
+            echo "::endgroup::"
+            echo "- $1: $result" >> "$GITHUB_STEP_SUMMARY"
+            [ "$result" = passed ]
+          }
+          echo "### Smoke test of \`$PROGRAM_ID\`" >> "$GITHUB_STEP_SUMMARY"
+          # A redeploy wipes the subscription. Buying while one is current would only extend it.
+          pnpm scenario wallet > "$RUNNER_TEMP/wallet.log" || true
+          cat "$RUNNER_TEMP/wallet.log"
+          if grep -qE 'subscribe --yes|FAIL +subscription is current' "$RUNNER_TEMP/wallet.log"; then
+            check subscribe --yes || exit 1
+          fi
+          check smoke || true
+          # Each step reads the attestation the round saved.
+          check round-subscription --yes || exit 1
+          check submit --yes --from=results/attestation-latest.json || true
+          check verify-chains --from=results/attestation-latest.json --chains=84532 || true
+          exit "$failed"
+
+      - name: Remove the wallet
+        if: always()
+        run: rm -f "$RUNNER_TEMP/smoke.json"

@@ -1,0 +1,38 @@
+{
+  "programId": "dzemhcTeUnUEhDcyUssWP8GfcMCYwKezVg4U1hvdEJe",
+  "init": {
+    "usdcMint": "4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU",
+    "withdrawalCooldownSlots": "1000",
+    "redundancyBuffer": 2,
+    "minimumNodeDeposit": "10000000",
+    "rewardPerSignature": "10000",
+    "maxSettlementDelaySeconds": "600",
+    "challengerBountyBps": 500,
+    "x402RoundBase": "50000",
+    "minSigners": 3,
+    "epochLenSeconds": "86400",
+    "ticketGraceSeconds": "21600",
+    "targetTicketsPerEpoch": 2000,
+    "minAvailabilityBps": 8000,
+    "minAvailabilitySamples": 50,
+    "protocolFeeBps": 500,
+    "initialTau": "max"
+  },
+  "plans": [
+    {
+      "planType": "basic",
+      "subscriptionPrice": "20000000",
+      "maxSigners": 5,
+      "maxDelegates": 100,
+      "maxRounds": "1000000",
+      "privateApiEnabled": true
+    }
+  ],
+  "gateways": [
+    {
+      "authority": "9VMRm65eDf9eDxNMkBi5MJb2c1UvDE8gX1haWzXySwiY",
+      "ip": "157.245.157.235",
+      "port": 8080
+    }
+  ]
+}
