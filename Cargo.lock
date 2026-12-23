@@ -1999,8 +1999,9 @@ dependencies = [
 
 [[package]]
 name = "molpha-verifier"
-version = "0.4.0"
-source = "git+https://github.com/Molpha/molpha-verifier?rev=2b613265529444961c1991768bd03c78a3454b27#2b613265529444961c1991768bd03c78a3454b27"
+version = "0.4.0-dev.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a4c711702fd690ce9385ec40afa12f1db266309b4a2e9448d86f3627e2721433"
 dependencies = [
  "anchor-lang",
  "borsh",
