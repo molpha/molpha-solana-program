@@ -1,0 +1,369 @@
+name: Deploy dev
+
+# Replaces the whole dev deployment after every merge to `dev`, keeping the program ID:
+#
+#   CI passes on dev -> wipe and redeploy the Solana program, initialize it and register everything
+#                    -> matching verifiers on Base Sepolia and Starknet Sepolia
+#                    -> nodes, gateway and indexer restarted without their old state
+#                    -> the new addresses published on the `dev-deployments` branch (dev.json)
+#
+# Every account of the old program is closed, so subscriptions, feeds and policies on dev are lost
+# each time. The smoke test is separate and manual: smoke-dev.yml.
+#
+# Automatic runs are off until the repository variable DEV_DEPLOY_ENABLED is "true". Turn it on only
+# once the nodes, the gateway, the indexer and both verifiers on their own `dev` branches speak the
+# formats of the program on this one. Setup, secrets and recovery: scripts/dev-deploy/README.md.
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [dev]
+  workflow_dispatch:
+    inputs:
+      ci_run_id:
+        description: CI run on dev whose build to deploy (empty = the last successful one)
+        type: string
+        required: false
+
+permissions:
+  contents: read
+
+# A newer merge waits for a running deploy and replaces one that is still waiting. Never cancel: a
+# deploy that stops half way leaves dev down.
+concurrency:
+  group: deploy-dev
+  cancel-in-progress: false
+
+env:
+  NODE_VERSION: "22"
+  SOLANA_VERSION: "4.1.1"
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    name: Find the tested build
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (vars.DEV_DEPLOY_ENABLED == 'true' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_branch == 'dev' &&
+      github.event.workflow_run.head_repository.full_name == github.repository)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    outputs:
+      run_id: ${{ steps.find.outputs.run_id }}
+      commit: ${{ steps.find.outputs.commit }}
+    steps:
+      - name: Find the CI run
+        id: find
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_ID: ${{ inputs.ci_run_id || github.event.workflow_run.id }}
+        run: |
+          if [ -z "$RUN_ID" ]; then
+            RUN_ID=$(gh run list --workflow ci.yml --branch dev --event push --status success \
+              --limit 1 --json databaseId --jq '.[0].databaseId // empty')
+          fi
+          [[ "$RUN_ID" =~ ^[0-9]+$ ]] || { echo "::error::No successful CI run on dev"; exit 1; }
+          run=$(gh api "repos/$GH_REPO/actions/runs/$RUN_ID" --jq \
+            '[.path, .event, .head_branch, .conclusion, .head_repository.full_name] | join(" ")')
+          if [ "$run" != ".github/workflows/ci.yml push dev success $GH_REPO" ]; then
+            echo "::error::Run $RUN_ID is not a successful CI run of a push to dev: $run"
+            exit 1
+          fi
+          commit=$(gh api "repos/$GH_REPO/actions/runs/$RUN_ID" --jq .head_sha)
+          echo "run_id=$RUN_ID" >> "$GITHUB_OUTPUT"
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+          echo "Deploying \`$commit\` as built by CI run $RUN_ID" >> "$GITHUB_STEP_SUMMARY"
+
+  solana:
+    name: Solana program
+    needs: build
+    runs-on: ubuntu-latest
+    environment: dev-deploy
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.build.outputs.commit }}
+          persist-credentials: false
+
+      - name: Setup Node
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: yarn
+
+      # Third-party install scripts run here: no secret before or in this step.
+      - name: Install and build the CLI
+        run: |
+          yarn install --frozen-lockfile
+          yarn build:cli
+
+      - name: Install Solana CLI
+        run: |
+          sh -c "$(curl -sSfL https://release.anza.xyz/v${SOLANA_VERSION}/install)"
+          echo "$HOME/.local/share/solana/install/active_release/bin" >> "$GITHUB_PATH"
+
+      - name: Fetch the tested build
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dev-build
+          run-id: ${{ needs.build.outputs.run_id }}
+          github-token: ${{ github.token }}
+
+      - name: Wipe, redeploy and set up
+        env:
+          DEV_DEPLOYER_KEYPAIR: ${{ secrets.DEV_DEPLOYER_KEYPAIR }}
+          DEV_DEPLOY_MANIFEST: ${{ secrets.DEV_DEPLOY_MANIFEST }}
+          DEV_DEPLOY_RPC_URL: ${{ secrets.DEV_DEPLOY_RPC_URL || 'https://api.devnet.solana.com' }}
+          DEV_SMOKE_WALLET: ${{ vars.DEV_SMOKE_WALLET }}
+          DEPLOY_COMMIT: ${{ needs.build.outputs.commit }}
+        run: |
+          for name in DEV_DEPLOYER_KEYPAIR DEV_DEPLOY_MANIFEST; do
+            [ -n "${!name}" ] || { echo "::error::Secret $name is not set in environment dev-deploy"; exit 1; }
+          done
+          umask 077
+          printf '%s' "$DEV_DEPLOYER_KEYPAIR" > "$RUNNER_TEMP/deployer.json"
+          printf '%s' "$DEV_DEPLOY_MANIFEST" > "$RUNNER_TEMP/manifest.json"
+          fund=()
+          if [ -n "$DEV_SMOKE_WALLET" ]; then fund=(--fund "$DEV_SMOKE_WALLET"); fi
+          env -u DEV_DEPLOYER_KEYPAIR -u DEV_DEPLOY_MANIFEST \
+            node scripts/dev-deploy/redeploy.cjs \
+            --wallet "$RUNNER_TEMP/deployer.json" \
+            --manifest "$RUNNER_TEMP/manifest.json" \
+            --record "$RUNNER_TEMP/record/solana.json" \
+            "${fund[@]}"
+
+      - name: Remove the keys
+        if: always()
+        run: rm -f "$RUNNER_TEMP/deployer.json" "$RUNNER_TEMP/manifest.json"
+
+      - name: Keep the record
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: record-solana
+          path: ${{ runner.temp }}/record/solana.json
+          if-no-files-found: error
+
+  mirrors:
+    name: ${{ matrix.name }} verifier
+    needs: [build, solana]
+    runs-on: ubuntu-latest
+    environment: dev-deploy
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - chain: evm
+            name: Base Sepolia
+            repository: molpha/evm-verifier
+          - chain: starknet
+            name: Starknet Sepolia
+            repository: molpha/starknet-verifier
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.build.outputs.commit }}
+          persist-credentials: false
+
+      - name: Checkout the verifier
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ matrix.repository }}
+          ref: dev
+          path: verifier
+          submodules: recursive
+          persist-credentials: false
+
+      - name: Setup Node
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Install Foundry
+        if: matrix.chain == 'evm'
+        uses: foundry-rs/foundry-toolchain@dba66c27052e63476d886f22216e119ba7e615bf # v1.9.2
+        with:
+          version: v1.7.1
+
+      - name: Install Scarb
+        if: matrix.chain == 'starknet'
+        uses: software-mansion/setup-scarb@2a96b748888e3329ee44ac9ac073d930e692b3cd # v1.6.2
+        with:
+          # Sepolia rejects the Sierra version of newer releases.
+          scarb-version: "2.18.0"
+          scarb-lock: verifier/Scarb.lock
+
+      - name: Install Starknet Foundry
+        if: matrix.chain == 'starknet'
+        uses: foundry-rs/setup-snfoundry@375610cdd37e7ea1271b527ba7ddcc317f7e0fae # v6.0.1
+        with:
+          starknet-foundry-version: "0.65.0"
+
+      # Before any secret, so that compilers and install scripts never see one.
+      - name: Build the verifier
+        working-directory: verifier
+        env:
+          CHAIN: ${{ matrix.chain }}
+        run: |
+          if [ "$CHAIN" = evm ]; then
+            forge build src script
+          else
+            scarb --profile release build --package verifier
+            npm ci --prefix scripts --ignore-scripts --no-audit --no-fund
+          fi
+
+      - name: Fetch the Solana record
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: record-solana
+          path: ${{ runner.temp }}/record
+
+      - name: Fetch the previous deployment
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/contents/dev.json?ref=dev-deployments" \
+            -H 'Accept: application/vnd.github.raw+json' > "$RUNNER_TEMP/previous.json" \
+            || { rm -f "$RUNNER_TEMP/previous.json"; echo "No previous deployment"; }
+
+      - name: Deploy the verifier and register the nodes
+        env:
+          CHAIN: ${{ matrix.chain }}
+          DEV_DEPLOY_MANIFEST: ${{ secrets.DEV_DEPLOY_MANIFEST }}
+          EVM_RPC_URL: ${{ matrix.chain == 'evm' && (secrets.DEV_EVM_RPC_URL || 'https://sepolia.base.org') || '' }}
+          EVM_DEPLOYER_KEY: ${{ matrix.chain == 'evm' && secrets.DEV_EVM_DEPLOYER_KEY || '' }}
+          STARKNET_RPC_URL: ${{ matrix.chain == 'starknet' && (secrets.DEV_STARKNET_RPC_URL || 'https://starknet-sepolia-rpc.publicnode.com') || '' }}
+          STARKNET_ACCOUNT_ADDRESS: ${{ vars.DEV_STARKNET_ACCOUNT_ADDRESS }}
+          STARKNET_ACCOUNT_TYPE: ${{ vars.DEV_STARKNET_ACCOUNT_TYPE || 'oz' }}
+          STARKNET_PRIVATE_KEY: ${{ matrix.chain == 'starknet' && secrets.DEV_STARKNET_PRIVATE_KEY || '' }}
+        run: |
+          umask 077
+          printf '%s' "$DEV_DEPLOY_MANIFEST" > "$RUNNER_TEMP/manifest.json"
+          env -u DEV_DEPLOY_MANIFEST node scripts/dev-deploy/mirror.cjs "$CHAIN" \
+            --source verifier \
+            --manifest "$RUNNER_TEMP/manifest.json" \
+            --record "$RUNNER_TEMP/record/solana.json" \
+            --previous "$RUNNER_TEMP/previous.json" \
+            --out "$RUNNER_TEMP/$CHAIN.json"
+
+      - name: Remove the keys
+        if: always()
+        run: rm -f "$RUNNER_TEMP/manifest.json"
+
+      - name: Keep the record
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: record-${{ matrix.chain }}
+          path: ${{ runner.temp }}/${{ matrix.chain }}.json
+          if-no-files-found: error
+
+  services:
+    name: Nodes, gateway, indexer
+    needs: [build, solana]
+    runs-on: ubuntu-latest
+    environment: dev-deploy
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    env:
+      GH_TOKEN: ${{ secrets.DEV_DISPATCH_TOKEN }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.build.outputs.commit }}
+          persist-credentials: false
+
+      - name: Fetch the Solana record
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: record-solana
+          path: ${{ runner.temp }}/record
+
+      # Nodes first: the gateway dials them when it starts.
+      - name: Nodes
+        run: scripts/dev-deploy/dispatch.sh molpha/molpha-node-client deploy-dev.yml image_tag=dev reset_state=true
+
+      - name: Gateway
+        run: scripts/dev-deploy/dispatch.sh molpha/gateway deploy-dev.yml image_tag=dev reset_state=true
+
+      - name: The gateway serves the new registry
+        env:
+          GATEWAY_URL: ${{ vars.DEV_GATEWAY_URL || 'https://dev-gateway.molpha.io' }}
+          GH_TOKEN: ""
+        run: node scripts/dev-deploy/check-gateway.cjs "$GATEWAY_URL" "$RUNNER_TEMP/record/solana.json"
+
+      - name: Indexer
+        if: ${{ !cancelled() }}
+        run: |
+          slot=$(jq -er .solana.slot "$RUNNER_TEMP/record/solana.json")
+          scripts/dev-deploy/dispatch.sh molpha/molpha-solana-indexer deploy.yml environment=dev "reset_from_slot=$slot"
+
+  record:
+    name: Publish the addresses
+    needs: [solana, mirrors, services]
+    # Also after a failed mirror or service: the program and what did deploy are live.
+    if: ${{ !cancelled() && needs.solana.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Fetch the records
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: record-*
+          path: ${{ runner.temp }}/records
+          merge-multiple: true
+
+      - name: Publish dev.json
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd "$RUNNER_TEMP/records"
+          # A chain that failed is left out: its old verifier holds the previous registry.
+          jq -s 'reduce .[] as $part ({}; . * $part)' solana.json \
+            <(if [ -f evm.json ]; then jq '{evm: .}' evm.json; fi) \
+            <(if [ -f starknet.json ]; then jq '{starknet: .}' starknet.json; fi) > dev.json
+          {
+            echo "### Dev deployment"
+            echo '```json'
+            cat dev.json
+            echo '```'
+            echo "Next: run the **Smoke test dev** workflow."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          # A branch of its own with only this file, written through the API.
+          repo="repos/$GITHUB_REPOSITORY"
+          blob=$(jq -Rs '{content: ., encoding: "utf-8"}' dev.json | gh api "$repo/git/blobs" --input - --jq .sha)
+          tree=$(jq -n --arg sha "$blob" '{tree: [{path: "dev.json", mode: "100644", type: "blob", sha: $sha}]}' \
+            | gh api "$repo/git/trees" --input - --jq .sha)
+          parent=$(gh api "$repo/git/ref/heads/dev-deployments" --jq .object.sha 2>/dev/null || true)
+          [[ "$parent" =~ ^[0-9a-f]{40}$ ]] || parent=""
+          commit=$(jq -n --arg tree "$tree" --arg parent "$parent" \
+            --arg message "Dev deployment of $(jq -r .commit dev.json)" \
+            '{message: $message, tree: $tree, parents: (if $parent == "" then [] else [$parent] end)}' \
+            | gh api "$repo/git/commits" --input - --jq .sha)
+          if [ -n "$parent" ]; then
+            gh api -X PATCH "$repo/git/refs/heads/dev-deployments" -f sha="$commit" --silent
+          else
+            gh api "$repo/git/refs" -f ref=refs/heads/dev-deployments -f sha="$commit" --silent
+          fi
