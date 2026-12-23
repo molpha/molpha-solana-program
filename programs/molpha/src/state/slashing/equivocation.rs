@@ -30,14 +30,14 @@ impl Evidence for EquivocationEvidence {
         );
 
         // Both attestations sign the same duty, so a node in both bitmaps signed both values. A
-        // provider in both is not punished here: only nodes have a deposit.
-        let guilty_bitmap = Bitmap::load(&self.attestation_a.signature.signers_bitmap)
-            .intersect(&Bitmap::load(&self.attestation_b.signature.signers_bitmap))
-            .node_bits();
+        // provider that signed both is not punished here: only nodes have a deposit.
+        let guilty_bitmap = Bitmap::new(self.attestation_a.signature.node_bitmap)
+            .intersect(&Bitmap::new(self.attestation_b.signature.node_bitmap));
         require!(guilty_bitmap.popcount() > 0, MolphaError::GuiltySetEmpty);
 
-        verify_evidence_signature(ctx, &self.attestation_a, &self.coalition_key_a)?;
-        verify_evidence_signature(ctx, &self.attestation_b, &self.coalition_key_b)?;
+        let [key_a, key_b] = ctx.provider_keys;
+        verify_evidence_signature(ctx, key_a, &self.attestation_a, &self.coalition_key_a)?;
+        verify_evidence_signature(ctx, key_b, &self.attestation_b, &self.coalition_key_b)?;
 
         Ok(guilty_bitmap)
     }

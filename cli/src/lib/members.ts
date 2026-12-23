@@ -3,7 +3,7 @@ import { CliContext } from "./client";
 import { findMemberPda, findRegistryStatePda } from "./pdas";
 import { parseInteger, parsePublicKey } from "./utils";
 
-/** `Member.slot` of a member no registry version has held. */
+/** `Member.slot` of a node no registry version has held yet, and of every provider. */
 export const NO_SLOT = 255;
 
 /** A registry member as Anchor decodes it: a node, a provider or the Molpha signer. */

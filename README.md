@@ -35,15 +35,17 @@ Payments land in the treasury → sweep_treasury_revenue → epoch pool
 finalize_epoch → credit_epoch_rewards → claim_node_rewards
 ```
 
-- **Node registry.** Every membership change creates an immutable registry snapshot that names
-  each member's secp256k1 signing key. Nodes register a key with a proof of possession and lock a
+- **Node registry.** Every change of the node set creates an immutable registry snapshot that names
+  each node's secp256k1 signing key. Nodes register a key with a proof of possession and lock a
   USDC deposit, and can rotate the key: a rotation is signed by the node owner and the node's
   current key, proves possession of the new one, and publishes a new snapshot, so nothing signed
   under the old key stops verifying.
+- **Provider keys.** A data provider can co-sign a round. Its key has a permanent number, named in the
+  attestation, and an account of its own; adding or revoking one leaves the registry unchanged.
 - **Plans and subscriptions.** Admin-defined plans, paid monthly in USDC. Owners can authorize
   delegates up to the plan's limit.
 - **Feeds.** One account per `(source_id, quorum, submitter)`, holding the signed 32-byte value
-  (or the hash of a preimage of up to 256 bytes), signer bitmap, timestamp and registry version.
+  (or the hash of a preimage of up to 256 bytes), node bitmap, provider key, timestamp and registry version.
 - **Epoch rewards.** Income is pooled per epoch. A sample of fully verified rounds measures each
   node's participation, and the pool is split by that measurement. No transaction per round.
 - **Slashing.** Anyone can file evidence of equivocation, unsolicited signing, commitment reuse,

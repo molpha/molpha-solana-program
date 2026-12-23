@@ -1,13 +1,13 @@
 use anchor_lang::prelude::*;
 use molpha_verifier::bitmap::{for_each_set_bit, Bitmap};
 
-use crate::{
-    error::MolphaError,
-    state::{RegistryRef, MAX_REGISTRY_NODES},
-};
+use crate::{error::MolphaError, state::RegistryRef};
 
+/// Nodes one epoch can count. More than a registry has slots, since a slot can change hands within an
+/// epoch.
+pub const MAX_EPOCH_ROSTER: usize = 256;
 /// Hard cap on accepted tickets per epoch. Bounds marker rent float and keeps every per-node
-/// counter within `u16`, which keeps [`EpochState`] under the 10 KiB CPI account-creation limit.
+/// counter within `u16`.
 pub const MAX_TICKETS_PER_EPOCH: u32 = u16::MAX as u32;
 /// Lowest ticket threshold the controller may set (sampling probability 2^-32).
 pub const TAU_MIN: u64 = 1 << 32;
@@ -21,7 +21,7 @@ const BPS: u128 = 10_000;
 /// One epoch of the reward pool: its window, pinned ticket threshold, swept income and the
 /// per-node participation counters fed by tickets.
 ///
-/// Counters are keyed by an epoch-local roster of node `Member` PDAs rather than by registry slot,
+/// Counters are keyed by an epoch-local roster of node member ids rather than by registry slot,
 /// because a slot is handed to another node once its holder leaves (a new registration takes the
 /// lowest hole) while one epoch spans several versions.
 /// The roster fills lazily as tickets name nodes for the first time.
@@ -65,16 +65,16 @@ pub struct EpochState {
     pub rent_payer: [u8; 32],
     /// Bitmap over roster slots already credited.
     pub credited: [u8; 32],
-    pub signed: [u16; MAX_REGISTRY_NODES],
-    pub selected: [u16; MAX_REGISTRY_NODES],
-    pub roster: [[u8; 32]; MAX_REGISTRY_NODES],
+    pub signed: [u16; MAX_EPOCH_ROSTER],
+    pub selected: [u16; MAX_EPOCH_ROSTER],
+    /// Member ids, `roster_len` of them.
+    pub roster: [u32; MAX_EPOCH_ROSTER],
     /// Snapshot of the admission quorum floor for rounds counted in this epoch.
     pub min_signers: u8,
     pub _reserved: [u8; 7],
 }
 
-const _: () = assert!(core::mem::size_of::<EpochState>() == 9_376);
-const _: () = assert!(EpochState::SPACE <= 10_240);
+const _: () = assert!(core::mem::size_of::<EpochState>() == 2_208);
 
 /// Where a roster hint resolved to.
 enum RosterSlot {
@@ -159,12 +159,13 @@ impl EpochState {
         u64::from_be_bytes(prefix) < self.tau
     }
 
-    pub fn roster_key(&self, slot: usize) -> Result<Pubkey> {
+    /// The member id at roster `slot`.
+    pub fn roster_id(&self, slot: usize) -> Result<u32> {
         require!(
             slot < usize::from(self.roster_len),
             MolphaError::InvalidRosterSlot
         );
-        Ok(Pubkey::new_from_array(self.roster[slot]))
+        Ok(self.roster[slot])
     }
 
     /// Whether the node at `slot` falls below the availability floor: at least `min_samples`
@@ -207,13 +208,9 @@ impl EpochState {
         &mut self,
         registry: &RegistryRef<'_>,
         selection: Bitmap,
-        signers: &Bitmap,
+        signers: Bitmap,
         hints: &[u16],
     ) -> Result<u32> {
-        // The roster is for nodes. Selection is node-only by construction; masking here keeps a
-        // provider record from ever being resolved as a node.
-        let selection = selection.node_bits();
-        let signers = signers.node_bits();
         require!(
             hints.len() == selection.popcount() as usize,
             MolphaError::InvalidRosterSlot
@@ -225,8 +222,8 @@ impl EpochState {
             let hint = usize::from(hints[cursor]);
             cursor += 1;
 
-            let node = registry.node(bit)?.to_bytes();
-            let slot = match self.resolve_slot(hint, &node)? {
+            let node = registry.node(bit)?.member_id();
+            let slot = match self.resolve_slot(hint, node)? {
                 RosterSlot::Counted(slot) => slot,
                 RosterSlot::Overflow => {
                     overflowed += 1;
@@ -256,10 +253,10 @@ impl EpochState {
         Ok(overflowed)
     }
 
-    fn resolve_slot(&mut self, hint: usize, node: &[u8; 32]) -> Result<RosterSlot> {
+    fn resolve_slot(&mut self, hint: usize, node: u32) -> Result<RosterSlot> {
         let roster_len = usize::from(self.roster_len);
         if hint < roster_len {
-            require!(&self.roster[hint] == node, MolphaError::InvalidRosterSlot);
+            require!(self.roster[hint] == node, MolphaError::InvalidRosterSlot);
             return Ok(RosterSlot::Counted(hint));
         }
 
@@ -267,14 +264,14 @@ impl EpochState {
         // otherwise a submitter could leave a known node uncounted.
         require!(hint == roster_len, MolphaError::InvalidRosterSlot);
         require!(
-            !self.roster[..roster_len].iter().any(|key| key == node),
+            !self.roster[..roster_len].contains(&node),
             MolphaError::InvalidRosterSlot
         );
-        if roster_len == MAX_REGISTRY_NODES {
+        if roster_len == MAX_EPOCH_ROSTER {
             return Ok(RosterSlot::Overflow);
         }
 
-        self.roster[roster_len] = *node;
+        self.roster[roster_len] = node;
         self.roster_len += 1;
         Ok(RosterSlot::Counted(roster_len))
     }

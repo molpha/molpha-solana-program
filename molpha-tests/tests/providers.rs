@@ -1,20 +1,18 @@
-//! Provider signers: registration through `register_node`, ejection, key rotation, and what a
-//! provider bit does and does not do. A provider co-signs the aggregate at bit `64 + slot`; its bit proves it signed and
-//! counts toward the quorum like a node's (at most one per attestation, so a provider round is
-//! `required - 1` nodes plus the provider). It is never part of the selection, a credit or a
-//! punishment.
+//! Providers: registration through `register_node`, ejection, and what a provider's signature does
+//! and does not do. A provider co-signs the aggregate, and the attestation names its key by number;
+//! it counts toward the quorum like a node (at most one per attestation, so a provider round is
+//! `required - 1` nodes plus the provider). It is never part of the registry, the selection, a
+//! credit or a punishment. `provider_keys.rs` covers adding and revoking keys.
 #![allow(clippy::result_large_err)] // see the note in `molpha_tests`
 
 use molpha::error::MolphaError;
 use molpha::events::{
-    ProviderEjected, ProviderKeyRotated, ProviderP2pKeyUpdated, ProviderRegistered,
-    RegistryUpdated, RegistryVersionReason,
+    ProviderEjected, ProviderKeyAdded, ProviderKeyRevoked, ProviderP2pKeyUpdated,
+    ProviderRegistered, RegistryUpdated,
 };
-use molpha::state::{
-    Feed, KeyXClaim, Member, MemberKind, MemberStatus, RegistryState, NODE_SLOTS, PROVIDER_BIT_BASE,
-};
+use molpha::state::{Feed, KeyXClaim, Member, MemberKind, MemberStatus};
 use molpha_tests::crypto::{self, NodeKey};
-use molpha_tests::env::{assert_anchor_error, assert_molpha_error, only_event};
+use molpha_tests::env::{assert_anchor_error, assert_molpha_error, events, only_event};
 use molpha_tests::pda;
 use molpha_tests::scenario::{Duty, Protocol};
 use solana_keypair::Keypair;
@@ -23,6 +21,8 @@ use solana_signer::Signer;
 const NODE_COUNT: usize = 8;
 /// The first provider's member id: the Molpha signer and the nodes registered before it.
 const FIRST_ID: u32 = 1 + NODE_COUNT as u32;
+/// The first provider's key: key 1 is the Molpha signer's.
+const FIRST_KEY: u32 = 2;
 
 fn fresh_key(domain: &str) -> NodeKey {
     crypto::node_keys(domain, 1).remove(0)
@@ -59,7 +59,7 @@ fn send_registration(
 }
 
 #[test]
-fn registering_puts_the_provider_in_the_registry_and_reserves_its_key() {
+fn registering_records_the_provider_and_its_key_and_leaves_the_registry_alone() {
     let mut p = protocol();
     let key = fresh_key("register");
     let authority = p.env.keypair();
@@ -74,50 +74,39 @@ fn registering_puts_the_provider_in_the_registry_and_reserves_its_key() {
     let provider: Member = p.env.get(&pda::member(FIRST_ID));
     assert_eq!(provider.id, FIRST_ID);
     assert_eq!(provider.authority, authority.pubkey());
-    assert_eq!((provider.x, provider.y), (key.x, key.y));
     assert_eq!(provider.p2p_key, p2p);
-    // Provider slot 0 is the Molpha signer's, so the first provider is slot 1.
-    assert_eq!(provider.slot, 1);
     assert_eq!(provider.status, MemberStatus::Active);
     assert_eq!(provider.key_rotated_at, 0);
     assert_eq!(provider.kind, MemberKind::Provider);
     assert_eq!(provider.locked_amount, 0);
+    assert_eq!(provider.slot, Member::NO_SLOT);
+    // Its key lives in its own account, and the member only names it.
+    assert_eq!((provider.x, provider.y), ([0; 32], [0; 32]));
+    assert_eq!(provider.provider_key_ids, [FIRST_KEY, 0]);
+    let now = p.env.unix_timestamp();
+    let record = p.provider_key(FIRST_KEY);
+    assert_eq!((record.key_id, record.member_id), (FIRST_KEY, FIRST_ID));
+    assert_eq!(record.xy(), (key.x, key.y));
+    assert_eq!((record.active_from, record.revoked_at), (now, 0));
+    assert_eq!((record.added_seq, record.revoked_seq), (2, 0));
 
-    // In the version this published, at provider slot 1 (bit 65) right after the node table, with
-    // the nodes untouched and the Molpha signer in slot 0.
-    assert_eq!(p.current_version(), version + 1);
-    let registry = p.env.registry(version + 1);
-    assert_eq!(
-        (registry.node_count as usize, registry.provider_count),
-        (NODE_COUNT, 2)
-    );
-    assert_eq!(
-        registry.data_len,
-        molpha::state::Registry::space(NODE_COUNT + 2)
-    );
-    assert_eq!(registry.nodes[PROVIDER_BIT_BASE + 1], pda::member(FIRST_ID));
-    assert_eq!(registry.keys[PROVIDER_BIT_BASE + 1], (key.x, key.y));
-    assert_eq!(registry.nodes[PROVIDER_BIT_BASE], pda::member(0));
-    assert_eq!(registry.live_slots().len(), NODE_COUNT + 2);
+    assert_eq!(p.current_version(), version, "no registry version");
+    assert!(events::<RegistryUpdated>(&meta).is_empty());
 
     // The key's x is reserved for the provider, and no deposit was taken.
     let claim: KeyXClaim = p.env.get(&pda::key_x_claim(&key.x));
     assert_eq!(claim.owner, pda::member(FIRST_ID));
-    assert_eq!(
-        p.env
-            .get::<RegistryState>(&pda::registry_state())
-            .next_member_id,
-        FIRST_ID + 1
-    );
+    assert_eq!(p.next_member_id(), FIRST_ID + 1);
+    assert_eq!(p.next_provider_key_id(), FIRST_KEY + 1);
     assert_eq!(p.node_deposit_balance(), deposits);
 
     let event: ProviderRegistered = only_event(&meta);
-    assert_eq!(
-        (event.id, event.slot, event.registry_version),
-        (FIRST_ID, 1, version + 1)
-    );
-    assert_eq!(event.authority, authority.pubkey());
-    assert_eq!(event.p2p_key, p2p);
+    assert_eq!((event.id, event.authority), (FIRST_ID, authority.pubkey()));
+    assert_eq!((event.p2p_key, event.registered_at), (p2p, now));
+    let event: ProviderKeyAdded = only_event(&meta);
+    assert_eq!((event.key_id, event.provider_id), (FIRST_KEY, FIRST_ID));
+    assert_eq!((event.pubkey_x, event.pubkey_y), (key.x, key.y));
+    assert_eq!((event.active_from, event.seq), (now, 2));
 }
 
 #[test]
@@ -145,10 +134,14 @@ fn provider_ids_are_assigned_in_order_and_never_reused() {
         (FIRST_ID, FIRST_ID + 1)
     );
 
-    // Ejecting frees no id: the next registration gets the one after.
+    // Ejecting frees no id, of a member or of a key: the next registration gets the one after.
     p.eject_provider(a);
     let c = p.register_provider(fresh_key("id-c"));
     assert_eq!(p.providers[c].id, FIRST_ID + 2);
+    assert_eq!(
+        [a, b, c].map(|i| p.providers[i].key_id),
+        [FIRST_KEY, FIRST_KEY + 1, FIRST_KEY + 2]
+    );
     assert_eq!(p.member(FIRST_ID).status, MemberStatus::Deactivated);
 }
 
@@ -242,10 +235,10 @@ fn the_p2p_key_must_be_an_ed25519_point() {
     assert_eq!(p.next_member_id(), FIRST_ID);
 }
 
-/// The endpoint's variant names the kind, and only a node pays a deposit: it cannot be registered
-/// without the accounts that take one, and a provider that names them pays nothing.
+/// The endpoint's variant names the kind, and the accounts have to match it: a node cannot be
+/// registered without the registry and the deposit accounts, nor a provider without its key's.
 #[test]
-fn a_node_brings_its_deposit_accounts_and_a_provider_pays_nothing() {
+fn a_member_brings_the_accounts_of_its_kind() {
     let mut p = protocol();
     let key = fresh_key("kind");
     let authority = p.env.keypair();
@@ -257,18 +250,14 @@ fn a_node_brings_its_deposit_accounts_and_a_provider_pays_nothing() {
     let node = p.register_node_args(&authority.pubkey(), &key, [5; 32], 9_000);
     let ix = p.register_provider_ix(&authority.pubkey(), &node);
     let failed = send_registration(&mut p, &authority, ix).unwrap_err();
-    assert_molpha_error(&failed, MolphaError::NodeDepositAccountsMissing);
+    assert_molpha_error(&failed, MolphaError::MemberAccountsMissing);
+    let provider = p.register_provider_args(&authority.pubkey(), &key, p2p);
+    let ix = p.register_node_ix(&authority.pubkey(), &provider, &p.authority.pubkey());
+    let failed = send_registration(&mut p, &authority, ix).unwrap_err();
+    assert_molpha_error(&failed, MolphaError::MemberAccountsMissing);
+
     assert_eq!(p.current_version(), version);
     assert!(!p.env.account_exists(&pda::key_x_claim(&key.x)));
-
-    let args = p.register_provider_args(&authority.pubkey(), &key, p2p);
-    let ix = p.register_node_ix(&authority.pubkey(), &args, &p.authority.pubkey());
-    send_registration(&mut p, &authority, ix).unwrap();
-    let member = p.member(FIRST_ID);
-    assert_eq!(
-        (member.kind, member.locked_amount),
-        (MemberKind::Provider, 0)
-    );
     assert_eq!(p.node_deposit_balance(), deposits);
 }
 
@@ -347,64 +336,21 @@ fn a_rotated_node_cannot_rotate_to_a_providers_key() {
 }
 
 #[test]
-fn providers_take_the_lowest_free_slot_and_an_ejected_slot_is_reused_at_once() {
+fn nodes_and_providers_do_not_take_each_others_places() {
     let mut p = protocol();
-    let a = p.add_active_provider(fresh_key("slot-a"));
-    let b = p.add_active_provider(fresh_key("slot-b"));
-    let c = p.add_active_provider(fresh_key("slot-c"));
-    assert_eq!(
-        [
-            p.providers[a].slot,
-            p.providers[b].slot,
-            p.providers[c].slot
-        ],
-        [Some(1), Some(2), Some(3)]
-    );
+    let version = p.current_version();
+    let before = p.env.registry(version);
+    p.register_providers("apart", 3);
+    assert_eq!(p.current_version(), version);
+    assert_eq!(p.env.registry(version), before);
 
-    // Slot 2 frees; the next provider takes it, and binds by id so it inherits no trust.
-    p.eject_provider(b);
-    let d = p.add_active_provider(fresh_key("slot-d"));
-    assert_eq!(p.providers[d].slot, Some(2));
-    assert_ne!(p.providers[d].id, p.providers[b].id);
-    let registry = p.env.registry(p.current_version());
-    assert_eq!(registry.nodes[PROVIDER_BIT_BASE + 2], p.providers[d].pda);
-    assert_eq!(registry.nodes[PROVIDER_BIT_BASE + 1], p.providers[a].pda);
-    assert_eq!(registry.nodes[PROVIDER_BIT_BASE + 3], p.providers[c].pda);
-}
-
-#[test]
-fn registering_a_provider_does_not_move_or_change_any_node() {
-    let mut p = protocol();
-    let before = p.env.registry(p.current_version());
-    p.add_active_provider(fresh_key("nodes-unmoved"));
-    let after = p.env.registry(p.current_version());
-    for node in 0..NODE_COUNT {
-        assert_eq!(after.nodes[node], before.nodes[node]);
-        assert_eq!(after.keys[node], before.keys[node]);
-    }
-    assert_eq!(after.redundancy_buffer, before.redundancy_buffer);
-    // The previous version is stamped with the time its grace ends, as for a node change.
-    assert_ne!(p.env.registry(before.version).grace_active_until, 0);
-}
-
-#[test]
-fn a_node_registered_after_a_provider_still_takes_a_node_slot() {
-    let mut p = protocol();
-    let provider = p.add_active_provider(fresh_key("node-after"));
+    // The next node still takes the next node slot, although its member id skips the providers'.
     p.register_node_with_key(fresh_key("node-after-node"));
     let registry = p.env.registry(p.current_version());
     assert_eq!(usize::from(p.nodes[NODE_COUNT].index), NODE_COUNT);
     assert_eq!(registry.nodes[NODE_COUNT], p.nodes[NODE_COUNT].pda);
-    assert_eq!(
-        registry.nodes[p.providers[provider].bit()],
-        p.providers[provider].pda
-    );
-    // The node table grew by one and the provider table moved after it: nothing changed a bit.
-    assert_eq!(
-        (registry.node_count as usize, registry.provider_count),
-        (NODE_COUNT + 1, 2)
-    );
-    assert_eq!(registry.records(), NODE_COUNT + 3);
+    assert_eq!(registry.nodes[NODE_COUNT], pda::member(FIRST_ID + 3));
+    assert_eq!(usize::from(registry.node_count), NODE_COUNT + 1);
 }
 
 // ---------------------------------------------------------------------------
@@ -414,7 +360,7 @@ fn a_node_registered_after_a_provider_still_takes_a_node_slot() {
 #[test]
 fn only_the_provider_authority_can_eject_it() {
     let mut p = protocol();
-    let index = p.add_active_provider(fresh_key("eject-auth"));
+    let index = p.register_provider(fresh_key("eject-auth"));
     let id = p.providers[index].id;
     let version = p.current_version();
 
@@ -432,49 +378,65 @@ fn only_the_provider_authority_can_eject_it() {
 }
 
 #[test]
-fn ejecting_publishes_a_version_without_the_provider_and_nothing_else() {
+fn ejecting_revokes_every_key_and_publishes_no_version() {
     let mut p = protocol();
-    let a = p.add_active_provider(fresh_key("eject-a"));
-    let b = p.add_active_provider(fresh_key("eject-b"));
+    let a = p.register_provider(fresh_key("eject-a"));
+    let b = p.register_provider(fresh_key("eject-b"));
+    let first = p.providers[a].key_id;
+    p.add_provider_key(a, fresh_key("eject-a-2"));
+    let second = p.providers[a].key_id;
     let version = p.current_version();
+    let id = p.providers[a].id;
     let authority = p.providers[a].authority.insecure_clone();
-    let ix = p.eject_provider_ix(&authority.pubkey(), p.providers[a].id);
+
+    // Both keys have to be there: one left behind would keep signing.
+    let mut ix = p.eject_provider_ix(&authority.pubkey(), id);
+    for key_id in [first, second] {
+        let slot = ix
+            .accounts
+            .iter()
+            .position(|a| a.pubkey == pda::provider_key(key_id))
+            .unwrap();
+        let mut short = ix.clone();
+        short.accounts[slot] = anchor_lang::prelude::AccountMeta::new_readonly(molpha::ID, false);
+        let failed = p.env.send_err(&[short], &[&authority]);
+        assert_molpha_error(&failed, MolphaError::MemberAccountsMissing);
+    }
+    // Another provider's key is not a replacement.
+    let slot = ix
+        .accounts
+        .iter()
+        .position(|a| a.pubkey == pda::provider_key(second))
+        .unwrap();
+    let own = std::mem::replace(
+        &mut ix.accounts[slot].pubkey,
+        pda::provider_key(p.providers[b].key_id),
+    );
+    let failed = p.env.send_err(&[ix.clone()], &[&authority]);
+    assert_molpha_error(&failed, MolphaError::UnauthorizedNodeAuthority);
+    ix.accounts[slot].pubkey = own;
+
     let meta = p.env.send_ok(&[ix], &[&authority]);
-
-    assert_eq!(p.current_version(), version + 1);
-    assert_eq!(
-        p.member(p.providers[a].id).status,
-        MemberStatus::Deactivated
-    );
-    let registry = p.env.registry(version + 1);
-    // Slot 1 is a hole inside the table; slot 2 keeps its record.
-    assert!(!registry.is_live(PROVIDER_BIT_BASE + 1));
-    assert_eq!(registry.nodes[PROVIDER_BIT_BASE + 2], p.providers[b].pda);
-    assert_eq!(registry.node_count as usize, NODE_COUNT);
-    assert_eq!(registry.provider_count, 3);
+    let now = p.env.unix_timestamp();
+    assert_eq!(p.current_version(), version);
+    let member = p.member(id);
+    assert_eq!(member.status, MemberStatus::Deactivated);
+    assert_eq!(member.provider_key_ids, [0, 0]);
+    let mut revoked: Vec<_> = events::<ProviderKeyRevoked>(&meta)
+        .iter()
+        .map(|e| (e.key_id, e.provider_id, e.revoked_at))
+        .collect();
+    revoked.sort_unstable();
+    assert_eq!(revoked, [(first, id, now), (second, id, now)]);
+    for key_id in [first, second] {
+        assert_eq!(p.provider_key(key_id).revoked_at, now);
+    }
     let event: ProviderEjected = only_event(&meta);
-    assert_eq!((event.id, event.slot), (p.providers[a].id, 1));
-    let updated: RegistryUpdated = only_event(&meta);
-    assert_eq!(
-        updated.reason as u8,
-        RegistryVersionReason::ProviderEjected as u8
-    );
-    assert_eq!(
-        (usize::from(updated.node_count), updated.provider_count),
-        (NODE_COUNT, 3)
-    );
-
-    // Ejecting the last record trims the table back.
-    let authority = p.providers[b].authority.insecure_clone();
-    let ix = p.eject_provider_ix(&authority.pubkey(), p.providers[b].id);
-    p.env.send_ok(&[ix], &[&authority]);
-    assert_eq!(
-        p.env.registry(p.current_version()).node_count as usize,
-        NODE_COUNT
-    );
+    assert_eq!((event.id, event.ejected_at), (id, now));
+    assert_eq!(p.provider_key(p.providers[b].key_id).revoked_at, 0);
 
     // Terminal.
-    let ix = p.eject_provider_ix(&authority.pubkey(), p.providers[b].id);
+    let ix = p.eject_provider_ix(&authority.pubkey(), id);
     let failed = p.env.send_err(&[ix], &[&authority]);
     assert_molpha_error(&failed, MolphaError::NodeNotActive);
 }
@@ -483,7 +445,7 @@ fn ejecting_publishes_a_version_without_the_provider_and_nothing_else() {
 #[test]
 fn the_protocol_authority_removes_no_one() {
     let mut p = protocol();
-    let provider = p.add_active_provider(fresh_key("authority-removes-no-one"));
+    let provider = p.register_provider(fresh_key("authority-removes-no-one"));
     let version = p.current_version();
     let authority = p.authority.insecure_clone();
 
@@ -511,9 +473,9 @@ fn the_protocol_authority_removes_no_one() {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn the_authority_rotates_the_p2p_key_without_a_registry_version() {
+fn the_authority_changes_the_p2p_key() {
     let mut p = protocol();
-    let index = p.add_active_provider(fresh_key("p2p-rotate"));
+    let index = p.register_provider(fresh_key("p2p-rotate"));
     let id = p.providers[index].id;
     let version = p.current_version();
     let authority = p.providers[index].authority.insecure_clone();
@@ -542,184 +504,7 @@ fn the_authority_rotates_the_p2p_key_without_a_registry_version() {
 }
 
 // ---------------------------------------------------------------------------
-// key rotation: `rotate_node_key` serves providers too
-// ---------------------------------------------------------------------------
-
-const WINDOW_SECONDS: i64 = 604_800;
-
-#[test]
-fn a_provider_rotates_its_key_at_the_same_record_and_nothing_else_moves() {
-    let mut p = protocol();
-    let a = p.add_active_provider(fresh_key("prot-a"));
-    let index = p.add_active_provider(fresh_key("prot-b"));
-    let old_key = p.providers[index].key.clone();
-    let new_key = fresh_key("prot-b-new");
-    let (id, pda_b) = (p.providers[index].id, p.providers[index].pda);
-    let record = PROVIDER_BIT_BASE + 2;
-    let before = p.current_version();
-    let before_snapshot = p.env.registry(before);
-
-    let meta = p.rotate_provider_key(index, new_key.clone());
-    let now = p.env.unix_timestamp();
-
-    assert_eq!(p.current_version(), before + 1);
-    let after = p.env.registry(before + 1);
-    assert_eq!(
-        after.nodes, before_snapshot.nodes,
-        "same members, same records"
-    );
-    for bit in 0..after.nodes.len() {
-        let expected = if bit == record {
-            (new_key.x, new_key.y)
-        } else {
-            before_snapshot.keys[bit]
-        };
-        assert_eq!(after.keys[bit], expected, "record {bit}");
-    }
-    // The replaced version still names the old key, for its grace window.
-    let replaced = p.env.registry(before);
-    assert_eq!(replaced.keys[record], (old_key.x, old_key.y));
-    assert_eq!(replaced.grace_active_until, now + WINDOW_SECONDS);
-
-    let account = p.member(id);
-    assert_eq!(account.xy(), (new_key.x, new_key.y));
-    assert_eq!(account.key_rotated_at, now);
-    assert_eq!(account.status, MemberStatus::Active);
-    assert_eq!(account.slot, 2);
-    assert_eq!(p.member(p.providers[a].id).key_rotated_at, 0);
-
-    // Both keys stay reserved for the provider.
-    for key in [&new_key, &old_key] {
-        let claim: KeyXClaim = p.env.get(&pda::key_x_claim(&key.x));
-        assert_eq!(claim.owner, pda_b);
-    }
-
-    let event: ProviderKeyRotated = only_event(&meta);
-    assert_eq!((event.id, event.slot), (id, 2));
-    assert_eq!(event.authority, p.providers[index].authority.pubkey());
-    assert_eq!(event.registry_version, before + 1);
-    assert_eq!(
-        (event.old_pubkey_x, event.new_pubkey_x),
-        (old_key.x, new_key.x)
-    );
-    assert_eq!(event.rotated_at, now);
-}
-
-#[test]
-fn the_rotated_key_signs_provider_rounds() {
-    let mut p = protocol();
-    let provider = p.add_active_provider(fresh_key("rot-sign"));
-    let new_key = fresh_key("rot-sign-new");
-    p.rotate_provider_key(provider, new_key.clone());
-
-    // The current version names the new key, so a round signed with it verifies.
-    let duty = live(&p, 3);
-    let signed = with_provider(&p, provider, duty);
-    submit(&mut p, &signed);
-    let registry = p.env.registry(p.current_version());
-    assert_eq!(
-        registry.keys[p.providers[provider].bit()],
-        (new_key.x, new_key.y)
-    );
-}
-
-#[test]
-fn a_provider_rotates_at_most_once_per_settlement_window() {
-    let mut p = protocol();
-    let index = p.add_active_provider(fresh_key("prot-cool"));
-    let authority = p.providers[index].authority.insecure_clone();
-    let second = fresh_key("prot-cool-2");
-
-    p.rotate_provider_key(index, fresh_key("prot-cool-1"));
-    let rotated_at = p.env.unix_timestamp();
-    let version = p.current_version();
-
-    for wait in [0, WINDOW_SECONDS - 1] {
-        p.env.warp_to(rotated_at + wait);
-        let proof = p.provider_key_rotation_proof(index, &second);
-        let ix = p.rotate_provider_key_ix(index, proof);
-        let failed = p.env.send_err(&[ix], &[&authority]);
-        assert_molpha_error(&failed, MolphaError::KeyRotationCooldownActive);
-        assert_eq!(p.current_version(), version);
-    }
-    p.env.warp_to(rotated_at + WINDOW_SECONDS);
-    p.rotate_provider_key(index, second);
-    assert_eq!(p.current_version(), version + 1);
-}
-
-#[test]
-fn only_an_active_provider_can_rotate() {
-    let mut p = protocol();
-    let pending = p.register_provider(fresh_key("prot-pending"));
-    let authority = p.providers[pending].authority.insecure_clone();
-    let new_key = fresh_key("prot-pending-new");
-
-    p.eject_provider(pending);
-    let proof = p.provider_key_rotation_proof(pending, &new_key);
-    let ix = p.rotate_provider_key_ix(pending, proof);
-    let failed = p.env.send_err(&[ix], &[&authority]);
-    assert_molpha_error(&failed, MolphaError::NodeNotActive);
-    assert!(!p.env.account_exists(&pda::key_x_claim(&new_key.x)));
-}
-
-#[test]
-fn a_provider_rotation_needs_its_authority_and_its_current_key() {
-    let mut p = protocol();
-    let index = p.add_active_provider(fresh_key("prot-auth"));
-    let id = p.providers[index].id;
-    let authority = p.providers[index].authority.insecure_clone();
-    let new_key = fresh_key("prot-auth-new");
-    let version = p.current_version();
-
-    // A stranger with a valid proof.
-    let stranger = p.env.keypair();
-    let proof = p.provider_key_rotation_proof(index, &new_key);
-    let ix = p.rotate_provider_key_raw_ix(&stranger.pubkey(), id, proof);
-    let failed = p.env.send_err(&[ix], &[&stranger]);
-    assert_molpha_error(&failed, MolphaError::UnauthorizedNodeAuthority);
-
-    // The authority, with a proof signed by some other key.
-    let imposter = fresh_key("prot-auth-imposter");
-    let proof =
-        crypto::key_rotation_proof(&molpha::ID, &p.providers[index].pda, &imposter, &new_key);
-    let ix = p.rotate_provider_key_ix(index, proof);
-    let failed = p.env.send_err(&[ix], &[&authority]);
-    assert_molpha_error(&failed, MolphaError::InvalidKeyRotationSignature);
-
-    // A proof made for another provider is no proof for this one: its PoP is over that
-    // provider's digest.
-    let other = p.add_active_provider(fresh_key("prot-auth-other"));
-    let version = version + 1;
-    let proof = p.provider_key_rotation_proof(other, &new_key);
-    let ix = p.rotate_provider_key_raw_ix(&authority.pubkey(), id, proof);
-    let failed = p.env.send_err(&[ix], &[&authority]);
-    assert_molpha_error(&failed, MolphaError::InvalidPoP);
-
-    assert_eq!(p.current_version(), version);
-    assert!(!p.env.account_exists(&pda::key_x_claim(&new_key.x)));
-}
-
-#[test]
-fn a_provider_cannot_rotate_to_a_nodes_key_or_its_negation() {
-    let mut p = protocol();
-    let index = p.add_active_provider(fresh_key("prot-dup"));
-    let authority = p.providers[index].authority.insecure_clone();
-    let node_key = p.nodes[0].key.clone();
-
-    for taken in [node_key.clone(), negated(&node_key)] {
-        let proof = p.provider_key_rotation_proof(index, &taken);
-        let ix = p.rotate_provider_key_ix(index, proof);
-        let failed = p.env.send_err(&[ix], &[&authority]);
-        assert!(failed
-            .meta
-            .logs
-            .iter()
-            .any(|l| l.contains("already in use")));
-    }
-}
-
-// ---------------------------------------------------------------------------
-// attestations with a provider bit
+// attestations a provider co-signed
 // ---------------------------------------------------------------------------
 
 fn submit(p: &mut Protocol, signed: &molpha_tests::scenario::SignedAttestation) -> Keypair {
@@ -738,58 +523,60 @@ fn with_provider(
 ) -> molpha_tests::scenario::SignedAttestation {
     let bits = p.provider_selection_bits(&duty);
     let k = usize::from(duty.signatures_required) - 1;
-    p.sign_duty_with_providers(duty, &bits[..k], &[provider])
+    p.sign_duty_with_provider(duty, &bits[..k], provider)
 }
 
 #[test]
-fn an_attestation_with_a_provider_bit_verifies_and_stores_the_bitmap() {
+fn a_provider_round_verifies_and_the_feed_names_the_key() {
     let mut p = protocol();
-    let provider = p.add_active_provider(fresh_key("att-ok"));
+    let provider = p.register_provider(fresh_key("att-ok"));
     let duty = live(&p, 3);
     let signed = with_provider(&p, provider, duty);
-    let bit = p.providers[provider].bit();
-    assert_eq!(bit, PROVIDER_BIT_BASE + 1);
-    assert!(crypto::bitmap_bits(&signed.signers_bitmap).contains(&bit));
+    assert_eq!(signed.node_bitmap.count_ones(), 2);
 
     let submitter = submit(&mut p, &signed);
     let feed: Feed = p
         .env
         .get(&pda::feed(&duty.source_id, 3, &submitter.pubkey()));
-    assert_eq!(feed.signers_bitmap, signed.signers_bitmap);
+    assert_eq!(feed.node_bitmap, signed.node_bitmap);
+    assert_eq!(feed.provider_key_id, FIRST_KEY);
+
+    // The next round without the provider clears it.
+    p.env.advance_seconds(1);
+    let signed = p.sign_canonical(live(&p, 3));
+    let ix = p.submit_attestation_ix(&submitter.pubkey(), &signed);
+    p.env.send_ok(&[ix], &[&submitter]);
+    let feed: Feed = p
+        .env
+        .get(&pda::feed(&duty.source_id, 3, &submitter.pubkey()));
+    assert_eq!(feed.provider_key_id, 0);
 }
 
 #[test]
-fn a_provider_counts_toward_the_quorum_and_a_second_one_is_refused() {
+fn a_provider_counts_toward_the_quorum() {
     let mut p = protocol();
-    let a = p.add_active_provider(fresh_key("quorum-a"));
-    let b = p.add_active_provider(fresh_key("quorum-b"));
+    let a = p.register_provider(fresh_key("quorum-a"));
     let duty = live(&p, 4);
     let bits = p.provider_selection_bits(&duty);
     let submitter = p.env.keypair();
 
     // Two nodes and the provider are three signers for a quorum of four: one short.
-    let signed = p.sign_duty_with_providers(duty, &bits[..2], &[a]);
+    let signed = p.sign_duty_with_provider(duty, &bits[..2], a);
     let ix = p.submit_attestation_ix(&submitter.pubkey(), &signed);
     let failed = p.env.send_err(&[ix], &[&submitter]);
     assert_molpha_error(&failed, MolphaError::QuorumBelowThreshold);
 
-    // A second provider does not make up the difference: four bits, but the bitmap is refused.
-    let signed = p.sign_duty_with_providers(duty, &bits[..2], &[a, b]);
-    let ix = p.submit_attestation_ix(&submitter.pubkey(), &signed);
-    let failed = p.env.send_err(&[ix], &[&submitter]);
-    assert_molpha_error(&failed, MolphaError::InvalidSignersBitmap);
-
     // Three nodes and the provider are four signers.
-    let signed = p.sign_duty_with_providers(duty, &bits[..3], &[a]);
+    let signed = p.sign_duty_with_provider(duty, &bits[..3], a);
     submit(&mut p, &signed);
 }
 
 #[test]
-fn a_provider_only_bitmap_is_refused() {
+fn a_provider_alone_is_refused() {
     let mut p = protocol();
-    let a = p.add_active_provider(fresh_key("only-a"));
+    let a = p.register_provider(fresh_key("only-a"));
     let duty = live(&p, 3);
-    let signed = p.sign_duty_with_providers(duty, &[], &[a]);
+    let signed = p.sign_duty_with_provider(duty, &[], a);
     let submitter = p.env.keypair();
     let ix = p.submit_attestation_ix(&submitter.pubkey(), &signed);
     let failed = p.env.send_err(&[ix], &[&submitter]);
@@ -799,13 +586,13 @@ fn a_provider_only_bitmap_is_refused() {
 #[test]
 fn a_provider_does_not_use_up_the_redundancy_buffer() {
     let mut p = protocol();
-    let provider = p.add_active_provider(fresh_key("buffer"));
+    let provider = p.register_provider(fresh_key("buffer"));
     let duty = live(&p, 3);
     // A provider round of quorum 3 has a node quorum of 2; the buffer of 2 allows four node bits,
     // and the provider rides along on top of them.
     let nodes = p.provider_selection_bits(&duty);
     assert_eq!(nodes.len(), 4);
-    let signed = p.sign_duty_with_providers(duty, &nodes, &[provider]);
+    let signed = p.sign_duty_with_provider(duty, &nodes, provider);
     submit(&mut p, &signed);
 
     // A fifth node bit is still too many, provider or not.
@@ -813,7 +600,7 @@ fn a_provider_does_not_use_up_the_redundancy_buffer() {
     let mut bits = nodes.clone();
     bits.push(fifth);
     let duty = duty.source_id([0x77; 32]);
-    let signed = p.sign_duty_with_providers(duty, &bits, &[provider]);
+    let signed = p.sign_duty_with_provider(duty, &bits, provider);
     let submitter = p.env.keypair();
     let ix = p.submit_attestation_ix(&submitter.pubkey(), &signed);
     let failed = p.env.send_err(&[ix], &[&submitter]);
@@ -821,137 +608,101 @@ fn a_provider_does_not_use_up_the_redundancy_buffer() {
 }
 
 #[test]
-fn a_provider_bit_must_name_a_live_record_and_be_in_the_signed_sum() {
+fn the_named_key_must_exist_and_be_in_the_signed_sum() {
     let mut p = protocol();
-    let a = p.add_active_provider(fresh_key("sum-a"));
+    let a = p.register_provider(fresh_key("sum-a"));
+    let b = p.register_provider(fresh_key("sum-b"));
     let duty = live(&p, 3);
     let nodes = p.selection_bits(&duty)[..3].to_vec();
-    let bit = p.providers[a].bit();
     let submitter = p.env.keypair();
+    let retarget = |p: &Protocol, signed: &molpha_tests::scenario::SignedAttestation, key_id| {
+        let mut args = signed.submit_args();
+        args.attestation.signature.provider_key_id = key_id;
+        args.coalition_key = p.coalition_key_for(&args.attestation);
+        p.submit_attestation_ix_with_args(&submitter.pubkey(), args)
+    };
 
-    // The nodes signed; the provider did not. Setting its bit afterwards breaks the signature.
-    let mut signed = p.sign_duty_with_providers(duty, &nodes, &[]);
-    signed.signers_bitmap = crypto::bitmap_from_bits(&[nodes.as_slice(), &[bit]].concat());
-    let mut args = signed.submit_args();
-    args.coalition_key = p.coalition_key_for(&args.attestation);
-    let ix = p.submit_attestation_ix_with_args(&submitter.pubkey(), args);
+    // The nodes signed; the provider did not. Naming its key afterwards breaks the signature.
+    let without = p.sign_duty_with_bits(duty, &nodes, None);
+    let ix = retarget(&p, &without, p.providers[a].key_id);
     let failed = p.env.send_err(&[ix], &[&submitter]);
     assert_molpha_error(&failed, MolphaError::InvalidAggregateSignature);
 
-    // Bits on records that are holes: a slot never taken, one past the table.
-    for hole in [PROVIDER_BIT_BASE + 2, PROVIDER_BIT_BASE + 40, 255] {
-        let mut signed = p.sign_duty_with_providers(duty, &nodes, &[a]);
-        signed.signers_bitmap = crypto::bitmap_from_bits(&[nodes.as_slice(), &[hole]].concat());
-        let mut args = signed.submit_args();
-        args.coalition_key = molpha_tests::scenario::ZERO_COALITION_KEY;
-        let ix = p.submit_attestation_ix_with_args(&submitter.pubkey(), args);
+    // So does dropping the provider that signed, or naming another one's key.
+    let with = p.sign_duty_with_provider(duty, &nodes, a);
+    for key_id in [0, p.providers[b].key_id] {
+        let ix = retarget(&p, &with, key_id);
         let failed = p.env.send_err(&[ix], &[&submitter]);
-        assert_molpha_error(&failed, MolphaError::InvalidSignersBitmap);
+        assert_molpha_error(&failed, MolphaError::InvalidAggregateSignature);
     }
-}
 
-#[test]
-fn an_ejected_provider_bit_is_refused_in_the_new_version_and_honoured_in_the_old_within_grace() {
-    let mut p = protocol();
-    let a = p.add_active_provider(fresh_key("eject-grace"));
-    let old_version = p.current_version();
-    let duty = Duty::new(old_version, 3).at_secs(p.env.unix_timestamp() as u64);
-    let signed_old = with_provider(&p, a, duty);
-
-    p.eject_provider(a);
-    let new_version = p.current_version();
-    assert_eq!(new_version, old_version + 1);
-
-    // The old version stays verifiable for its grace window: a round it served still lands.
-    submit(&mut p, &signed_old);
-
-    // A new round cannot name the ejected slot: the record is a hole.
-    let duty = Duty::new(new_version, 3).at_secs(p.env.unix_timestamp() as u64);
-    let nodes = p.selection_bits(&duty)[..3].to_vec();
-    let mut signed = p.sign_duty_with_bits(duty, &nodes, None);
-    signed.signers_bitmap =
-        crypto::bitmap_from_bits(&[nodes.as_slice(), &[PROVIDER_BIT_BASE + 1]].concat());
-    let mut args = signed.submit_args();
-    args.coalition_key = molpha_tests::scenario::ZERO_COALITION_KEY;
-    let submitter = p.env.keypair();
-    let ix = p.submit_attestation_ix_with_args(&submitter.pubkey(), args);
+    // A number no key has yet: there is no account to pass for it.
+    let ix = retarget(&p, &with, p.next_provider_key_id());
     let failed = p.env.send_err(&[ix], &[&submitter]);
-    assert_molpha_error(&failed, MolphaError::InvalidSignersBitmap);
+    assert_molpha_error(&failed, MolphaError::UnknownProviderKey);
 }
 
+/// The account has to be the named key's own, passed exactly when a key is named.
 #[test]
-fn a_reused_slot_resolves_to_the_key_that_held_it_in_the_attestations_version() {
+fn the_provider_key_account_must_match_the_attestation() {
     let mut p = protocol();
-    let a = p.add_active_provider(fresh_key("reuse-a"));
-    let duty_a = Duty::new(p.current_version(), 3).at_secs(p.env.unix_timestamp() as u64);
-    let signed_a = with_provider(&p, a, duty_a);
-
-    p.eject_provider(a);
-    let b = p.add_active_provider(fresh_key("reuse-b"));
-    assert_eq!(p.providers[b].slot, p.providers[a].slot);
-
-    // Version-resolved: the old attestation names the version in which slot 1 was `a`.
-    submit(&mut p, &signed_a);
-    // And the new holder signs under the new version.
-    let duty_b = Duty::new(p.current_version(), 3)
-        .source_id([0x55; 32])
-        .at_secs(p.env.unix_timestamp() as u64);
-    let signed_b = with_provider(&p, b, duty_b);
-    submit(&mut p, &signed_b);
-}
-
-// ---------------------------------------------------------------------------
-// tickets and selection ignore provider bits
-// ---------------------------------------------------------------------------
-
-#[test]
-fn selection_is_the_same_with_providers_in_the_registry() {
-    let mut p = protocol();
-    p.add_active_providers("selection", 3);
-    let registry = p.env.registry(p.current_version());
-    assert_eq!(
-        registry.provider_count, 4,
-        "slot 0 reserved, then three providers"
-    );
-
-    // The same snapshot with its provider table cut away: the nodes alone.
-    let without = molpha_verifier::RegistryView {
-        provider_count: 0,
-        providers: &[],
-        ..registry.selection_view()
+    let a = p.register_provider(fresh_key("account-a"));
+    let b = p.register_provider(fresh_key("account-b"));
+    let duty = live(&p, 3);
+    let submitter = p.env.keypair();
+    let none = anchor_lang::prelude::AccountMeta::new_readonly(molpha::ID, false);
+    let some = |key: anchor_lang::prelude::Pubkey| {
+        anchor_lang::prelude::AccountMeta::new_readonly(key, false)
     };
-    for i in 0..32u8 {
-        let duty = Duty::new(registry.version, 3).source_id([i; 32]);
-        let derive = |view: &molpha_verifier::RegistryView| {
-            molpha_verifier::derive_selection_bitmap(
-                &duty.source_id,
-                duty.timestamp,
-                duty.signatures_required,
-                view,
-            )
-            .unwrap()
-            .to_bytes()
-        };
-        let with = derive(&registry.selection_view());
-        assert_eq!(with, derive(&without), "source {i}");
-        assert!(p.selection_bits(&duty).iter().all(|bit| *bit < NODE_SLOTS));
+
+    let with = with_provider(&p, a, duty);
+    let ix = p.submit_attestation_ix(&submitter.pubkey(), &with);
+    let slot = ix
+        .accounts
+        .iter()
+        .position(|m| m.pubkey == pda::provider_key(p.providers[a].key_id))
+        .unwrap();
+    // Another key, another kind of account, a foreign account, and nothing at all.
+    for (meta, error) in [
+        (
+            some(pda::provider_key(p.providers[b].key_id)),
+            MolphaError::UnknownProviderKey,
+        ),
+        (some(p.providers[a].pda), MolphaError::UnknownProviderKey),
+        (some(submitter.pubkey()), MolphaError::UnknownProviderKey),
+        (none, MolphaError::UnknownProviderKey),
+    ] {
+        let mut ix = ix.clone();
+        ix.accounts[slot] = meta;
+        let failed = p.env.send_err(&[ix], &[&submitter]);
+        assert_molpha_error(&failed, error);
     }
+
+    // A round without a provider takes no key account.
+    let without = p.sign_canonical(duty);
+    let mut ix = p.submit_attestation_ix(&submitter.pubkey(), &without);
+    ix.accounts[slot] = some(pda::provider_key(p.providers[a].key_id));
+    let failed = p.env.send_err(&[ix], &[&submitter]);
+    assert_molpha_error(&failed, MolphaError::UnexpectedProviderKey);
 }
+
+// ---------------------------------------------------------------------------
+// tickets see nodes only
+// ---------------------------------------------------------------------------
 
 #[test]
 fn a_ticket_credits_only_nodes() {
-    // Activating the provider waits out its delay; epochs that still cover the clock afterwards.
     let mut p = Protocol::builder()
         .epoch_len_seconds(molpha::state::MAX_EPOCH_LEN_SECONDS)
         .start();
     p.register_nodes("ticket-nodes", NODE_COUNT);
-    let provider = p.add_active_provider(fresh_key("ticket-provider"));
+    let provider = p.register_provider(fresh_key("ticket-provider"));
     let gateway = p.register_gateway();
     let submitter = p.env.keypair();
     let duty = p.live_duty(3);
     // A provider round of quorum 3: two nodes of its own draw (2 + buffer) and the provider.
     let selection = p.provider_selection_bits(&duty);
-    let signed = p.sign_duty_with_providers(duty, &selection[..2], &[provider]);
+    let signed = p.sign_duty_with_provider(duty, &selection[..2], provider);
 
     p.submit_ticket(&submitter, &gateway, &signed);
 
@@ -963,10 +714,8 @@ fn a_ticket_credits_only_nodes() {
     assert_eq!(state.sum_selected as usize, selection.len());
     assert_eq!(state.sum_signed, 2);
     assert_eq!(usize::from(state.roster_len), selection.len());
-    let provider_pda = p.providers[provider].pda.to_bytes();
-    assert!(state.roster[..usize::from(state.roster_len)]
-        .iter()
-        .all(|key| *key != provider_pda));
+    let provider_id = p.providers[provider].id;
+    assert!((0..usize::from(state.roster_len)).all(|i| state.roster_id(i).unwrap() != provider_id));
 }
 
 // ---------------------------------------------------------------------------
@@ -977,13 +726,13 @@ fn a_ticket_credits_only_nodes() {
 fn a_provider_riding_along_is_not_an_unsolicited_signer() {
     let mut p = Protocol::start();
     p.register_nodes("slash-unsolicited", NODE_COUNT);
-    let provider = p.add_active_provider(fresh_key("slash-unsolicited-provider"));
+    let provider = p.register_provider(fresh_key("slash-unsolicited-provider"));
     let reporter = p.reporter();
     let duty = Duty::new(p.current_version(), 4).at_secs(p.env.unix_timestamp() as u64);
     let selection = p.provider_selection_bits(&duty);
 
     // Everyone selected for the provider round plus the provider: nobody is unsolicited.
-    let signed = p.sign_duty_with_providers(duty, &selection, &[provider]);
+    let signed = p.sign_duty_with_provider(duty, &selection, provider);
     let ix = p.slash_unsolicited_signing_ix(
         &reporter.pubkey(),
         molpha::state::UnsolicitedSigningEvidence {
@@ -1002,7 +751,7 @@ fn a_provider_riding_along_is_not_an_unsolicited_signer() {
         .unwrap();
     let mut bits = selection[..3].to_vec();
     bits.push(intruder);
-    let signed = p.sign_duty_with_providers(duty, &bits, &[provider]);
+    let signed = p.sign_duty_with_provider(duty, &bits, provider);
     let intruder_pda = p.env.registry(signed.duty.registry_version).nodes[intruder];
     let ix = p.slash_unsolicited_signing_ix(
         &reporter.pubkey(),
@@ -1028,7 +777,7 @@ fn a_provider_riding_along_is_not_an_unsolicited_signer() {
 fn equivocation_punishes_the_shared_nodes_and_never_a_shared_provider() {
     let mut p = Protocol::start();
     p.register_nodes("slash-equivocation", NODE_COUNT);
-    let provider = p.add_active_provider(fresh_key("slash-equivocation-provider"));
+    let provider = p.register_provider(fresh_key("slash-equivocation-provider"));
     let reporter = p.reporter();
     let duty = Duty::new(p.current_version(), 4)
         .source_id([0x5a; 32])
@@ -1036,8 +785,8 @@ fn equivocation_punishes_the_shared_nodes_and_never_a_shared_provider() {
     let selection = p.selection_bits(&duty);
 
     // Two values for one duty: nodes 0..3 and 2..5 of the selection, the provider in both.
-    let a = p.sign_duty_with_providers(duty.value([1; 32]), &selection[0..4], &[provider]);
-    let b = p.sign_duty_with_providers(duty.value([2; 32]), &selection[2..5], &[provider]);
+    let a = p.sign_duty_with_provider(duty.value([1; 32]), &selection[0..4], provider);
+    let b = p.sign_duty_with_provider(duty.value([2; 32]), &selection[2..5], provider);
     let evidence = molpha::state::EquivocationEvidence {
         attestation_a: a.attestation(),
         attestation_b: b.attestation(),
@@ -1055,14 +804,13 @@ fn equivocation_punishes_the_shared_nodes_and_never_a_shared_provider() {
         p.member(p.providers[provider].id).status,
         MemberStatus::Active
     );
-    let registry = p.env.registry(p.current_version());
-    assert!(registry.is_live(p.providers[provider].bit()));
+    assert_eq!(p.provider_key(p.providers[provider].key_id).revoked_at, 0);
 
     // Two attestations with disjoint nodes that share only the provider prove no node guilty.
     let duty = duty.source_id([0x5b; 32]);
     let selection = p.selection_bits(&duty);
-    let a = p.sign_duty_with_providers(duty.value([1; 32]), &selection[0..2], &[provider]);
-    let b = p.sign_duty_with_providers(duty.value([2; 32]), &selection[2..4], &[provider]);
+    let a = p.sign_duty_with_provider(duty.value([1; 32]), &selection[0..2], provider);
+    let b = p.sign_duty_with_provider(duty.value([2; 32]), &selection[2..4], provider);
     let evidence = molpha::state::EquivocationEvidence {
         attestation_a: a.attestation(),
         attestation_b: b.attestation(),
@@ -1075,64 +823,11 @@ fn equivocation_punishes_the_shared_nodes_and_never_a_shared_provider() {
 }
 
 #[test]
-fn nonce_reuse_and_inactivity_evidence_cannot_name_a_provider_index() {
-    let mut p = Protocol::start();
-    p.register_nodes("slash-index", NODE_COUNT);
-    let provider = p.add_active_provider(fresh_key("slash-index-provider"));
-    let reporter = p.reporter();
-    let bit = p.providers[provider].bit() as u32;
-    let version = p.current_version();
-
-    // Nonce reuse: the node index check comes before any proof is looked at.
-    let transcript = |b: u8| molpha::state::PartialTranscript {
-        b: [b; 32],
-        c: [b; 32],
-        s: [b; 32],
-    };
-    let evidence = molpha::state::NonceReuseEvidence {
-        registry_version: version,
-        node_index: bit,
-        epoch: 0,
-        batch_meta: [0; 32],
-        batch_root: [0; 32],
-        batch_sig_s: [1; 32],
-        batch_commitment_addr: [0; 20],
-        slot: 0,
-        nonces: molpha::state::CommittedNoncePair {
-            r1_x: [0; 32],
-            r1_y: [0; 32],
-            r2_x: [0; 32],
-            r2_y: [0; 32],
-        },
-        merkle_proof: Vec::new(),
-        transcript_a: transcript(1),
-        transcript_b: transcript(2),
-    };
-    let ix = p.slash_nonce_reuse_ix(&reporter.pubkey(), evidence);
-    let failed = p.env.send_err(&[ix], &[&reporter]);
-    assert_molpha_error(&failed, MolphaError::InvalidNodeIndex);
-
-    // Inactivity: likewise, with the accounts it asks for in place.
-    let evidence = molpha::state::InactivityEvidence {
-        epoch: 0,
-        roster_slot: 0,
-        registry_version: version,
-        node_index: bit,
-    };
-    let ix = p.slash_offence_ix(
-        &reporter.pubkey(),
-        molpha::state::Offence::Inactivity(evidence),
-    );
-    let failed = p.env.send_err(&[ix], &[&reporter]);
-    assert_molpha_error(&failed, MolphaError::InvalidNodeIndex);
-}
-
-#[test]
 fn commitment_reuse_punishes_the_shared_nodes_and_never_the_provider() {
     const SHARED_NONCE: [u8; 32] = [0x5c; 32];
     let mut p = Protocol::start();
     p.register_nodes("slash-commitment", NODE_COUNT);
-    let provider = p.add_active_provider(fresh_key("slash-commitment-provider"));
+    let provider = p.register_provider(fresh_key("slash-commitment-provider"));
     let reporter = p.reporter();
     let now = p.env.unix_timestamp() as u64;
     let a_duty = Duty::new(p.current_version(), 4)
@@ -1159,10 +854,9 @@ fn commitment_reuse_punishes_the_shared_nodes_and_never_the_provider() {
 
     // One coalition, provider included, signing two duties under one nonce: three nodes and the
     // provider are the four signers of the quorum.
-    let mut bits = shared[..3].to_vec();
-    bits.push(p.providers[provider].bit());
-    let a = p.sign_duty_with_bits(a_duty, &bits, Some(SHARED_NONCE));
-    let b = p.sign_duty_with_bits(b_duty, &bits, Some(SHARED_NONCE));
+    let key_id = p.providers[provider].key_id;
+    let a = p.sign_duty_as(a_duty, &shared[..3], key_id, Some(SHARED_NONCE));
+    let b = p.sign_duty_as(b_duty, &shared[..3], key_id, Some(SHARED_NONCE));
     assert_eq!(a.signature.commitment, b.signature.commitment);
 
     let evidence = molpha::state::CommitmentReuseEvidence {
@@ -1179,35 +873,27 @@ fn commitment_reuse_punishes_the_shared_nodes_and_never_the_provider() {
         p.member(p.providers[provider].id).status,
         MemberStatus::Active
     );
-    assert!(p
-        .env
-        .registry(p.current_version())
-        .is_live(p.providers[provider].bit()));
+    assert_eq!(p.provider_key(key_id).revoked_at, 0);
 }
 
 #[test]
-fn a_ticket_with_too_few_signers_is_refused_and_a_second_provider_never_pads_it() {
+fn a_provider_round_ticket_with_too_few_nodes_is_refused() {
     let mut p = Protocol::builder()
         .epoch_len_seconds(molpha::state::MAX_EPOCH_LEN_SECONDS)
         .start();
     p.register_nodes("ticket-short", NODE_COUNT);
-    let providers = p.add_active_providers("ticket-short-providers", 2);
+    let provider = p.register_provider(fresh_key("ticket-short-provider"));
     let gateway = p.register_gateway();
     let submitter = p.env.keypair();
     let duty = p.live_duty(4);
     let selection = p.provider_selection_bits(&duty);
 
     // Two nodes and the provider are three signers for a quorum of four.
-    let signed = p.sign_duty_with_providers(duty, &selection[..2], &providers[..1]);
+    let signed = p.sign_duty_with_provider(duty, &selection[..2], provider);
     let ixs = p.ticket_ixs(&submitter.pubkey(), &gateway, &signed);
     let failed = p.env.send_err(&ixs, &[&submitter]);
     assert_molpha_error(&failed, MolphaError::QuorumBelowThreshold);
 
-    // A second provider makes four bits, and the bitmap is refused instead of counted.
-    let signed = p.sign_duty_with_providers(duty, &selection[..2], &providers);
-    let ixs = p.ticket_ixs(&submitter.pubkey(), &gateway, &signed);
-    let failed = p.env.send_err(&ixs, &[&submitter]);
-    assert_molpha_error(&failed, MolphaError::InvalidSignersBitmap);
     assert_eq!(p.env.epoch(p.open_epoch()).tickets, 0);
 }
 
@@ -1220,7 +906,7 @@ fn a_provider_round_is_policed_against_its_own_node_quorum_draw() {
         .epoch_len_seconds(molpha::state::MAX_EPOCH_LEN_SECONDS)
         .start();
     p.register_nodes("policing", NODE_COUNT);
-    let provider = p.add_active_provider(fresh_key("policing-provider"));
+    let provider = p.register_provider(fresh_key("policing-provider"));
     let gateway = p.register_gateway();
     let reporter = p.reporter();
     let submitter = p.env.keypair();
@@ -1250,8 +936,8 @@ fn a_provider_round_is_policed_against_its_own_node_quorum_draw() {
         .copied()
         .find(|b| *b != only_provider)
         .unwrap();
-    let honest = p.sign_duty_with_providers(duty, &[only_provider, partner], &[provider]);
-    let intruder = p.sign_duty_with_providers(duty, &[only_committee, partner], &[provider]);
+    let honest = p.sign_duty_with_provider(duty, &[only_provider, partner], provider);
+    let intruder = p.sign_duty_with_provider(duty, &[only_committee, partner], provider);
 
     // A ticket of the committee's node is refused: it is outside the provider round's draw.
     let ixs = p.ticket_ixs(&submitter.pubkey(), &gateway, &intruder);

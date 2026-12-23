@@ -7,6 +7,8 @@ export const REGISTRY_STATE_SEED = Buffer.from("molpha_registry");
 export const REGISTRY_SEED = Buffer.from("molpha_registry");
 /** `Member` seed prefix: `[MEMBER_SEED, id_u32_le]`, for nodes, providers and the Molpha signer. */
 export const MEMBER_SEED = Buffer.from("molpha_member");
+/** `ProviderKey` seed prefix: `[PROVIDER_KEY_SEED, key_id_u32_le]`. */
+export const PROVIDER_KEY_SEED = Buffer.from("molpha_provider_key");
 /** `KeyXClaim` seed prefix: `[KEY_X_CLAIM_SEED, x]`, the x coordinate of a member's key. */
 export const KEY_X_CLAIM_SEED = Buffer.from("molpha_key_x");
 export const PLAN_SEED = Buffer.from("molpha_plan");
@@ -63,12 +65,23 @@ export function findRegistryPda(
   );
 }
 
-/** The account of the member with id `id`; also its registry record's `account`. */
+/** The account of the member with id `id`, the number a registry record names a node by. */
 export function findMemberPda(
   programId: PublicKey,
   id: number,
 ): [PublicKey, number] {
   return PublicKey.findProgramAddressSync([MEMBER_SEED, u32Le(id)], programId);
+}
+
+/** The signing key an attestation names as `provider_key_id`. */
+export function findProviderKeyPda(
+  programId: PublicKey,
+  keyId: number,
+): [PublicKey, number] {
+  return PublicKey.findProgramAddressSync(
+    [PROVIDER_KEY_SEED, u32Le(keyId)],
+    programId,
+  );
 }
 
 /**

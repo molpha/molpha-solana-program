@@ -8,12 +8,7 @@ import {
   findRegistryPda,
   findRegistryStatePda,
 } from "../lib/pdas";
-import {
-  currentRegistryVersion,
-  fetchRegistry,
-  registryExtendInstructions,
-} from "../lib/registry";
-import { registryRecords } from "../lib/signing/attestation";
+import { currentRegistryVersion } from "../lib/registry";
 import {
   bn,
   optionOrConfig,
@@ -122,10 +117,6 @@ export function registerUpdateConfigCommand(admin: Command): void {
 
       const currentVersion = await currentRegistryVersion(ctx.program);
       const [currentRegistry] = findRegistryPda(ctx.programId, currentVersion);
-      const registry = await fetchRegistry(ctx.program, currentRegistry);
-      if (!registry)
-        throw new Error(`Current registry ${currentVersion} is missing`);
-
       const signature = await (ctx.program.methods as any)
         .updateConfig(args)
         .accountsPartial({
@@ -136,17 +127,6 @@ export function registerUpdateConfigCommand(admin: Command): void {
           newRegistry: findRegistryPda(ctx.programId, currentVersion + 1)[0],
           systemProgram: SystemProgram.programId,
         })
-        // A new `min_signers` publishes a registry version; nothing else here does.
-        .preInstructions(
-          args.minSigners === Number(current.minSigners)
-            ? []
-            : await registryExtendInstructions(
-                ctx.program,
-                ctx.wallet.publicKey,
-                currentVersion,
-                registryRecords(registry),
-              ),
-        )
         .rpc();
 
       writeJson({

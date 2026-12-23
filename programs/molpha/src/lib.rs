@@ -47,8 +47,12 @@ pub mod molpha {
         instructions::deactivate_node(ctx)
     }
 
-    pub fn extend_registry(ctx: Context<ExtendRegistry>, members: u16) -> Result<()> {
-        instructions::extend_registry(ctx, members)
+    pub fn add_provider_key(ctx: Context<AddProviderKey>, proof: KeyRotationProof) -> Result<()> {
+        instructions::add_provider_key(ctx, proof)
+    }
+
+    pub fn revoke_provider_key(ctx: Context<RevokeProviderKey>) -> Result<()> {
+        instructions::revoke_provider_key(ctx)
     }
 
     pub fn rotate_node_key(ctx: Context<RotateNodeKey>, proof: KeyRotationProof) -> Result<()> {

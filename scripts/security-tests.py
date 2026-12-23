@@ -67,7 +67,7 @@ MUTATIONS = (
      "        constraint = gateway.status == GatewayStatus::Active @ MolphaError::GatewayNotActive,\n", "",
      "withdrawals::a_deactivated_gateway_can_no_longer_admit_tickets"),
     ("guilty_account_binding", "programs/molpha/src/utils/slash.rs",
-     "            registry.node(bit_pos)?,\n", "            account_info.key(),\n",
+     "node.id == registry.node(bit_pos)?.member_id()", "node.id == node.id",
      "security_regressions::a_wrong_late_guilty_account_rolls_back_prior_punishments_and_rent"),
 )
 

@@ -40,7 +40,7 @@ place:
 | ----------------------- | ----------------------------------------------------------------- |
 | `encoding.rs`           | argument wire formats, `Attestation` mirror, `Node`/`Feed` layouts |
 | `hashing.rs`            | ticket / dispatch hashes and punishment evidence hashes, domain separation |
-| `registry_snapshot.rs`  | version succession, snapshot copy / `swap_remove`, `evict_nodes`   |
+| `registry_snapshot.rs`  | version succession, snapshot copy, holes, `remove_nodes`           |
 | `penalties.rs`          | the fixed penalty table and `Penalty::apply` arithmetic            |
 
 ## Writing a test

@@ -23,9 +23,7 @@ use molpha::state::{
 };
 use molpha_tests::crypto;
 use molpha_tests::env::{TestEnv, PACKET_DATA_SIZE};
-use molpha_tests::scenario::{
-    intersect_bitmap, unsolicited_guilty_bitmap, Duty, Protocol, SignedAttestation,
-};
+use molpha_tests::scenario::{unsolicited_guilty_bitmap, Duty, Protocol, SignedAttestation};
 use solana_signer::Signer;
 
 /// Registry size for legacy wire-size sweeps — wide enough for coalition probes up to 12.
@@ -50,13 +48,13 @@ const UNSOLICITED_REGISTRY_NODES: usize = ROUND_SIGNER_COUNT + MAX_UNSOLICITED_I
 /// Asserted exactly. A filing costs one account per signer plus a fixed set of token accounts,
 /// so every account added to the punishment context costs a signer directly, and going back to a
 /// vault per guilty node would halve this number. Both attestations carry their own duty fields
-/// and 64-byte coalition keys (which cost three signers against the unkeyed 10), so the args are
+/// and 64-byte coalition keys (which cost several signers), so the args are
 /// as large as commitment reuse and the limit matches it.
-const MAX_LEGACY_EQUIVOCATION: usize = 7;
+const MAX_LEGACY_EQUIVOCATION: usize = 8;
 
 /// Same ceiling for `slash_offence` (commitment reuse), whose two full attestations make its args
 /// the largest pair-offence encoding.
-const MAX_LEGACY_COMMITMENT_REUSE: usize = 7;
+const MAX_LEGACY_COMMITMENT_REUSE: usize = 8;
 
 /// Solana's per-transaction maximum, which the harness requests for every transaction.
 const MAX_COMPUTE_UNITS: u64 = 1_400_000;
@@ -270,9 +268,9 @@ fn a_fully_overlapping_equivocation_with_20_round_signers_executes() {
     let (a, b) = equivocation_pair(&p, ROUND_SIGNER_COUNT, 1_700_300_000);
     assert_round_selection(&p, &a.duty);
     let args = equivocation_args(&a, &b);
-    let guilty = intersect_bitmap(&a.signers_bitmap, &b.signers_bitmap);
-    assert_eq!(crypto::bitmap_bits(&guilty).len(), ROUND_SIGNER_COUNT);
-    let guilty_pdas = p.node_pdas_for_bitmap(a.duty.registry_version, &guilty);
+    let guilty = a.node_bitmap & b.node_bitmap;
+    assert_eq!(crypto::bitmap_bits(guilty).len(), ROUND_SIGNER_COUNT);
+    let guilty_pdas = p.node_pdas_for_bitmap(a.duty.registry_version, guilty);
 
     let ix = p.slash_equivocation_ix(&reporter.pubkey(), args);
     let size = p
@@ -306,9 +304,9 @@ fn a_fully_overlapping_commitment_reuse_with_20_round_signers_executes() {
 
     let (a, b) = commitment_reuse_round_pair(&p);
     let args = commitment_reuse_args(&a, &b);
-    let guilty = intersect_bitmap(&a.signers_bitmap, &b.signers_bitmap);
-    assert_eq!(crypto::bitmap_bits(&guilty).len(), ROUND_SIGNER_COUNT);
-    let guilty_pdas = p.node_pdas_for_bitmap(a.duty.registry_version, &guilty);
+    let guilty = a.node_bitmap & b.node_bitmap;
+    assert_eq!(crypto::bitmap_bits(guilty).len(), ROUND_SIGNER_COUNT);
+    let guilty_pdas = p.node_pdas_for_bitmap(a.duty.registry_version, guilty);
 
     let ix = p.slash_commitment_reuse_ix(&reporter.pubkey(), args);
     let size = p
@@ -344,10 +342,7 @@ fn unsolicited_signing_with_20_round_signers_and_max_intruders_executes() {
     assert_eq!(intruders.len(), MAX_UNSOLICITED_INTRUDERS);
     let args = unsolicited_args(&signed);
     let guilty = unsolicited_guilty_bitmap(&p, &args.attestation);
-    assert_eq!(
-        crypto::bitmap_bits(&guilty).len(),
-        MAX_UNSOLICITED_INTRUDERS
-    );
+    assert_eq!(crypto::bitmap_bits(guilty).len(), MAX_UNSOLICITED_INTRUDERS);
 
     let ix = p.slash_unsolicited_signing_ix(&reporter.pubkey(), args);
     let size = p
@@ -372,7 +367,7 @@ fn unsolicited_signing_with_20_round_signers_and_max_intruders_executes() {
     }
     let after = p.env.registry(p.current_version());
     assert_eq!(
-        after.live_nodes().len(),
+        after.live_slots().len(),
         UNSOLICITED_REGISTRY_NODES - MAX_UNSOLICITED_INTRUDERS,
         "every intruder must be evicted from the live registry"
     );
@@ -398,8 +393,8 @@ fn a_twenty_signer_equivocation_fits_a_packet_as_a_v0_transaction_and_lands() {
     let (a, b) = equivocation_pair(&p, ROUND_SIGNER_COUNT, 1_700_300_000);
     assert_round_selection(&p, &a.duty);
     let args = equivocation_args(&a, &b);
-    let guilty = intersect_bitmap(&a.signers_bitmap, &b.signers_bitmap);
-    let guilty_pdas = p.node_pdas_for_bitmap(a.duty.registry_version, &guilty);
+    let guilty = a.node_bitmap & b.node_bitmap;
+    let guilty_pdas = p.node_pdas_for_bitmap(a.duty.registry_version, guilty);
     assert_eq!(guilty_pdas.len(), ROUND_SIGNER_COUNT);
 
     let ix = p.slash_equivocation_ix(&reporter.pubkey(), args);
@@ -468,8 +463,8 @@ fn a_twenty_signer_commitment_reuse_fits_a_packet_as_a_v0_transaction_and_lands(
 
     let (a, b) = commitment_reuse_round_pair(&p);
     let args = commitment_reuse_args(&a, &b);
-    let guilty = intersect_bitmap(&a.signers_bitmap, &b.signers_bitmap);
-    let guilty_pdas = p.node_pdas_for_bitmap(a.duty.registry_version, &guilty);
+    let guilty = a.node_bitmap & b.node_bitmap;
+    let guilty_pdas = p.node_pdas_for_bitmap(a.duty.registry_version, guilty);
     assert_eq!(guilty_pdas.len(), ROUND_SIGNER_COUNT);
 
     let ix = p.slash_commitment_reuse_ix(&reporter.pubkey(), args);

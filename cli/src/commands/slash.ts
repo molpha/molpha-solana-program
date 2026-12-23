@@ -4,29 +4,18 @@ import {
   getAssociatedTokenAddressSync,
   TOKEN_PROGRAM_ID,
 } from "@solana/spl-token";
-import {
-  ComputeBudgetProgram,
-  PublicKey,
-  SystemProgram,
-} from "@solana/web3.js";
+import { ComputeBudgetProgram, SystemProgram } from "@solana/web3.js";
 import { Command } from "commander";
-import {
-  NODE_SLOTS,
-  registryNode,
-  registryRecords,
-  registrySlotOf,
-} from "../lib/signing/attestation";
+import { registryNode, registrySlotOf } from "../lib/signing/attestation";
 import { fetchAccountOrNull } from "../lib/accounts";
 import { getCliContext } from "../lib/client";
 import { withOffenceCoalitionKeys } from "../lib/coalition";
 import { resolveNode } from "../lib/members";
-import {
-  currentRegistryVersion,
-  fetchRegistry,
-  registryExtendInstructions,
-} from "../lib/registry";
+import { loadNamedProviderKey } from "../lib/provider-keys";
+import { currentRegistryVersion, fetchRegistry } from "../lib/registry";
 import {
   findEpochPda,
+  findMemberPda,
   findNodeDepositVault,
   findProtocolConfigPda,
   findPunishmentCasePda,
@@ -37,7 +26,9 @@ import {
 import {
   equalBytes,
   inactivityEvidenceHash,
+  offenceArg,
   offenceEvidenceHash,
+  offenceSigners,
   offenceVariant,
   registryVersionFromOffence,
   remainingBitsFromOffence,
@@ -86,25 +77,35 @@ async function sendSlashOffence(
     ctx.program,
     evidenceRegistry,
   );
-  const currentRegistryAccount = await fetchRegistry(
-    ctx.program,
-    currentRegistry,
-  );
-  if (!currentRegistryAccount) {
-    throw new Error(`Current registry ${currentVersion} is missing`);
-  }
   if (!evidenceRegistryAccount) {
     throw new Error(`Evidence registry ${evidenceVersion} is missing`);
   }
-  const offence = withOffenceCoalitionKeys(evidenceRegistryAccount, evidence);
+  // The provider keys the attestations name, in the order the instruction takes them.
+  const [providerKeyA = null, providerKeyB = null] = await Promise.all(
+    offenceSigners(evidence).map(([, { providerKeyId }]) =>
+      loadNamedProviderKey(ctx, providerKeyId),
+    ),
+  );
+  const offence = withOffenceCoalitionKeys(
+    evidenceRegistryAccount,
+    evidence,
+    new Map(
+      [providerKeyA, providerKeyB].flatMap((named) =>
+        named ? [[named.keyId, named.key]] : [],
+      ),
+    ),
+  );
 
-  // The accounts are the guilty nodes, in ascending bit order; the program checks each against
-  // the evidence registry's member at that position. Signer keys come from the snapshot.
+  // The accounts are the guilty nodes, in ascending slot order; the program checks each against
+  // the evidence registry's record at that slot. Signer keys come from the snapshot.
   const remaining = remainingBitsFromOffence(
     offence,
     evidenceRegistryAccount,
-  ).map((bit) => ({
-    pubkey: registryNode(evidenceRegistryAccount, bit),
+  ).map((slot) => ({
+    pubkey: findMemberPda(
+      ctx.programId,
+      registryNode(evidenceRegistryAccount, slot).memberId,
+    )[0],
     isWritable: true,
     isSigner: false,
   }));
@@ -125,12 +126,14 @@ async function sendSlashOffence(
   const [punishmentCase] = findPunishmentCasePda(ctx.programId, evidenceHash);
 
   const signature = await (ctx.program.methods as any)
-    .slashOffence(offence)
+    .slashOffence(offenceArg(offence))
     .accountsPartial({
       reporter: ctx.wallet.publicKey,
       protocolConfig,
       registryState,
       evidenceRegistry,
+      providerKeyA: providerKeyA?.address ?? null,
+      providerKeyB: providerKeyB?.address ?? null,
       currentRegistry,
       newRegistry,
       punishmentCase,
@@ -143,13 +146,6 @@ async function sendSlashOffence(
     .remainingAccounts(remaining)
     .preInstructions([
       ComputeBudgetProgram.setComputeUnitLimit({ units: 1_400_000 }),
-      // The handler copies every current member before it evicts the guilty.
-      ...(await registryExtendInstructions(
-        ctx.program,
-        ctx.wallet.publicKey,
-        currentVersion,
-        registryRecords(currentRegistryAccount),
-      )),
       createAssociatedTokenAccountIdempotentInstruction(
         ctx.wallet.publicKey,
         reporterUsdc,
@@ -201,10 +197,8 @@ export function registerSlashCommands(program: Command): void {
 
       if (options.id === undefined && !options.nodeOwner)
         throw new Error("Name the node with --id or --node-owner");
-      const { address: node } = await resolveNode(ctx, options);
-      // Skips holes; a provider's bit (>= 64) is never a node index.
-      const bit = registrySlotOf(registry, node);
-      const nodeIndex = bit < NODE_SLOTS ? bit : -1;
+      const { id } = await resolveNode(ctx, options);
+      const nodeIndex = registrySlotOf(registry, id);
       if (nodeIndex < 0)
         throw new Error("Node is not a current registry member");
 
@@ -215,15 +209,9 @@ export function registerSlashCommands(program: Command): void {
         findEpochPda(ctx.programId, epoch)[0],
       );
       if (!epochState) throw new Error(`Epoch ${epoch} is missing`);
-      let rosterSlot = -1;
-      for (let slot = 0; slot < Number(epochState.rosterLen); slot++) {
-        if (
-          new PublicKey(Uint8Array.from(epochState.roster[slot])).equals(node)
-        ) {
-          rosterSlot = slot;
-          break;
-        }
-      }
+      const rosterSlot = Array.from(epochState.roster as number[])
+        .slice(0, Number(epochState.rosterLen))
+        .findIndex((member) => Number(member) === id);
       if (rosterSlot < 0)
         throw new Error(`Node is not on epoch ${epoch}'s roster`);
 

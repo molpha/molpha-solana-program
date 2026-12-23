@@ -24,7 +24,7 @@ fn with_nodes(domain: &str) -> Protocol {
 }
 
 fn duty() -> Duty {
-    Duty::new(NODE_COUNT as u32 + 1, SIGS_REQUIRED)
+    Duty::new(NODE_COUNT as u32, SIGS_REQUIRED)
 }
 
 /// Sign `duty` with the full selection set and submit it.
@@ -56,13 +56,13 @@ fn submit_attestation_creates_the_feed_and_records_the_round() {
     assert_eq!(feed.timestamp, duty.timestamp);
     assert_eq!(feed.signatures_required, SIGS_REQUIRED);
     assert_eq!(feed.registry_version, duty.registry_version);
-    assert_eq!(feed.signers_bitmap, signed.signers_bitmap);
+    assert_eq!(feed.node_bitmap, signed.node_bitmap);
 
     let event: FeedUpdated = only_event(&meta);
     assert_eq!(event.source_id, duty.source_id);
     assert_eq!(event.value, duty.value);
     assert_eq!(event.timestamp, duty.timestamp);
-    assert_eq!(event.signers_bitmap, signed.signers_bitmap);
+    assert_eq!(event.node_bitmap, signed.node_bitmap);
     assert_eq!(event.last_updated_slot, p.env.slot());
 }
 
@@ -83,7 +83,7 @@ fn submit_attestation_overwrites_the_feed_with_a_newer_round() {
     ));
     assert_eq!(feed.timestamp, second.timestamp);
     assert_eq!(feed.value, second.value);
-    assert_eq!(feed.signers_bitmap, signed.signers_bitmap);
+    assert_eq!(feed.node_bitmap, signed.node_bitmap);
 }
 
 #[test]
@@ -411,7 +411,7 @@ fn submit_attestation_accepts_a_signer_outside_the_derived_selection() {
         SIGS_REQUIRED,
         &submitter.pubkey(),
     ));
-    assert_eq!(feed.signers_bitmap, signed.signers_bitmap);
+    assert_eq!(feed.node_bitmap, signed.node_bitmap);
     assert_eq!(feed.value, duty.value);
 }
 
@@ -478,7 +478,7 @@ fn submit_attestation_accepts_the_full_selection_set() {
         SIGS_REQUIRED,
         &submitter.pubkey(),
     ));
-    assert_eq!(feed.signers_bitmap, crypto::bitmap_from_bits(&selected));
+    assert_eq!(feed.node_bitmap, crypto::bitmap_from_bits(&selected));
 }
 
 #[test]
@@ -646,8 +646,8 @@ fn submission_carries_no_per_signer_accounts() {
     let ix = p.submit_attestation_ix(&submitter.pubkey(), &signed);
     assert_eq!(
         ix.accounts.len(),
-        5,
-        "submitter, registry, feed, config, system"
+        6,
+        "submitter, registry, provider key, feed, config, system"
     );
     p.env.send_ok(&[ix], &[&submitter]);
 }

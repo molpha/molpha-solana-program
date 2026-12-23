@@ -5,15 +5,16 @@ import { Command } from "commander";
 import { accountJson, fetchAccountOrNull } from "../lib/accounts";
 import { getCliContext, getGlobalOptions } from "../lib/client";
 import { coalitionKeyForSigners, parseCoalitionKey } from "../lib/coalition";
+import { loadNamedProviderKey } from "../lib/provider-keys";
 import { fetchRegistry } from "../lib/registry";
 import { resolveCliOptions } from "../lib/config";
 import { findFeedPda, findRegistryPda } from "../lib/pdas";
 import {
   buildAttestation,
-  buildBitmapFromFlag,
   buildSubmitArgsFromFixture,
   describeSignedPayload,
   generateE2eSignerMaterialFromSeed,
+  parseNodeBitmap,
   rawValueArg,
   signE2eAttestation,
   SubmitAttestationArgs,
@@ -42,7 +43,8 @@ type SubmitArgsShape = {
     signature: {
       aggSigS: ByteField;
       commitment: ByteField;
-      signersBitmap: ByteField;
+      nodeBitmap: number | string;
+      providerKeyId?: number | string;
     };
   };
   rawValue?: ByteField | null;
@@ -71,7 +73,10 @@ export function registerAttestationCommands(program: Command): void {
     )
     .option("--timestamp <number>", "timestamp, unix milliseconds")
     .option("--signer-count <number>", "number of signers to include", "8")
-    .option("--signers-bitmap <hex>", "explicit 32-byte signers bitmap")
+    .option(
+      "--node-bitmap <bitmap>",
+      "explicit node bitmap: 0x hex or decimal, bit i for node slot i",
+    )
     .option("--signatures-required <number>", "override signatures required")
     .option(
       "--signer-seed <string>",
@@ -102,7 +107,10 @@ export function registerAttestationCommands(program: Command): void {
     )
     .option("--timestamp <number>", "timestamp, unix milliseconds")
     .option("--signer-count <number>", "number of signers to include", "8")
-    .option("--signers-bitmap <hex>", "explicit 32-byte signers bitmap")
+    .option(
+      "--node-bitmap <bitmap>",
+      "explicit node bitmap: 0x hex or decimal, bit i for node slot i",
+    )
     .option("--signatures-required <number>", "override signatures required")
     .option(
       "--signer-seed <string>",
@@ -124,16 +132,25 @@ export function registerAttestationCommands(program: Command): void {
       const [registryPda] = findRegistryPda(ctx.programId, registryVersion);
       const registry = await fetchRegistry(ctx.program, registryPda);
       if (!registry) throw new Error(`Registry ${registryVersion} is missing`);
-      // Signer keys come from the registry snapshot, so no signer accounts are passed.
+      // Node keys come from the registry snapshot, a provider's from its `ProviderKey`.
+      const providerKey = await loadNamedProviderKey(
+        ctx,
+        schnorrSignature.providerKeyId,
+      );
       const coalitionKey =
         submitArgs.coalitionKey ??
-        coalitionKeyForSigners(registry, schnorrSignature.signersBitmap);
+        coalitionKeyForSigners(
+          registry,
+          parseNodeBitmap(schnorrSignature.nodeBitmap),
+          providerKey?.key,
+        );
 
       const signature = await (ctx.program.methods as any)
         .submitAttestation({ ...submitArgs, coalitionKey })
         .accountsPartial({
           submitter: ctx.wallet.publicKey,
           registry: registryPda,
+          providerKey: providerKey?.address ?? null,
           feed: feedPda,
           systemProgram: SystemProgram.programId,
         })
@@ -161,11 +178,10 @@ function buildSignedPayload(
     const fixture = loadVerifyFixture(options.fixture);
     const submitArgs = buildSubmitArgsFromFixture(fixture);
     const { signature } = submitArgs.attestation;
-    const signersBitmap = Uint8Array.from(signature.signersBitmap);
     return {
       payload: {
         submitArgs,
-        signersBitmap,
+        nodeBitmap: parseNodeBitmap(signature.nodeBitmap),
         aggSigS: Uint8Array.from(signature.aggSigS),
         commitment: Uint8Array.from(signature.commitment),
       },
@@ -178,8 +194,8 @@ function buildSignedPayload(
     signerSeed,
     signerCount,
   );
-  const signersBitmap = options.signersBitmap
-    ? buildBitmapFromFlag(options.signersBitmap)
+  const nodeBitmap = options.nodeBitmap
+    ? parseNodeBitmap(options.nodeBitmap)
     : undefined;
   if (options.value && options.rawValue) {
     throw new Error("Pass either --value or --raw-value, not both");
@@ -194,7 +210,7 @@ function buildSignedPayload(
       "registry version",
     ),
     signerMaterial,
-    signersBitmap ?? signerCount,
+    nodeBitmap ?? signerCount,
     hexToBytes(
       requireValue(options.sourceId, "Missing --source-id"),
       32,
@@ -258,10 +274,10 @@ function normalizeSubmitArgs(value: SubmitArgsShape): SubmitAttestationArgs {
       timestamp: parseInteger(String(payload.timestamp), "timestamp"),
       aggSigS: bytesFromField(signature.aggSigS, 32, "agg sig s"),
       commitment: bytesFromField(signature.commitment, 20, "commitment"),
-      signersBitmap: bytesFromField(
-        signature.signersBitmap,
-        32,
-        "signers bitmap",
+      nodeBitmap: parseNodeBitmap(signature.nodeBitmap),
+      providerKeyId: parseInteger(
+        String(signature.providerKeyId ?? 0),
+        "provider key id",
       ),
     }),
     rawValue: rawValueArg(

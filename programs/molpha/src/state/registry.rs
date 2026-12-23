@@ -3,59 +3,59 @@ use core::ops::Deref;
 
 use anchor_lang::prelude::*;
 use anchor_lang::Discriminator;
-use molpha_verifier::{registry_sync::MOLPHA_SIGNER_SLOT, NodeEntry, RegistryView, SignerXy};
-pub use molpha_verifier::{Bitmap, MAX_PROVIDER_SLOTS, NODE_SLOTS, PROVIDER_BIT_BASE};
+pub use molpha_verifier::{Bitmap, NODE_SLOTS};
+use molpha_verifier::{NodeEntry, RegistryView, SignerXy};
 
 use crate::error::MolphaError;
-
-/// Width of a signer bitmap, and so the most records a registry can hold: the node slots
-/// `[0, NODE_SLOTS)` and the provider slots `[NODE_SLOTS, 256)` together.
-pub const MAX_REGISTRY_NODES: usize = 256;
-
-/// Provider slot 0 (bit 64) is the Molpha signer's, so a provider takes the lowest free slot from
-/// here.
-pub const FIRST_PROVIDER_SLOT: usize = 1;
 
 /// Ceiling on the redundancy buffer.
 pub const MAX_REDUNDANCY_BUFFER: u8 = 8;
 
-/// The node bits of a signers bitmap: `[0, NODE_SLOTS)`. Selection, credit, tickets, epoch rosters
-/// and slashing see only these; a provider bit counts toward the quorum and proves provenance.
-pub const NODE_MASK: Bitmap = Bitmap::NODE_MASK;
-
-/// One member of a registry snapshot: the member's account and the secp256k1 key it signed with
+/// One node of a registry snapshot: the id of its `Member` and the secp256k1 key it signed with
 /// while this version was current.
 ///
-/// The key is copied from the `Member` when the member enters the snapshot and changes only when a
-/// new version replaces it, so a version keeps verifying what the key it names signed. Layout is
-/// the verifier's `NodeEntry`.
+/// The key is copied from the `Member` when the node enters the snapshot and changes only when a
+/// new version replaces it, so a version keeps verifying what the key it names signed. The member's
+/// address derives from the id ([`crate::state::Member::find_address`]). Layout is the verifier's
+/// `NodeEntry`.
 #[zero_copy]
 #[repr(C)]
-pub struct RegistryMember {
-    pub node: [u8; 32],
+pub struct RegistryNode {
+    /// Little-endian. Bytes, so that a record needs no alignment.
+    pub member_id: [u8; 4],
     pub x: [u8; 32],
     pub y: [u8; 32],
 }
 
-impl RegistryMember {
+impl RegistryNode {
     pub const LEN: usize = core::mem::size_of::<Self>();
 
-    pub fn new(node: Pubkey, (x, y): SignerXy) -> Self {
+    pub const VACANT: Self = Self {
+        member_id: [0; 4],
+        x: [0; 32],
+        y: [0; 32],
+    };
+
+    pub fn new(member_id: u32, (x, y): SignerXy) -> Self {
         Self {
-            node: node.to_bytes(),
+            member_id: member_id.to_le_bytes(),
             x,
             y,
         }
+    }
+
+    pub fn member_id(&self) -> u32 {
+        u32::from_le_bytes(self.member_id)
     }
 
     pub fn xy(&self) -> SignerXy {
         (self.x, self.y)
     }
 
-    /// A hole: the slot of a member that was removed. Live members always carry a node account.
+    /// A hole: the slot of a node that was removed. No key has `x = 0`.
     pub fn is_vacant(&self) -> bool {
         // Four word reads: a byte-wise compare of 32 bytes costs far more on SBF.
-        let a = &self.node;
+        let a = &self.x;
         let word = |i: usize| {
             u64::from_ne_bytes([
                 a[i],
@@ -70,29 +70,20 @@ impl RegistryMember {
         };
         (word(0) | word(8) | word(16) | word(24)) == 0
     }
-
-    pub const VACANT: Self = Self {
-        node: [0; 32],
-        x: [0; 32],
-        y: [0; 32],
-    };
 }
 
-/// Header of an immutable, version-addressed registry snapshot: the selection policy and how
-/// many slots each segment has.
+/// Header of an immutable, version-addressed registry snapshot: the selection policy and how many
+/// node slots there are.
 ///
-/// The members follow the header in the same account as two tables, one [`RegistryMember`] each:
-/// the `node_count` node slots (node slot `i` signs at bit `i`), then the `provider_count` provider
-/// slots (provider slot `p` signs at bit `PROVIDER_BIT_BASE + p`). A provider therefore costs one
-/// record, not padding up to bit 64.
+/// The node slots follow the header in the same account, one [`RegistryNode`] each: slot `i` signs
+/// at bit `i` of an attestation's `node_bitmap`. Provider keys are not here: each is a
+/// [`crate::state::ProviderKey`] of its own, and changing one publishes no version.
 ///
-/// A member keeps its slot for as long as it is in a snapshot: removing one leaves a hole (a vacant
-/// record) rather than moving the last member into it, and a later registration takes the lowest
-/// hole of its segment. Each count includes the holes; trailing holes are trimmed, so the last
-/// slot of each segment is live. The account is sized to hold exactly the two tables
-/// ([`Registry::space`] of [`Registry::records`]), so a snapshot costs what its slots need. That is
-/// also how the verifier reads it. Use [`RegistryRef`] to read a snapshot with its members; this
-/// struct alone gives the header.
+/// A node keeps its slot for as long as it is in a snapshot: removing one leaves a hole (a vacant
+/// record) rather than moving the last node into it, and a later registration takes the lowest
+/// hole. `node_count` includes the holes; trailing holes are trimmed, so the last slot is live. The
+/// account is sized to hold exactly the table ([`Registry::space`]). Use [`RegistryRef`] to read a
+/// snapshot with its nodes; this struct alone gives the header.
 ///
 /// Snapshots are never closed: a relayer rebuilds a version's preimage from its snapshot and the
 /// previous one, and a mirror can be deployed from any version that has a root.
@@ -105,71 +96,41 @@ pub struct Registry {
     pub version: u32,
     /// Node slots, holes included: at most [`NODE_SLOTS`].
     pub node_count: u8,
-    /// Provider slots, holes included: at most [`MAX_PROVIDER_SLOTS`].
-    pub provider_count: u8,
     pub redundancy_buffer: u8,
     pub bump: u8,
-    /// This version's root in the chain the mirrors follow. All zero for the empty genesis
-    /// version. The previous root is in the previous snapshot.
-    pub root: [u8; 32],
     /// `ProtocolConfig.min_signers` as of this version, which `root` commits to; `0` without one.
     pub min_signatures: u8,
-    pub _padding: [u8; 7],
+    /// This version's root in the chain the mirrors follow. All zero before the first node. The
+    /// previous root is in the previous snapshot.
+    pub root: [u8; 32],
 }
 
 impl Registry {
     pub const SEED_PREFIX: &'static [u8] = b"molpha_registry";
-    /// Bytes before the member table: the Anchor discriminator and this header.
+    /// Bytes before the node table: the Anchor discriminator and this header.
     pub const HEADER_SPACE: usize = 8 + core::mem::size_of::<Self>();
 
-    /// Account size of a snapshot with room for `members` records, nodes and providers together.
-    pub const fn space(members: usize) -> usize {
-        Self::HEADER_SPACE + members * RegistryMember::LEN
+    /// Account size of a snapshot with `slots` node slots.
+    pub const fn space(slots: usize) -> usize {
+        Self::HEADER_SPACE + slots * RegistryNode::LEN
     }
 
-    /// Records an account of `data_len` bytes has room for, or `None` when that length is not a
-    /// header followed by a whole number of member records.
+    /// Node slots an account of `data_len` bytes has room for, or `None` when that length is not a
+    /// header followed by a whole number of records.
     pub const fn capacity_of(data_len: usize) -> Option<usize> {
         if data_len < Self::HEADER_SPACE {
             return None;
         }
         let table = data_len - Self::HEADER_SPACE;
-        if !table.is_multiple_of(RegistryMember::LEN) {
+        if !table.is_multiple_of(RegistryNode::LEN) {
             return None;
         }
-        Some(table / RegistryMember::LEN)
+        Some(table / RegistryNode::LEN)
     }
 
-    /// Records the snapshot stores: its node slots and its provider slots.
-    pub fn records(&self) -> usize {
-        usize::from(self.node_count) + usize::from(self.provider_count)
-    }
-
-    /// Whether the counts are within their segments and the table of `capacity` records holds both.
-    fn counts_fit(&self, capacity: usize) -> bool {
-        usize::from(self.node_count) <= NODE_SLOTS
-            && usize::from(self.provider_count) <= MAX_PROVIDER_SLOTS
-            && self.records() <= capacity
-    }
-
-    /// The signer bit of the record at table `index`.
-    fn bit_of_record(&self, index: usize) -> usize {
-        let nodes = usize::from(self.node_count);
-        if index < nodes {
-            index
-        } else {
-            PROVIDER_BIT_BASE + (index - nodes)
-        }
-    }
-
-    /// The table index of signer bit `bit`, or `None` when its segment has no such slot.
-    fn record_of_bit(&self, bit: usize) -> Option<usize> {
-        if bit < NODE_SLOTS {
-            (bit < usize::from(self.node_count)).then_some(bit)
-        } else {
-            let slot = bit - PROVIDER_BIT_BASE;
-            (slot < usize::from(self.provider_count)).then(|| usize::from(self.node_count) + slot)
-        }
+    fn count_fits(&self, capacity: usize) -> bool {
+        let count = usize::from(self.node_count);
+        count <= NODE_SLOTS && count <= capacity
     }
 
     pub fn init_genesis(&mut self, redundancy_buffer: u8, active_from: i64, bump: u8) {
@@ -183,43 +144,33 @@ impl Registry {
     }
 }
 
-/// Table index of `account` among `records`. A hole never matches, not even the default pubkey.
-fn index_of(records: &[RegistryMember], account: Pubkey) -> Option<usize> {
-    let account = account.to_bytes();
-    if account == [0u8; 32] {
-        return None;
-    }
-    records.iter().position(|member| member.node == account)
+/// The slot of member `member_id` among `nodes`. A hole never matches, not even member id 0.
+fn slot_of(nodes: &[RegistryNode], member_id: u32) -> Option<usize> {
+    let member_id = member_id.to_le_bytes();
+    nodes
+        .iter()
+        .position(|node| node.member_id == member_id && !node.is_vacant())
 }
 
-/// The lowest provider slot (from `FIRST_PROVIDER_SLOT`) free in a provider table: a vacant
-/// record, or one past the end.
-fn first_free_provider_slot(providers: &[RegistryMember]) -> Option<usize> {
-    (FIRST_PROVIDER_SLOT..MAX_PROVIDER_SLOTS)
-        .find(|slot| providers.get(*slot).is_none_or(RegistryMember::is_vacant))
+/// Node records viewed as the verifier's entries.
+fn entries(nodes: &[RegistryNode]) -> &[NodeEntry] {
+    NodeEntry::slice_from_bytes(bytemuck::cast_slice(nodes))
+        .expect("a node record is one verifier NodeEntry")
 }
 
-/// Member records viewed as the verifier's entries.
-fn entries(members: &[RegistryMember]) -> &[NodeEntry] {
-    NodeEntry::slice_from_bytes(bytemuck::cast_slice(members))
-        .expect("a member record is one verifier NodeEntry")
-}
-
-/// Split registry account data into its header and member table. `None` unless the data is a
-/// header followed by a whole number of member records.
+/// Split registry account data into its header and node table. `None` unless the data is a header
+/// followed by a whole number of records.
 fn split(data: &[u8]) -> Option<(&[u8], &[u8])> {
     Registry::capacity_of(data.len())?;
     let (head, table) = data.split_at(Registry::HEADER_SPACE);
     Some((&head[Registry::DISCRIMINATOR.len()..], table))
 }
 
-/// A registry snapshot read from its account: the header and the members it names.
-///
-/// Derefs to the header. Every accessor that takes or returns an index speaks signer bits: node
-/// slot `i` is bit `i`, provider slot `p` is bit `PROVIDER_BIT_BASE + p`.
+/// A registry snapshot read from its account: the header and the nodes it names. Derefs to the
+/// header.
 pub struct RegistryRef<'a> {
     header: Ref<'a, Registry>,
-    table: Ref<'a, [RegistryMember]>,
+    table: Ref<'a, [RegistryNode]>,
 }
 
 impl<'a> RegistryRef<'a> {
@@ -237,7 +188,7 @@ impl<'a> RegistryRef<'a> {
             ErrorCode::AccountDiscriminatorMismatch
         );
         let valid = split(&data).is_some_and(|(header, table)| {
-            bytemuck::from_bytes::<Registry>(header).counts_fit(table.len() / RegistryMember::LEN)
+            bytemuck::from_bytes::<Registry>(header).count_fits(table.len() / RegistryNode::LEN)
         });
         require!(valid, ErrorCode::AccountDidNotDeserialize);
 
@@ -245,71 +196,43 @@ impl<'a> RegistryRef<'a> {
             let (header, table) = split(data).expect("shape checked above");
             (
                 bytemuck::from_bytes::<Registry>(header),
-                bytemuck::cast_slice::<u8, RegistryMember>(table),
+                bytemuck::cast_slice::<u8, RegistryNode>(table),
             )
         });
         Ok(Self { header, table })
     }
 
-    /// Every stored record: the node table, then the provider table.
-    pub fn records(&self) -> &[RegistryMember] {
-        &self.table[..self.header.records()]
-    }
-
     /// The node slots in order. A removed node's slot is a vacant record.
-    pub fn nodes(&self) -> &[RegistryMember] {
+    pub fn nodes(&self) -> &[RegistryNode] {
         &self.table[..usize::from(self.header.node_count)]
     }
 
-    /// The provider slots in order: provider slot `p` is `providers()[p]`.
-    pub fn providers(&self) -> &[RegistryMember] {
-        &self.table[usize::from(self.header.node_count)..self.header.records()]
-    }
-
-    /// The live member signing at `bit`; a hole or a slot past its segment is an invalid index.
-    pub fn member(&self, bit: usize) -> Result<RegistryMember> {
-        self.header
-            .record_of_bit(bit)
-            .map(|index| self.table[index])
-            .filter(|member| !member.is_vacant())
+    /// The live node in `slot`; a hole or a slot past the table is an invalid index.
+    pub fn node(&self, slot: usize) -> Result<RegistryNode> {
+        self.nodes()
+            .get(slot)
+            .filter(|node| !node.is_vacant())
+            .copied()
             .ok_or(error!(MolphaError::InvalidNodeIndex))
     }
 
-    /// How many records hold a live member, nodes and providers together.
+    /// How many slots hold a live node.
     pub fn live_count(&self) -> usize {
-        self.records().iter().filter(|m| !m.is_vacant()).count()
+        self.nodes().iter().filter(|node| !node.is_vacant()).count()
     }
 
-    /// How many node slots hold a live node.
-    pub fn live_node_count(&self) -> usize {
-        self.nodes().iter().filter(|m| !m.is_vacant()).count()
+    /// The slot of member `member_id`.
+    pub fn slot_of(&self, member_id: u32) -> Option<usize> {
+        slot_of(self.nodes(), member_id)
     }
 
-    pub fn node(&self, bit: usize) -> Result<Pubkey> {
-        Ok(Pubkey::new_from_array(self.member(bit)?.node))
-    }
-
-    /// The signer bit of `account`.
-    pub fn get_index(&self, account: Pubkey) -> Result<usize> {
-        index_of(self.records(), account)
-            .map(|index| self.header.bit_of_record(index))
-            .ok_or(error!(MolphaError::InvalidNodeAccount))
-    }
-
-    pub fn is_node_in_registry(&self, account: Pubkey) -> bool {
-        index_of(self.records(), account).is_some()
-    }
-
-    /// Framework-agnostic view for [`molpha_verifier`], with both tables viewed in place.
-    /// Selection needs the node table too: it draws over the live nodes and skips the holes.
+    /// Framework-agnostic view for [`molpha_verifier`], with the node table viewed in place.
     pub fn view(&self) -> RegistryView<'_> {
         RegistryView {
             version: self.header.version,
-            node_count: u16::from(self.header.node_count),
-            provider_count: u16::from(self.header.provider_count),
+            node_count: self.header.node_count,
             redundancy_buffer: self.header.redundancy_buffer,
             nodes: entries(self.nodes()),
-            providers: entries(self.providers()),
         }
     }
 }
@@ -322,10 +245,10 @@ impl Deref for RegistryRef<'_> {
     }
 }
 
-/// A registry account borrowed for writing: its header and its whole member table.
+/// A registry account borrowed for writing: its header and its whole node table.
 pub struct RegistryMut<'a> {
     header: RefMut<'a, Registry>,
-    table: RefMut<'a, [RegistryMember]>,
+    table: RefMut<'a, [RegistryNode]>,
 }
 
 impl<'a> RegistryMut<'a> {
@@ -335,7 +258,7 @@ impl<'a> RegistryMut<'a> {
     }
 
     /// Borrow a registry account that has been allocated but never written, and mark it as a
-    /// registry. Its length must already be a header plus a whole number of member records.
+    /// registry. Its length must already be a header plus a whole number of records.
     pub fn load_init(account: &'a AccountInfo<'_>) -> Result<Self> {
         Self::borrow(account, true)
     }
@@ -366,31 +289,30 @@ impl<'a> RegistryMut<'a> {
             let (head, table) = data.split_at_mut(Registry::HEADER_SPACE);
             (
                 bytemuck::from_bytes_mut::<Registry>(&mut head[discriminator.len()..]),
-                bytemuck::cast_slice_mut::<u8, RegistryMember>(table),
+                bytemuck::cast_slice_mut::<u8, RegistryNode>(table),
             )
         });
         require!(
-            header.counts_fit(table.len()),
+            header.count_fits(table.len()),
             ErrorCode::AccountDidNotDeserialize
         );
         Ok(Self { header, table })
     }
 
-    /// The stored records: the node table, then the provider table.
-    pub fn records(&self) -> &[RegistryMember] {
-        &self.table[..self.header.records()]
+    /// The node slots in order.
+    pub fn nodes(&self) -> &[RegistryNode] {
+        &self.table[..usize::from(self.header.node_count)]
     }
 
-    /// The header for writing, together with the stored records.
-    pub fn parts(&mut self) -> (&mut Registry, &[RegistryMember]) {
-        let count = self.header.records();
+    /// The header for writing, together with the node slots.
+    pub fn parts(&mut self) -> (&mut Registry, &[RegistryNode]) {
+        let count = usize::from(self.header.node_count);
         (&mut self.header, &self.table[..count])
     }
 
-    /// The node table and the provider table, as the verifier's entries.
-    pub fn tables(&self) -> (&[NodeEntry], &[NodeEntry]) {
-        let (nodes, providers) = self.records().split_at(usize::from(self.header.node_count));
-        (entries(nodes), entries(providers))
+    /// The node slots as the verifier's entries.
+    pub fn entries(&self) -> &[NodeEntry] {
+        entries(self.nodes())
     }
 
     /// Record the version's root and the `min_signatures` it commits to.
@@ -403,208 +325,98 @@ impl<'a> RegistryMut<'a> {
     pub fn builder(&mut self) -> RegistryBuilder<'_> {
         RegistryBuilder {
             header: &mut self.header,
-            members: &mut self.table,
+            table: &mut self.table,
         }
     }
 }
 
-/// A snapshot under construction: its header, and a member table whose length is the room the
-/// account has. Every operation keeps `members[..node_count]` as the node slots,
-/// `members[node_count..records()]` as the provider slots (each segment's last slot live) and the
-/// rest zeroed. Adding or trimming a node slot moves the provider table with it.
+/// A snapshot under construction: its header, and a node table whose length is the room the account
+/// has. Every operation keeps `table[..node_count]` as the node slots, the last of them live, and
+/// the rest zeroed.
 pub struct RegistryBuilder<'a> {
     pub header: &'a mut Registry,
-    pub members: &'a mut [RegistryMember],
+    pub table: &'a mut [RegistryNode],
 }
 
 impl RegistryBuilder<'_> {
-    fn populated(&self) -> &[RegistryMember] {
-        &self.members[..self.header.records()]
+    fn nodes(&self) -> &[RegistryNode] {
+        &self.table[..usize::from(self.header.node_count)]
     }
 
-    fn node_count(&self) -> usize {
-        usize::from(self.header.node_count)
-    }
-
-    fn provider_count(&self) -> usize {
-        usize::from(self.header.provider_count)
-    }
-
-    /// Start from the previous snapshot: the same members and policy, one version on. The
-    /// previous snapshot is stamped with the time its grace ends, the only change it ever sees.
+    /// Start from the previous snapshot: the same nodes and policy, one version on. The previous
+    /// snapshot is stamped with the time its grace ends, the only change it ever sees.
     pub fn copy_from_previous(
         &mut self,
         previous: &mut Registry,
-        previous_members: &[RegistryMember],
+        previous_nodes: &[RegistryNode],
         grace_active_until: i64,
         active_from: i64,
         bump: u8,
     ) -> Result<()> {
         require!(
-            previous_members.len() == previous.records()
-                && previous_members.len() <= self.members.len(),
+            previous_nodes.len() == usize::from(previous.node_count)
+                && previous_nodes.len() <= self.table.len(),
             MolphaError::NodeCapExceeded
         );
         self.header.version = previous.version + 1;
         self.header.node_count = previous.node_count;
-        self.header.provider_count = previous.provider_count;
         self.header.redundancy_buffer = previous.redundancy_buffer;
         self.header.bump = bump;
         self.header.active_from = active_from;
         self.header.grace_active_until = 0;
-        self.members[..previous_members.len()].copy_from_slice(previous_members);
+        self.table[..previous_nodes.len()].copy_from_slice(previous_nodes);
         previous.grace_active_until = grace_active_until;
         Ok(())
     }
 
-    /// Add a node and its key in the lowest vacant node slot, or after the last node slot when
-    /// there is none (moving the provider table one record on). Returns the slot, which is the
-    /// node's bit. A registry holds at most `NODE_SLOTS` nodes.
-    pub fn insert_node(&mut self, node: Pubkey, key: SignerXy) -> Result<usize> {
+    /// Add a node and its key in the lowest vacant slot, or after the last one when there is none.
+    /// Returns the slot, which is the node's bit. A registry holds at most `NODE_SLOTS` nodes.
+    pub fn insert_node(&mut self, member_id: u32, key: SignerXy) -> Result<u8> {
         require!(
-            !self.is_node_in_registry(node),
+            slot_of(self.nodes(), member_id).is_none(),
             MolphaError::NodeAlreadyInRegistry
         );
-        let nodes = self.node_count();
-        if let Some(slot) = self.members[..nodes]
+        let count = usize::from(self.header.node_count);
+        let slot = self
+            .nodes()
             .iter()
-            .position(RegistryMember::is_vacant)
-        {
-            self.members[slot] = RegistryMember::new(node, key);
-            return Ok(slot);
-        }
-        let records = self.header.records();
+            .position(RegistryNode::is_vacant)
+            .unwrap_or(count);
         require!(
-            nodes < NODE_SLOTS && records < self.members.len(),
+            slot < NODE_SLOTS && slot < self.table.len(),
             MolphaError::NodeCapExceeded
         );
-        self.members.copy_within(nodes..records, nodes + 1);
-        self.members[nodes] = RegistryMember::new(node, key);
-        // `nodes` is below `NODE_SLOTS`, so the new count fits.
-        self.header.node_count = (nodes + 1) as u8;
-        Ok(nodes)
-    }
-
-    /// The lowest provider slot (from `FIRST_PROVIDER_SLOT`) whose record is vacant, or past the
-    /// last provider slot. `None` when all `MAX_PROVIDER_SLOTS` are taken.
-    pub fn first_free_provider_slot(&self) -> Option<usize> {
-        first_free_provider_slot(&self.populated()[self.node_count()..])
-    }
-
-    /// Add a provider and its key in the lowest free provider slot. Returns the slot. The Molpha
-    /// signer comes first, in slot 0.
-    pub fn insert_provider(&mut self, provider: Pubkey, key: SignerXy) -> Result<usize> {
-        require!(
-            !self.is_node_in_registry(provider),
-            MolphaError::ProviderAlreadyInRegistry
-        );
-        require!(self.provider_count() > 0, MolphaError::MolphaSignerMissing);
-        let slot = self
-            .first_free_provider_slot()
-            .ok_or(error!(MolphaError::ProviderSlotsFull))?;
-        let base = self.node_count();
-        let providers = self.provider_count();
-        if slot >= providers {
-            require!(
-                base + slot < self.members.len(),
-                MolphaError::NodeCapExceeded
-            );
-            // `slot` is below `MAX_PROVIDER_SLOTS`, so the new count fits.
-            self.header.provider_count = (slot + 1) as u8;
+        self.table[slot] = RegistryNode::new(member_id, key);
+        if slot == count {
+            self.header.node_count += 1;
         }
-        self.members[base + slot] = RegistryMember::new(provider, key);
-        Ok(slot)
+        // Below `NODE_SLOTS`.
+        Ok(slot as u8)
     }
 
-    /// Put the Molpha signer in the reserved provider slot 0, before any provider. Returns the slot.
-    pub fn insert_molpha_signer(&mut self, signer: Pubkey, key: SignerXy) -> Result<usize> {
-        require!(
-            self.provider_count() == 0,
-            MolphaError::MolphaSignerAlreadyRegistered
-        );
-        let base = self.node_count();
-        require!(base < self.members.len(), MolphaError::NodeCapExceeded);
-        self.header.provider_count = 1;
-        self.members[base] = RegistryMember::new(signer, key);
-        Ok(MOLPHA_SIGNER_SLOT)
-    }
-
-    /// Replace a member's key. The member keeps its slot.
-    pub fn replace_key(&mut self, account: Pubkey, key: SignerXy) -> Result<()> {
-        let index = self.record_index(account)?;
-        self.members[index] = RegistryMember::new(account, key);
+    /// Replace a node's key. The node keeps its slot.
+    pub fn replace_key(&mut self, member_id: u32, key: SignerXy) -> Result<()> {
+        let slot =
+            slot_of(self.nodes(), member_id).ok_or(error!(MolphaError::InvalidNodeAccount))?;
+        self.table[slot] = RegistryNode::new(member_id, key);
         Ok(())
     }
 
-    /// Remove a member, leaving its slot vacant.
-    pub fn remove_member(&mut self, account: Pubkey) -> Result<()> {
-        let index = self.record_index(account)?;
-        let base = self.node_count();
-        if index < base {
-            self.vacate_node(index);
-            return Ok(());
-        }
-        // Every mirror needs its signature to sync. Its key can rotate.
-        require!(
-            index - base != MOLPHA_SIGNER_SLOT,
-            MolphaError::MolphaSignerNotRemovable
-        );
-        self.members[index] = RegistryMember::VACANT;
-        let mut count = self.provider_count();
-        while count > 0 && self.members[base + count - 1].is_vacant() {
-            count -= 1;
-        }
-        self.header.provider_count = count as u8;
-        Ok(())
-    }
-
-    /// Remove every listed node that is a member, skipping the ones that are not. Every other
-    /// member keeps its slot. Providers are never removed this way.
-    pub fn remove_nodes(&mut self, remove_nodes: &[Pubkey]) -> Result<()> {
-        for remove_node in remove_nodes {
-            if let Some(index) = index_of(self.populated(), *remove_node) {
-                require!(index < self.node_count(), MolphaError::InvalidNodeAccount);
-                self.vacate_node(index);
+    /// Remove every listed node that is in the registry, skipping the ones that are not, and trim
+    /// the trailing holes. Every other node keeps its slot.
+    pub fn remove_nodes(&mut self, member_ids: &[u32]) {
+        for member_id in member_ids {
+            if let Some(slot) = slot_of(self.nodes(), *member_id) {
+                self.table[slot] = RegistryNode::VACANT;
             }
         }
-        Ok(())
-    }
-
-    /// The signer bit of `account`.
-    pub fn get_index(&self, account: Pubkey) -> Result<usize> {
-        Ok(self.header.bit_of_record(self.record_index(account)?))
-    }
-
-    pub fn is_node_in_registry(&self, account: Pubkey) -> bool {
-        index_of(self.populated(), account).is_some()
-    }
-
-    fn record_index(&self, account: Pubkey) -> Result<usize> {
-        index_of(self.populated(), account).ok_or(error!(MolphaError::InvalidNodeAccount))
-    }
-
-    /// Empty a node slot, then drop the trailing node holes, moving the provider table down to
-    /// follow the last live node and zeroing the records it leaves.
-    fn vacate_node(&mut self, index: usize) {
-        self.members[index] = RegistryMember::VACANT;
-        let nodes = self.node_count();
-        let records = self.header.records();
-        let mut count = nodes;
-        while count > 0 && self.members[count - 1].is_vacant() {
-            count -= 1;
-        }
-        if count < nodes {
-            self.members.copy_within(nodes..records, count);
-            let freed = records - (nodes - count);
-            self.members[freed..records].fill(RegistryMember::VACANT);
-            self.header.node_count = count as u8;
+        while self.nodes().last().is_some_and(RegistryNode::is_vacant) {
+            self.header.node_count -= 1;
         }
     }
 }
 
-const _: () = assert!(RegistryMember::LEN == NodeEntry::LEN);
-const _: () = assert!(Registry::HEADER_SPACE == 72);
-// One instruction can create an account of up to 10 KiB, which is a snapshot of 105 members.
-// A larger one is grown first by `extend_registry`.
-const _: () = assert!(Registry::space(105) <= 10_240 && Registry::space(106) > 10_240);
-const _: () = assert!(Registry::space(MAX_REGISTRY_NODES) == 24_648);
+const _: () = assert!(RegistryNode::LEN == NodeEntry::LEN);
+const _: () = assert!(Registry::HEADER_SPACE == molpha_verifier::solana::REGISTRY_HEADER_LEN);
+// One instruction can create an account of up to 10 KiB, more than twice the largest snapshot.
+const _: () = assert!(Registry::space(NODE_SLOTS) == 4_416);

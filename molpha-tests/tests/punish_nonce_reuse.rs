@@ -261,7 +261,7 @@ fn a_proven_nonce_reuse_takes_the_whole_deposit_tombstones_and_evicts_the_node()
     }
 
     let after = case.p.env.registry(new_version);
-    assert_eq!(after.live_nodes().len(), NODE_COUNT - 1);
+    assert_eq!(after.live_slots().len(), NODE_COUNT - 1);
     assert!(!after.nodes.contains(&guilty));
 
     let reporter_usdc = pda::ata(&case.reporter.pubkey(), &case.p.usdc_mint);
@@ -527,6 +527,8 @@ fn a_node_index_outside_the_registry_is_rejected() {
         protocol_config: pda::protocol_config(),
         registry_state: pda::registry_state(),
         evidence_registry: pda::registry(args.registry_version),
+        provider_key_a: None,
+        provider_key_b: None,
         current_registry: pda::registry(case.p.current_version()),
         new_registry: pda::registry(case.p.current_version() + 1),
         punishment_case: pda::punishment_case(&args.hash()),

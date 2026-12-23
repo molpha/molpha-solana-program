@@ -8,7 +8,7 @@
  * Prerequisites:
  *   - `anchor build` (target/idl/molpha.json)
  *   - Protocol initialized (`yarn molpha init`) and the Molpha signer registered
- *     (`yarn molpha provider register --molpha-signer`): it is a registry's first member
+ *     (`yarn molpha provider register --molpha-signer`): it has to be the first member
  *   - Admin wallet funded (ANCHOR_WALLET): SOL (for owner funding + fees) + USDC for node deposits
  *   - Manifest produced by generate-nodes.js, with ip and port filled in
  *
@@ -299,6 +299,7 @@ async function main() {
         registryState: registryStatePda,
         currentRegistry: currentRegistryPda,
         newRegistry: newRegistryPda,
+        providerKey: null,
         member: nodePda,
         keyXClaim: keyClaimPda,
         ownerUsdc,

@@ -1,6 +1,6 @@
 //! Transaction-size and compute limits for aggregate verification.
 //!
-//! Signer keys come from the registry snapshot, so neither instruction carries a per-signer
+//! Node keys come from the registry snapshot, and a provider's from one account, so neither instruction carries a per-signer
 //! account. What still grows with the coalition is compute (about 43k + 9k units per signer) and,
 //! for a ticket, two bytes of roster-slot hint per selected node.
 
@@ -22,7 +22,7 @@ fn protocol() -> Protocol {
 
 fn duty_for(coalition: usize) -> Duty {
     Duty::new(
-        NODE_COUNT as u32 + 1,
+        NODE_COUNT as u32,
         (coalition - REDUNDANCY_BUFFER as usize) as u8,
     )
 }
@@ -49,7 +49,6 @@ fn submit_attestation_size_is_independent_of_the_coalition() {
 /// A registry holds 64 nodes, and an aggregate carries at most one provider key on top of them,
 /// which joins the sum and costs the same.
 const WIDE_NODES: usize = 64;
-const WIDE_PROVIDERS: usize = 1;
 
 #[test]
 fn a_65_key_attestation_stays_inside_the_compute_budget() {
@@ -57,21 +56,20 @@ fn a_65_key_attestation_stays_inside_the_compute_budget() {
         .redundancy_buffer(REDUNDANCY_BUFFER)
         .start();
     p.register_nodes("limits-wide-coalition", WIDE_NODES);
-    let providers = p.add_active_providers("limits-wide-providers", WIDE_PROVIDERS);
+    let provider = p.register_providers("limits-wide-providers", 1)[0];
     let submitter = p.env.keypair();
     // The provider is the last signer of the quorum: all 64 nodes sit at the top of the credit
     // bound `quorum - 1 + buffer`.
-    let quorum = (WIDE_NODES + WIDE_PROVIDERS - REDUNDANCY_BUFFER as usize) as u8;
-    // Activating the providers waited out their delay, so the round is stamped at the clock now.
-    let duty = Duty::new(p.current_version(), quorum).at_secs(p.env.unix_timestamp() as u64);
+    let quorum = (WIDE_NODES + 1 - REDUNDANCY_BUFFER as usize) as u8;
+    let duty = p.live_duty(quorum);
     let nodes: Vec<usize> = (0..WIDE_NODES).collect();
-    let signed = p.sign_duty_with_providers(duty, &nodes, &providers);
-    assert_eq!(signed.signer_pdas.len(), WIDE_NODES + WIDE_PROVIDERS);
+    let signed = p.sign_duty_with_provider(duty, &nodes, provider);
+    assert_eq!(signed.signer_pdas.len(), WIDE_NODES);
 
     let ix = p.submit_attestation_ix(&submitter.pubkey(), &signed);
     let meta = p.env.send_ok(&[ix], &[&submitter]);
     println!(
-        "ATTESTATION_CU nodes={WIDE_NODES} providers={WIDE_PROVIDERS} cu={}",
+        "ATTESTATION_CU nodes={WIDE_NODES} providers=1 cu={}",
         meta.compute_units_consumed
     );
     assert!(meta.compute_units_consumed < MAX_COMPUTE_UNITS);

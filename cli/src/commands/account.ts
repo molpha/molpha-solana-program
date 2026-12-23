@@ -1,12 +1,7 @@
-import { PublicKey } from "@solana/web3.js";
 import { Command } from "commander";
 import { accountJson, fetchAccountOrNull } from "../lib/accounts";
 import { getCliContext } from "../lib/client";
 import { fetchRegistry } from "../lib/registry";
-import {
-  PROVIDER_BIT_BASE,
-  RegistryMemberLike,
-} from "../lib/signing/attestation";
 import {
   findDelegatePda,
   findEpochPda,
@@ -15,6 +10,7 @@ import {
   findMemberPda,
   findPlanPda,
   findProtocolConfigPda,
+  findProviderKeyPda,
   findPunishmentCasePda,
   findRegistryPda,
   findRegistryStatePda,
@@ -87,25 +83,21 @@ export function registerAccountCommands(program: Command): void {
             "version",
           ),
         )[0].toBase58();
-      // The IDL describes a registry's header; its members are the rest of the account.
+      // The IDL describes a registry's header; its nodes are the rest of the account.
       const pubkey = parsePublicKey(address);
       const registry = await fetchRegistry(ctx.program, pubkey);
       if (!registry)
         throw new Error(`registry not found at ${pubkey.toBase58()}`);
-      const { members, providers, ...header } = registry;
-      // `bit` is the signer bit: node slot i is bit i, provider slot p is bit 64 + p.
-      const record = (member: RegistryMemberLike, bit: number) => ({
-        bit,
-        node: new PublicKey(Uint8Array.from(member.node)).toBase58(),
-        x: `0x${Buffer.from(Uint8Array.from(member.x)).toString("hex")}`,
-        y: `0x${Buffer.from(Uint8Array.from(member.y)).toString("hex")}`,
-      });
+      const { nodes, ...header } = registry;
+      // Node slot i signs at bit i.
       writeJson({
         ...(accountJson(pubkey, header) as object),
-        members: members.map((member, slot) => record(member, slot)),
-        providers: providers.map((member, slot) =>
-          record(member, PROVIDER_BIT_BASE + slot),
-        ),
+        nodes: nodes.map(({ memberId, x, y }, bit) => ({
+          bit,
+          memberId,
+          x: `0x${Buffer.from(Uint8Array.from(x)).toString("hex")}`,
+          y: `0x${Buffer.from(Uint8Array.from(y)).toString("hex")}`,
+        })),
       });
     });
 
@@ -125,6 +117,25 @@ export function registerAccountCommands(program: Command): void {
           parseInteger(requireValue(options.id, "Missing --id"), "id"),
         )[0].toBase58();
       await printNamedAccount(command, "member", address);
+    });
+
+  account
+    .command("provider-key")
+    .description("Fetch a provider key by its id, as an attestation names it")
+    .option("--address <pubkey>", "provider key account address")
+    .option("--key-id <number>", "provider key id; ids start at 1")
+    .action(async (options, command: Command) => {
+      const ctx = await getCliContext(command);
+      const address =
+        options.address ??
+        findProviderKeyPda(
+          ctx.programId,
+          parseInteger(
+            requireValue(options.keyId, "Missing --key-id"),
+            "key id",
+          ),
+        )[0].toBase58();
+      await printNamedAccount(command, "providerKey", address);
     });
 
   account

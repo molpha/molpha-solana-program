@@ -15,7 +15,7 @@ pub enum MolphaError {
     InvalidNodeAccount,
     #[msg("the signer is not the authority of this member")]
     UnauthorizedNodeAuthority,
-    #[msg("pending_node_count >= registry.node_count or node_index_hint >= registry.node_count")]
+    #[msg("the registry has no free node slot")]
     NodeCapExceeded,
     #[msg("PoP Schnorr verification failed at registration")]
     InvalidPoP,
@@ -41,7 +41,7 @@ pub enum MolphaError {
     InvalidSignature,
     #[msg("Could not derive group bitmap")]
     GroupBitmapDerivationFailed,
-    #[msg("Signers bitmap contains out-of-range indices")]
+    #[msg("node bitmap is empty or names a slot that holds no node")]
     InvalidSignersBitmap,
     #[msg("plan exists but is_active is false")]
     PlanNotActive,
@@ -55,7 +55,7 @@ pub enum MolphaError {
     DelegateCapReached,
     #[msg("registration_salt must not be zero")]
     InvalidRegistrationSalt,
-    #[msg("popcount(signers_bitmap) < signatures_required")]
+    #[msg("the nodes and the provider that signed are fewer than signatures_required")]
     InsufficientSigners,
     #[msg("signatures_required is below protocol min_signers")]
     SignaturesBelowMinSigners,
@@ -67,12 +67,10 @@ pub enum MolphaError {
     FeedNotNewer,
     #[msg("signatures_required does not match feed.signatures_required")]
     SignaturesRequiredMismatch,
-    #[msg("Missing or mis-ordered signer slot version account")]
-    MissingSignerAccount,
     #[msg("subscription has expired")]
     SubscriptionNotActive,
 
-    #[msg("popcount(signers_bitmap) < signatures_required")]
+    #[msg("the nodes and the provider that signed are fewer than signatures_required")]
     QuorumBelowThreshold,
     #[msg("gateway is not active")]
     GatewayNotActive,
@@ -223,33 +221,25 @@ pub enum MolphaError {
     KeyRotationCooldownActive,
     #[msg("the new signing key is the node's current key")]
     KeyRotationKeyUnchanged,
-    #[msg("the next registry version is too large to allocate in one instruction; call extend_registry first")]
-    RegistryNotAllocated,
     #[msg("evidence against a superseded registry version must be filed within max_settlement_delay_seconds of its grace window ending")]
     EvidenceExpired,
     #[msg("member ids are exhausted")]
     MemberIdExhausted,
-    #[msg("provider is already in the registry")]
-    ProviderAlreadyInRegistry,
-    #[msg("all provider slots are taken")]
-    ProviderSlotsFull,
     #[msg("p2p key is not a valid ed25519 public key")]
     InvalidP2pKey,
-    #[msg("a node bitmap may not name a provider bit")]
-    ProviderBitInNodeSet,
-    #[msg("no set provider bit names the required provider")]
+    #[msg("the attestation is not signed by the required provider")]
     ProviderAbsent,
     #[msg("the member is not of the kind this needs")]
     MemberKindMismatch,
-    #[msg("a node registration needs the owner's USDC account and the node deposit vault")]
-    NodeDepositAccountsMissing,
+    #[msg("an account that only this kind of member needs is missing")]
+    MemberAccountsMissing,
     #[msg("the registry version changes nothing a mirror can follow")]
     EmptyRegistryVersion,
-    #[msg("the Molpha signer has to enter the registry first")]
+    #[msg("the Molpha signer has to come first")]
     MolphaSignerMissing,
-    #[msg("the Molpha signer is already registered; rotate its key instead")]
+    #[msg("the Molpha signer is already registered; add a key to it instead")]
     MolphaSignerAlreadyRegistered,
-    #[msg("the Molpha signer cannot leave the registry; rotate its key instead")]
+    #[msg("the Molpha signer cannot leave; replace its key instead")]
     MolphaSignerNotRemovable,
     #[msg("the admission delay is above its ceiling")]
     InvalidAdmissionDelay,
@@ -257,6 +247,20 @@ pub enum MolphaError {
     AdditionNotMature,
     #[msg("the member is not waiting to be admitted")]
     AdditionNotPending,
+    #[msg("the attestation names a provider key whose account is missing or is another key's")]
+    UnknownProviderKey,
+    #[msg("the provider key was not active yet when the round was stamped")]
+    ProviderKeyNotActive,
+    #[msg("the provider key is revoked")]
+    ProviderKeyRevoked,
+    #[msg("a provider key account was passed for an attestation no provider signed")]
+    UnexpectedProviderKey,
+    #[msg("a provider can have two active keys; revoke one first")]
+    TooManyProviderKeys,
+    #[msg("a provider's last active key cannot be revoked; add another first, or deactivate")]
+    LastProviderKey,
+    #[msg("provider key ids are exhausted")]
+    ProviderKeyIdExhausted,
 }
 
 pub(crate) fn map_attestation_err(error: AttestationError) -> anchor_lang::error::Error {
@@ -266,9 +270,6 @@ pub(crate) fn map_attestation_err(error: AttestationError) -> anchor_lang::error
         }
         AttestationError::InvalidSignature => error!(MolphaError::InvalidSignature),
         AttestationError::InsufficientSigners => error!(MolphaError::InsufficientSigners),
-        AttestationError::SignersNotSubsetOfSelection => {
-            error!(MolphaError::SignersNotSubsetOfSelection)
-        }
         AttestationError::InvalidSignersBitmap => error!(MolphaError::InvalidSignersBitmap),
         AttestationError::GroupBitmapDerivationFailed => {
             error!(MolphaError::GroupBitmapDerivationFailed)
@@ -278,17 +279,22 @@ pub(crate) fn map_attestation_err(error: AttestationError) -> anchor_lang::error
         AttestationError::InvalidCoalitionKey => error!(MolphaError::InvalidCoalitionKey),
         AttestationError::RegistryRetired => error!(MolphaError::RegistryNotActive),
         AttestationError::ProviderAbsent => error!(MolphaError::ProviderAbsent),
+        AttestationError::UnknownProviderKey => error!(MolphaError::UnknownProviderKey),
+        AttestationError::ProviderKeyNotActive => error!(MolphaError::ProviderKeyNotActive),
+        AttestationError::ProviderKeyRevoked => error!(MolphaError::ProviderKeyRevoked),
+        AttestationError::UnexpectedProviderKey => error!(MolphaError::UnexpectedProviderKey),
     }
 }
 
 pub(crate) fn map_attestation_accounts_err(error: AccountError) -> anchor_lang::error::Error {
     match error {
         AccountError::Attestation(inner) => map_attestation_err(inner),
-        AccountError::AccountBorrowFailed | AccountError::InvalidAccountOwner => {
-            error!(MolphaError::MissingSignerAccount)
-        }
         AccountError::InvalidRegistryAccount | AccountError::InvalidRegistryPda => {
             error!(MolphaError::InvalidRegistryVersion)
         }
+        // Anchor has checked the registry account, so these are about the provider key.
+        AccountError::AccountBorrowFailed
+        | AccountError::InvalidAccountOwner
+        | AccountError::InvalidProviderKeyAccount => error!(MolphaError::UnknownProviderKey),
     }
 }

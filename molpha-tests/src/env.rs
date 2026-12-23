@@ -906,35 +906,29 @@ impl TestEnv {
 ///
 /// Read from the raw account bytes, independently of the program's own types, so a layout drift
 /// shows up here. After the 8-byte discriminator: `grace_active_until` (i64), `active_from`
-/// (i64), `version` (u32), `node_count` (u8), `provider_count` (u8), `redundancy_buffer` (u8),
-/// `bump` (u8), `root` (32 bytes), `min_signatures` (u8, padded to 8), then the member table of 96-byte records `(node, x, y)`. The account holds exactly `node_count`
-/// records, which `parse` asserts for every snapshot a test reads.
+/// (i64), `version` (u32), `node_count` (u8), `redundancy_buffer` (u8), `bump` (u8),
+/// `min_signatures` (u8), `root` (32 bytes), then the node table of 68-byte records
+/// `(member id u32, x, y)`. The account holds exactly `node_count` records, which `parse` asserts
+/// for every snapshot a test reads.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RegistrySnapshot {
     pub version: u32,
     /// Node slots, holes included.
     pub node_count: u16,
-    /// Provider slots, holes included (slot 0 is reserved).
-    pub provider_count: u16,
     pub redundancy_buffer: u8,
     pub bump: u8,
     pub grace_active_until: i64,
     pub active_from: i64,
-    /// The version's root in the chain the mirrors follow; zero in the empty genesis version.
+    /// The version's root in the chain the mirrors follow; zero until a version holds a node.
     pub root: [u8; 32],
     pub min_signatures: u8,
-    /// The members by **signer bit**: node slot `i` at `nodes[i]`, provider slot `p` at
-    /// `nodes[PROVIDER_BIT_BASE + p]`. A hole, or a node bit past the node table below the
-    /// provider segment, reads `Pubkey::default()`. The account stores two compact tables; this
-    /// is them laid out by bit for assertions.
+    /// Each slot's node, as its `Member` account. A hole reads `Pubkey::default()`.
     pub nodes: Vec<Pubkey>,
-    /// Each member's signing key `(x, y)`, parallel to `nodes`.
+    /// Each node's signing key `(x, y)`, parallel to `nodes`.
     pub keys: Vec<([u8; 32], [u8; 32])>,
     /// The node table as the verifier reads it, holes included.
-    pub node_entries: Vec<molpha_verifier::NodeEntry>,
-    /// The provider table as the verifier reads it, holes included.
-    pub provider_entries: Vec<molpha_verifier::NodeEntry>,
-    /// Length of the account, which is the header plus exactly the two tables.
+    pub entries: Vec<molpha_verifier::NodeEntry>,
+    /// Length of the account, which is the header plus exactly the node table.
     pub data_len: usize,
 }
 
@@ -946,66 +940,48 @@ impl RegistrySnapshot {
             "not a Registry account"
         );
         let body = &data[8..];
-        let grace_active_until = i64::from_le_bytes(body[0..8].try_into().unwrap());
-        let active_from = i64::from_le_bytes(body[8..16].try_into().unwrap());
-        let version = u32::from_le_bytes(body[16..20].try_into().unwrap());
-        let node_count = u16::from(body[20]);
-        let provider_count = u16::from(body[21]);
-        let redundancy_buffer = body[22];
-        let bump = body[23];
-        let root = body[24..56].try_into().unwrap();
-        let min_signatures = body[56];
-        assert_eq!(body[57..64], [0; 7], "header padding");
-        let records = usize::from(node_count) + usize::from(provider_count);
+        let node_count = usize::from(body[20]);
         assert_eq!(
             data.len(),
-            molpha::state::Registry::space(records),
-            "a registry account holds exactly its two tables"
+            molpha::state::Registry::space(node_count),
+            "a registry account holds exactly its node table"
         );
-        let members = &body[64..];
-        let entry = |i: usize| molpha_verifier::NodeEntry {
-            account: members[i * 96..i * 96 + 32].try_into().unwrap(),
-            x: members[i * 96 + 32..i * 96 + 64].try_into().unwrap(),
-            y: members[i * 96 + 64..i * 96 + 96].try_into().unwrap(),
-        };
-        let node_entries: Vec<_> = (0..usize::from(node_count)).map(entry).collect();
-        let provider_entries: Vec<_> = (usize::from(node_count)..records).map(entry).collect();
-        let base = molpha_verifier::PROVIDER_BIT_BASE;
-        let by_bit: Vec<molpha_verifier::NodeEntry> = if provider_count == 0 {
-            node_entries.clone()
-        } else {
-            let mut padded = node_entries.clone();
-            padded.resize(base, molpha_verifier::NodeEntry::default());
-            padded.extend(provider_entries.iter().copied());
-            padded
-        };
+        let entries: Vec<_> = (0..node_count)
+            .map(|slot| {
+                let record = &body[56 + slot * 68..][..68];
+                molpha_verifier::NodeEntry {
+                    id: record[..4].try_into().unwrap(),
+                    x: record[4..36].try_into().unwrap(),
+                    y: record[36..].try_into().unwrap(),
+                }
+            })
+            .collect();
         Self {
-            version,
-            node_count,
-            provider_count,
-            redundancy_buffer,
-            bump,
-            grace_active_until,
-            active_from,
-            root,
-            min_signatures,
-            nodes: by_bit
+            version: u32::from_le_bytes(body[16..20].try_into().unwrap()),
+            node_count: node_count as u16,
+            redundancy_buffer: body[21],
+            bump: body[22],
+            grace_active_until: i64::from_le_bytes(body[0..8].try_into().unwrap()),
+            active_from: i64::from_le_bytes(body[8..16].try_into().unwrap()),
+            root: body[24..56].try_into().unwrap(),
+            min_signatures: body[23],
+            nodes: entries
                 .iter()
-                .map(|e| Pubkey::new_from_array(e.account))
+                .map(|entry| {
+                    if *entry == molpha_verifier::NodeEntry::default() {
+                        Pubkey::default()
+                    } else {
+                        pda::member(u32::from_le_bytes(entry.id))
+                    }
+                })
                 .collect(),
-            keys: by_bit.iter().map(|e| (e.x, e.y)).collect(),
-            node_entries,
-            provider_entries,
+            keys: entries.iter().map(|entry| (entry.x, entry.y)).collect(),
+            entries,
             data_len: data.len(),
         }
     }
 
-    /// Records the account stores: both tables.
-    pub fn records(&self) -> usize {
-        usize::from(self.node_count) + usize::from(self.provider_count)
-    }
-
-    /// Signer bit of `node`. A hole (`Pubkey::default()` in `nodes`) never matches.
+    /// Slot of `node`. A hole (`Pubkey::default()` in `nodes`) never matches.
     pub fn index_of(&self, node: &Pubkey) -> Option<u16> {
         if *node == Pubkey::default() {
             return None;
@@ -1013,42 +989,27 @@ impl RegistrySnapshot {
         self.nodes.iter().position(|n| n == node).map(|i| i as u16)
     }
 
-    /// Whether signer bit `bit` names a live member.
-    pub fn is_live(&self, bit: usize) -> bool {
+    /// Whether `slot` holds a node.
+    pub fn is_live(&self, slot: usize) -> bool {
         self.nodes
-            .get(bit)
+            .get(slot)
             .is_some_and(|node| *node != Pubkey::default())
     }
 
-    /// Signer bits of the live members, nodes then providers, ascending.
+    /// Slots of the live nodes, ascending.
     pub fn live_slots(&self) -> Vec<usize> {
         (0..self.nodes.len())
-            .filter(|bit| self.is_live(*bit))
+            .filter(|slot| self.is_live(*slot))
             .collect()
     }
 
-    /// Slots of the live nodes, ascending.
-    pub fn live_nodes(&self) -> Vec<usize> {
-        (0..usize::from(self.node_count))
-            .filter(|bit| self.is_live(*bit))
-            .collect()
-    }
-
-    /// The node table's accounts, holes included.
-    pub fn node_table(&self) -> &[Pubkey] {
-        &self.nodes[..usize::from(self.node_count)]
-    }
-
-    /// [`molpha_verifier::RegistryView`] with both tables, as selection derivation needs the node
-    /// table to skip the holes.
+    /// The table as selection derivation reads it.
     pub fn selection_view(&self) -> molpha_verifier::RegistryView<'_> {
         molpha_verifier::RegistryView {
             version: self.version,
-            node_count: self.node_count,
-            provider_count: self.provider_count,
+            node_count: self.node_count as u8,
             redundancy_buffer: self.redundancy_buffer,
-            nodes: &self.node_entries,
-            providers: &self.provider_entries,
+            nodes: &self.entries,
         }
     }
 }

@@ -22,7 +22,10 @@ pub struct Feed {
     /// Unix milliseconds. Updates are strictly ordered on it, so two rounds in one second order.
     pub timestamp: u64,
     pub signatures_required: u8,
-    pub signers_bitmap: [u8; 32],
+    /// The nodes that signed the value: bit `i` is node slot `i` of `registry_version`.
+    pub node_bitmap: u64,
+    /// The provider key that signed it too; `0` when none did.
+    pub provider_key_id: u32,
     pub registry_version: u32,
     pub bump: u8,
 }
@@ -52,7 +55,8 @@ impl Feed {
         self.timestamp = attestation.payload.timestamp;
         self.signatures_required = attestation.payload.signatures_required;
         self.registry_version = attestation.payload.registry_version;
-        self.signers_bitmap = attestation.signature.signers_bitmap;
+        self.node_bitmap = attestation.signature.node_bitmap;
+        self.provider_key_id = attestation.signature.provider_key_id;
         self.bump = bump;
         Ok(())
     }
@@ -88,7 +92,8 @@ impl Feed {
         self.value_kind = kind;
         self.timestamp = attestation.payload.timestamp;
         self.registry_version = attestation.payload.registry_version;
-        self.signers_bitmap = attestation.signature.signers_bitmap;
+        self.node_bitmap = attestation.signature.node_bitmap;
+        self.provider_key_id = attestation.signature.provider_key_id;
         Ok(())
     }
 }

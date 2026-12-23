@@ -32,7 +32,8 @@ fn fixture_ticket_attestation() -> Attestation {
         signature: SchnorrSignature {
             agg_sig_s: [0x66; 32],
             commitment: [0x77; 20],
-            signers_bitmap: [0x07; 32],
+            node_bitmap: 0x0707_0707_0707_0707,
+            provider_key_id: 5,
         },
     }
 }
@@ -117,7 +118,7 @@ fn ticket_hashes_match_golden_vectors() {
 }
 
 const TICKET_ID_GOLDEN: &str = "1e5b3087286e8207743d03b04ec310a96b8c5250c45442fa6cfd77070c9940d8";
-const TICKET_HASH_GOLDEN: &str = "a39fe3fd44902947ffc92501bf1019847a1ceda7c7e29157c8a1951676bce8d2";
+const TICKET_HASH_GOLDEN: &str = "578fa49a4c192b7225ad051b4b60309c9339a45144d20578867aeb867fa01fd5";
 /// The dispatch message embeds the program id, so its golden is taken under a fixed one: builds for
 /// other environments carry another `declare_id!`. That the message uses `molpha::ID` is checked in
 /// `ticket_hashes_match_their_documented_preimages`.
@@ -178,7 +179,8 @@ fn ticket_id_ignores_everything_but_the_round_identity() {
     let mut other_aggregate = base.clone();
     other_aggregate.payload.value = [0x43; 32];
     other_aggregate.payload.registry_version = 5;
-    other_aggregate.signature.signers_bitmap = [0x0b; 32];
+    other_aggregate.signature.node_bitmap = 0x0b0b;
+    other_aggregate.signature.provider_key_id = 0;
     other_aggregate.signature.agg_sig_s = [0x01; 32];
     assert_eq!(ticket_id(&other_aggregate.payload), id);
 
@@ -203,8 +205,11 @@ fn ticket_hash_covers_message_and_signature() {
     value.payload.value[0] ^= 1;
     assert_ne!(ticket_hash(&value), hash, "value");
     let mut bitmap = base.clone();
-    bitmap.signature.signers_bitmap[0] ^= 1;
-    assert_ne!(ticket_hash(&bitmap), hash, "signers_bitmap");
+    bitmap.signature.node_bitmap ^= 1;
+    assert_ne!(ticket_hash(&bitmap), hash, "node_bitmap");
+    let mut provider = base.clone();
+    provider.signature.provider_key_id ^= 1;
+    assert_ne!(ticket_hash(&provider), hash, "provider_key_id");
     let mut s = base.clone();
     s.signature.agg_sig_s[0] ^= 1;
     assert_ne!(ticket_hash(&s), hash, "agg_sig_s");
@@ -297,11 +302,8 @@ fn fixture_attestation(value: u8, bitmap_byte: u8) -> Attestation {
         signature: SchnorrSignature {
             agg_sig_s: [0x11; 32],
             commitment: [0x22; 20],
-            signers_bitmap: {
-                let mut bm = [0u8; 32];
-                bm[31] = bitmap_byte;
-                bm
-            },
+            node_bitmap: u64::from(bitmap_byte),
+            provider_key_id: 0,
         },
     }
 }
@@ -309,7 +311,7 @@ fn fixture_attestation(value: u8, bitmap_byte: u8) -> Attestation {
 /// One mutation per attestation field, so every evidence hash can be checked against all of them.
 type FieldMutation = (&'static str, fn(&mut Attestation));
 
-const FIELD_MUTATIONS: [FieldMutation; 8] = [
+const FIELD_MUTATIONS: [FieldMutation; 9] = [
     ("value", |a| a.payload.value[0] ^= 0xff),
     ("source_id", |a| a.payload.source_id[0] ^= 0xff),
     ("registry_version", |a| a.payload.registry_version += 1),
@@ -319,7 +321,8 @@ const FIELD_MUTATIONS: [FieldMutation; 8] = [
     ("timestamp", |a| a.payload.timestamp += 1),
     ("agg_sig_s", |a| a.signature.agg_sig_s[0] ^= 0xff),
     ("commitment", |a| a.signature.commitment[0] ^= 0xff),
-    ("signers_bitmap", |a| a.signature.signers_bitmap[0] ^= 0xff),
+    ("node_bitmap", |a| a.signature.node_bitmap ^= 0xff),
+    ("provider_key_id", |a| a.signature.provider_key_id ^= 0xff),
 ];
 
 /// Pinned so off-chain reporters can derive the `PunishmentCase` seed without the program crate.
@@ -334,7 +337,8 @@ fn attestation_hash_is_the_documented_field_concatenation() {
         a.payload.timestamp.to_be_bytes().as_slice(),
         a.signature.agg_sig_s.as_slice(),
         a.signature.commitment.as_slice(),
-        a.signature.signers_bitmap.as_slice(),
+        a.signature.node_bitmap.to_be_bytes().as_slice(),
+        a.signature.provider_key_id.to_be_bytes().as_slice(),
     ])
     .to_bytes();
     assert_eq!(attestation_hash(&a), expected);

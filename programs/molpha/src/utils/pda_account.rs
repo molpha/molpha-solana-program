@@ -69,3 +69,15 @@ pub fn create_pda<'info>(
         missing,
     )
 }
+
+/// Return to `payer` whatever `account`, owned by this program, holds above the rent of its size.
+pub fn settle_rent<'info>(account: &AccountInfo<'info>, payer: &AccountInfo<'info>) -> Result<()> {
+    let surplus = account
+        .lamports()
+        .saturating_sub(Rent::get()?.minimum_balance(account.data_len()));
+    if surplus > 0 {
+        account.sub_lamports(surplus)?;
+        payer.add_lamports(surplus)?;
+    }
+    Ok(())
+}

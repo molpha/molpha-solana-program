@@ -1,11 +1,11 @@
-//! Permissionless: put a member whose admission delay has passed into the registry.
+//! Permissionless: admit a member whose admission delay has passed.
 
 use anchor_lang::prelude::*;
 
-use super::register_node::admit_member;
+use super::register_node::{admit_member, Admission};
 use crate::{
     error::MolphaError,
-    state::{Member, MemberStatus, ProtocolConfig, Registry, RegistryState, RegistryTransition},
+    state::{Member, MemberStatus, ProtocolConfig, ProviderKey, Registry, RegistryState},
 };
 
 pub fn activate_addition(ctx: Context<ActivateAddition>) -> Result<()> {
@@ -18,22 +18,21 @@ pub fn activate_addition(ctx: Context<ActivateAddition>) -> Result<()> {
     admit_member(
         &mut accounts.member,
         &mut accounts.registry_state,
-        &RegistryTransition {
-            current: &accounts.current_registry,
-            next: &accounts.new_registry,
+        &accounts.protocol_config,
+        Admission {
             payer: &accounts.caller,
             system_program: &accounts.system_program,
-            grace_active_until: accounts.protocol_config.get_grace_active_until(now)?,
-            min_signatures: accounts.protocol_config.min_signers,
-            now,
-            bump: ctx.bumps.new_registry,
+            current_registry: accounts.current_registry.as_ref(),
+            new_registry: accounts.new_registry.as_deref().zip(ctx.bumps.new_registry),
+            provider_key: accounts.provider_key.as_deref().zip(ctx.bumps.provider_key),
         },
+        now,
     )
 }
 
 #[derive(Accounts)]
 pub struct ActivateAddition<'info> {
-    /// Pays for the new registry version.
+    /// Pays for the new registry version, or for the `ProviderKey`.
     #[account(mut)]
     pub caller: Signer<'info>,
 
@@ -50,21 +49,31 @@ pub struct ActivateAddition<'info> {
     )]
     pub registry_state: Box<Account<'info, RegistryState>>,
 
+    /// The current registry version. For a node; omit it for the other kinds.
     #[account(
         mut,
         seeds = [Registry::SEED_PREFIX, registry_state.current_version.to_le_bytes().as_ref()],
         bump = current_registry.load()?.bump,
     )]
-    pub current_registry: AccountLoader<'info, Registry>,
+    pub current_registry: Option<AccountLoader<'info, Registry>>,
 
-    /// CHECK: the next registry version's PDA. The handler creates it, or takes over one that
-    /// `extend_registry` allocated, and writes the snapshot.
+    /// CHECK: the next registry version's PDA, created and written by the handler.
+    /// For a node; omit it for the other kinds.
     #[account(
         mut,
         seeds = [Registry::SEED_PREFIX, registry_state.next_version.to_le_bytes().as_ref()],
         bump,
     )]
-    pub new_registry: UncheckedAccount<'info>,
+    pub new_registry: Option<UncheckedAccount<'info>>,
+
+    /// CHECK: the `ProviderKey` PDA of the next provider key id, created and written by the handler.
+    /// For a provider or the Molpha signer; omit it for a node.
+    #[account(
+        mut,
+        seeds = [ProviderKey::SEED_PREFIX, registry_state.next_provider_key_id.to_le_bytes().as_ref()],
+        bump,
+    )]
+    pub provider_key: Option<UncheckedAccount<'info>>,
 
     /// The waiting member.
     #[account(

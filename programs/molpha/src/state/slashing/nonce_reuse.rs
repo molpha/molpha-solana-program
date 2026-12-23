@@ -55,18 +55,17 @@ impl Evidence for NonceReuseEvidence {
 
         let node_index =
             usize::try_from(self.node_index).map_err(|_| error!(MolphaError::InvalidNodeIndex))?;
-        // A node index only: nothing slashes a provider.
         require!(node_index < NODE_SLOTS, MolphaError::InvalidNodeIndex);
-        let mut guilty_bitmap = Bitmap::new();
+        let mut guilty_bitmap = Bitmap::EMPTY;
         guilty_bitmap.set_bit(node_index);
 
         require!(ctx.remaining.len() == 1, MolphaError::InvalidNodeAccount);
         // The key the node signed with is the one the snapshot recorded, which a later rotation
         // may have replaced in the node's own account.
-        let member = RegistryRef::load(ctx.evidence_registry.as_ref())?.member(node_index)?;
+        let registered = RegistryRef::load(ctx.evidence_registry.as_ref())?.node(node_index)?;
         let node: Account<Member> = Account::try_from(&ctx.remaining[0])?;
         require!(
-            node.key() == Pubkey::new_from_array(member.node),
+            node.id == registered.member_id(),
             MolphaError::InvalidNodeAccount
         );
 
@@ -86,7 +85,7 @@ impl Evidence for NonceReuseEvidence {
         );
         // A coalition of one: the node's stored key is its own affine sum, so passing it skips
         // the verifier's field inversion without any reporter-supplied input.
-        let node_key = member.xy();
+        let node_key = registered.xy();
         require!(
             molpha_verifier::verify_aggregate_over_hash_with_coalition_key(
                 &self.batch_sig_s,

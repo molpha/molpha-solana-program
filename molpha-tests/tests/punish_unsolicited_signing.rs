@@ -25,7 +25,7 @@ struct Case {
 }
 
 fn duty() -> Duty {
-    Duty::new(NODE_COUNT as u32 + 1, SIGS)
+    Duty::new(NODE_COUNT as u32, SIGS)
 }
 
 /// An attestation from three selected nodes plus one that was never asked.
@@ -73,7 +73,7 @@ fn a_proven_unsolicited_signer_is_slashed_tombstoned_and_evicted_alone() {
         .iter()
         .map(|b| pda_for_bit(&case, *b))
         .collect();
-    let honest_cosigners: Vec<Pubkey> = crypto::bitmap_bits(&case.signed.signers_bitmap)
+    let honest_cosigners: Vec<Pubkey> = crypto::bitmap_bits(case.signed.node_bitmap)
         .into_iter()
         .filter(|bit| !case.intruders.contains(bit))
         .map(|bit| pda_for_bit(&case, bit))
@@ -106,7 +106,7 @@ fn a_proven_unsolicited_signer_is_slashed_tombstoned_and_evicted_alone() {
     }
 
     let after = case.p.env.registry(new_version);
-    assert_eq!(after.live_nodes().len(), NODE_COUNT - guilty.len());
+    assert_eq!(after.live_slots().len(), NODE_COUNT - guilty.len());
     for node in &guilty {
         assert!(!after.nodes.contains(node));
     }
@@ -283,7 +283,7 @@ fn two_intruders_in_one_attestation_are_both_punished() {
     // A wider registry so the duty leaves two nodes unselected.
     p.register_nodes("unsolicited-two", 10);
     let reporter = p.reporter();
-    let duty = Duty::new(10, SIGS);
+    let duty = Duty::new(9, SIGS);
     let selection = p.selection_bits(&duty);
     let intruders: Vec<usize> = (0..10).filter(|b| !selection.contains(b)).take(2).collect();
     assert_eq!(intruders.len(), 2);

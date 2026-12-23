@@ -1371,12 +1371,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "877a4ace8713b0bcf2a4e7eec82529c029f1d0619886d18145fea96c3ffe5c0f"
 
 [[package]]
-name = "ethnum"
-version = "1.5.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "40404c3f5f511ec4da6fe866ddf6a717c309fdbb69fbbad7b0f3edab8f2e835f"
-
-[[package]]
 name = "feature-probe"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2006,11 +2000,10 @@ dependencies = [
 [[package]]
 name = "molpha-verifier"
 version = "0.4.0"
-source = "git+https://github.com/Molpha/molpha-verifier?rev=9ccf1d18745e98edb3f137ac7ea82267dddc94eb#9ccf1d18745e98edb3f137ac7ea82267dddc94eb"
+source = "git+https://github.com/Molpha/molpha-verifier?rev=2b613265529444961c1991768bd03c78a3454b27#2b613265529444961c1991768bd03c78a3454b27"
 dependencies = [
  "anchor-lang",
  "borsh",
- "ethnum",
  "libsecp256k1",
  "solana-account-info",
  "solana-keccak-hasher",

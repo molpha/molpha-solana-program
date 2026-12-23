@@ -9,7 +9,7 @@ use molpha::state::{
 use molpha_tests::crypto;
 use molpha_tests::env::{assert_anchor_error, assert_molpha_error, events, only_event};
 use molpha_tests::pda;
-use molpha_tests::scenario::{intersect_bitmap, Duty, Protocol, SignedAttestation};
+use molpha_tests::scenario::{Duty, Protocol, SignedAttestation};
 use solana_keypair::Keypair;
 use solana_signer::Signer;
 
@@ -26,11 +26,11 @@ struct Case {
 }
 
 fn duty_a() -> Duty {
-    Duty::new(NODE_COUNT as u32 + 1, SIGS).source_id([0x11; 32])
+    Duty::new(NODE_COUNT as u32, SIGS).source_id([0x11; 32])
 }
 
 fn duty_b() -> Duty {
-    Duty::new(NODE_COUNT as u32 + 1, SIGS)
+    Duty::new(NODE_COUNT as u32, SIGS)
         .source_id([0x22; 32])
         .value([0xbb; 32])
 }
@@ -84,10 +84,10 @@ fn args_for(_case: &Case, a: &SignedAttestation, b: &SignedAttestation) -> Commi
 fn a_proven_commitment_reuse_halves_the_stake_tombstones_and_evicts_the_intersection() {
     let mut case = case();
     let args = args_for(&case, &case.a, &case.b);
-    let guilty_bitmap = intersect_bitmap(&case.a.signers_bitmap, &case.b.signers_bitmap);
+    let guilty_bitmap = case.a.node_bitmap & case.b.node_bitmap;
     let guilty = case
         .p
-        .node_pdas_for_bitmap(case.a.duty.registry_version, &guilty_bitmap);
+        .node_pdas_for_bitmap(case.a.duty.registry_version, guilty_bitmap);
     assert_eq!(guilty.len(), SIGS as usize);
 
     let locked_each = case.p.args.minimum_node_deposit;
@@ -132,7 +132,7 @@ fn a_proven_commitment_reuse_halves_the_stake_tombstones_and_evicts_the_intersec
     }
 
     let after = case.p.env.registry(new_version);
-    assert_eq!(after.live_nodes().len(), NODE_COUNT - guilty.len());
+    assert_eq!(after.live_slots().len(), NODE_COUNT - guilty.len());
     for node in &guilty {
         assert!(!after.nodes.contains(node));
     }
@@ -270,7 +270,7 @@ fn the_same_duty_with_the_same_value_but_different_coalitions_is_commitment_reus
         b: b.clone(),
     };
     let args = args_for(&case, &a, &b);
-    let expected_guilty = intersect_bitmap(&a.signers_bitmap, &b.signers_bitmap);
+    let expected_guilty = a.node_bitmap & b.node_bitmap;
 
     let mut case = case;
     let reporter = case.reporter.insecure_clone();
@@ -431,10 +431,10 @@ fn the_same_evidence_cannot_be_filed_twice_with_the_pairs_swapped() {
 fn a_second_filing_does_not_compound_the_slash_on_an_already_tombstoned_node() {
     let mut case = case();
     let reporter = case.reporter.insecure_clone();
-    let guilty_bitmap = intersect_bitmap(&case.a.signers_bitmap, &case.b.signers_bitmap);
+    let guilty_bitmap = case.a.node_bitmap & case.b.node_bitmap;
     let guilty = case
         .p
-        .node_pdas_for_bitmap(case.a.duty.registry_version, &guilty_bitmap);
+        .node_pdas_for_bitmap(case.a.duty.registry_version, guilty_bitmap);
 
     let args = args_for(&case, &case.a, &case.b);
     let ix = case.p.slash_commitment_reuse_ix(&reporter.pubkey(), args);
@@ -446,7 +446,7 @@ fn a_second_filing_does_not_compound_the_slash_on_an_already_tombstoned_node() {
 
     // A second, genuinely distinct nonce-reuse case over the same (now tombstoned) coalition.
     // Walk timestamps until both duties select every member of that coalition.
-    let bits = crypto::bitmap_bits(&guilty_bitmap);
+    let bits = crypto::bitmap_bits(guilty_bitmap);
     let (a_duty, b_duty) = (1u64..256)
         .map(|offset| {
             (

@@ -1,17 +1,17 @@
 //! Permissionless: submit a sampled round as participation evidence for its epoch.
 
 use anchor_lang::prelude::*;
-use molpha_verifier::{selection::attestation_selection, Attestation, Bitmap, CoalitionKey};
+use molpha_verifier::{Attestation, Bitmap, CoalitionKey};
 
 use crate::{
-    error::{map_attestation_err, MolphaError},
+    error::MolphaError,
     events::{TicketRosterOverflow, TicketSubmitted},
     state::{
         dispatch_message, ticket_hash, ticket_id, EpochState, Gateway, GatewayStatus,
         ProtocolConfig, Registry, RegistryRef, TicketMarker, MAX_TICKETS_PER_EPOCH,
     },
     utils::{
-        attestation::{require_registry_active_at, verify_attestation_core},
+        attestation::{committee, require_registry_active_at, verify_attestation_core},
         verify_ed25519_signature, MAX_FUTURE_DRIFT_SECONDS,
     },
 };
@@ -19,7 +19,8 @@ use crate::{
 /// A round is a ticket when `ticket_hash` falls under the epoch's pinned threshold. The ticket
 /// must carry the gateway's dispatch signature (Ed25519 instruction immediately before this one),
 /// which binds it to a round a registered gateway admitted. Its full selection is re-derived and
-/// added to the epoch counters. Signer keys come from the round's registry snapshot.
+/// added to the epoch counters. Node keys come from the round's registry snapshot, a provider's from
+/// `provider_key`.
 ///
 /// - `epoch_index`: the epoch whose window contains `attestation.payload.timestamp`
 ///   (unix milliseconds; the epoch window, drift bound and registry activity are in seconds).
@@ -36,7 +37,6 @@ pub fn submit_ticket(
     let payload = &attestation.payload;
     // Unix milliseconds. Selection and the signed message read it as is; every comparison
     // with a clock, an epoch window or a registry activation time uses its whole seconds.
-    let timestamp = payload.timestamp;
     let timestamp_secs = payload.timestamp_secs();
     let now = Clock::get()?.unix_timestamp;
 
@@ -83,14 +83,15 @@ pub fn submit_ticket(
         MolphaError::DispatchSigInvalid
     );
 
-    // Signer keys come from the registry version; a caller still passing signer accounts is
-    // building for the previous interface.
+    // Node keys come from the registry version; a caller still passing signer accounts is
+    // building for an earlier interface.
     require!(
         ctx.remaining_accounts.is_empty(),
         MolphaError::UnexpectedSignerAccounts
     );
     verify_attestation_core(
         &ctx.accounts.registry,
+        ctx.accounts.provider_key.as_deref(),
         redundancy_buffer,
         min_signers,
         &attestation,
@@ -98,21 +99,9 @@ pub fn submit_ticket(
     )?;
 
     let registry = RegistryRef::load(ctx.accounts.registry.as_ref())?;
-    // A provider round is drawn by its node quorum (`signatures_required - 1`), not the wire
-    // threshold: the two draws are not nested.
-    let all_signers = Bitmap::load(&attestation.signature.signers_bitmap);
-    let selection = attestation_selection(
-        &payload.source_id,
-        timestamp,
-        payload.signatures_required,
-        &all_signers,
-        &registry.view(),
-    )
-    .map_err(map_attestation_err)?;
-    // Provider bits are not committee members: they are neither policed against the selection nor
-    // credited.
-    let signers = all_signers.node_bits();
-    // Verification accepts any quorum of members, so tickets police the committee themselves:
+    let selection = committee(&attestation, &registry)?;
+    let signers = Bitmap::new(attestation.signature.node_bitmap);
+    // Verification accepts any quorum of live nodes, so tickets police the committee themselves:
     // activity is counted against the selection, and a signer outside it must not pass.
     require!(
         signers.is_subset(&selection),
@@ -120,7 +109,7 @@ pub fn submit_ticket(
     );
 
     let mut epoch = ctx.accounts.epoch_state.load_mut()?;
-    let uncounted = epoch.record_ticket(&registry, selection, &signers, &roster_slots)?;
+    let uncounted = epoch.record_ticket(&registry, selection, signers, &roster_slots)?;
     epoch.tickets += 1;
 
     let id = ticket_id(payload);
@@ -135,7 +124,8 @@ pub fn submit_ticket(
         gateway: ctx.accounts.gateway.key(),
         submitter: marker.submitter,
         registry_version: payload.registry_version,
-        signers_bitmap: attestation.signature.signers_bitmap,
+        node_bitmap: attestation.signature.node_bitmap,
+        provider_key_id: attestation.signature.provider_key_id,
     });
     if uncounted > 0 {
         emit!(TicketRosterOverflow {
@@ -162,6 +152,10 @@ pub struct SubmitTicket<'info> {
         bump = registry.load()?.bump,
     )]
     pub registry: AccountLoader<'info, Registry>,
+
+    /// CHECK: the `ProviderKey` the attestation names, omitted when it names none. The verifier
+    /// checks the owner, the type and the key id inside.
+    pub provider_key: Option<UncheckedAccount<'info>>,
 
     #[account(
         mut,

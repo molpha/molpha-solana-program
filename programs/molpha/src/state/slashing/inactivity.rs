@@ -38,9 +38,9 @@ impl Evidence for InactivityEvidence {
         require!(node_index < NODE_SLOTS, MolphaError::InvalidNodeIndex);
 
         let node: Account<Member> = Account::try_from(&ctx.remaining[0])?;
-        require_keys_eq!(
-            node.key(),
-            RegistryRef::load(ctx.evidence_registry.as_ref())?.node(node_index)?,
+        let registered = RegistryRef::load(ctx.evidence_registry.as_ref())?.node(node_index)?;
+        require!(
+            node.id == registered.member_id(),
             MolphaError::InvalidNodeAccount
         );
         require!(
@@ -55,9 +55,8 @@ impl Evidence for InactivityEvidence {
             MolphaError::EpochNotFinalized
         );
         let slot = usize::from(self.roster_slot);
-        require_keys_eq!(
-            node.key(),
-            epoch.roster_key(slot)?,
+        require!(
+            node.id == epoch.roster_id(slot)?,
             MolphaError::InvalidNodeAccount
         );
         // A freeze that overlapped this epoch already covers the outage it caused.
@@ -70,7 +69,7 @@ impl Evidence for InactivityEvidence {
             MolphaError::AvailabilityAboveFloor
         );
 
-        let mut guilty_bitmap = Bitmap::new();
+        let mut guilty_bitmap = Bitmap::EMPTY;
         guilty_bitmap.set_bit(node_index);
         Ok(guilty_bitmap)
     }

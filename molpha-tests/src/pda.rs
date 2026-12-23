@@ -7,7 +7,7 @@ use anchor_lang::prelude::Pubkey;
 use anchor_lang::solana_program::bpf_loader_upgradeable;
 use molpha::state::{
     Delegate, EpochState, Feed, Gateway, KeyXClaim, Member, Plan, PlanType, ProtocolConfig,
-    PunishmentCase, Registry, RegistryState, Subscription, TicketMarker,
+    ProviderKey, PunishmentCase, Registry, RegistryState, Subscription, TicketMarker,
 };
 
 pub const ASSOCIATED_TOKEN_PROGRAM_ID: Pubkey =
@@ -43,6 +43,11 @@ pub fn registry(version: u32) -> Pubkey {
 /// A member of any kind, by id.
 pub fn member(id: u32) -> Pubkey {
     pda(&[Member::SEED_PREFIX, &id.to_le_bytes()])
+}
+
+/// A key of a provider or the Molpha signer, by key id.
+pub fn provider_key(key_id: u32) -> Pubkey {
+    pda(&[ProviderKey::SEED_PREFIX, &key_id.to_le_bytes()])
 }
 
 /// The claim on a signing key's x coordinate (a node's or a provider's).

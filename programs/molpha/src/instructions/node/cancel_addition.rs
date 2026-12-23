@@ -8,8 +8,8 @@ use crate::{
     state::{Member, MemberKind, MemberStatus, ProtocolConfig},
 };
 
-/// By the protocol authority or the member's own. No registry version: the member was never in
-/// one. A node never signed anything, so its deposit can be withdrawn without a cooldown. As when
+/// By the protocol authority or the member's own. Nothing is published: its key was never
+/// admitted. A node never signed anything, so its deposit can be withdrawn without a cooldown. As when
 /// a member leaves, its account and its key claim stay, so the key cannot be registered again.
 pub fn cancel_addition(ctx: Context<CancelAddition>) -> Result<()> {
     let clock = Clock::get()?;
@@ -19,7 +19,7 @@ pub fn cancel_addition(ctx: Context<CancelAddition>) -> Result<()> {
         caller == member.authority || caller == ctx.accounts.protocol_config.authority,
         MolphaError::UnauthorizedNodeAuthority
     );
-    // Nothing can register in its place, and nothing can enter the registry before it.
+    // Nothing can register in its place, and no provider can be admitted before it.
     require!(
         member.kind != MemberKind::MolphaSigner,
         MolphaError::MolphaSignerNotRemovable

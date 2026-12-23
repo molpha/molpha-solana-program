@@ -6,8 +6,9 @@ const { BN } = require("@coral-xyz/anchor");
 const {
   buildAttestation,
   rawValueArg,
-  buildBitmapFromFlag,
+  parseNodeBitmap,
 } = require("../dist/lib/signing/attestation");
+const { normalizeForJson } = require("../dist/lib/utils");
 const { buildCorpus, integer } = require("./lib/security-vectors.cjs");
 
 test("CLI encoders and signatures reproduce the corpus executed by Rust/SBF", () => {
@@ -36,7 +37,7 @@ test("BN timestamps retain every bit around 2^53 and u64 max", () => {
       registryVersion: 0xffffffff,
       signaturesRequired: 3,
       timestamp: new BN(value),
-      signersBitmap: new Uint8Array(32),
+      nodeBitmap: 0n,
     });
     assert.equal(args.payload.timestamp.toString(), value);
     assert.equal(
@@ -48,14 +49,33 @@ test("BN timestamps retain every bit around 2^53 and u64 max", () => {
   }
 });
 
-test("raw values and full-width bitmap parsing preserve exact boundaries", () => {
+test("raw values and node bitmaps preserve exact boundaries", () => {
   assert.equal(rawValueArg(undefined), null);
   assert.equal(rawValueArg(new Uint8Array(0)).length, 0);
   assert.equal(rawValueArg(new Uint8Array(256)).length, 256);
   assert.throws(() => rawValueArg(new Uint8Array(257)), /256/);
-  for (const bit of [0, 63, 64, 65, 255]) {
-    const value = (1n << BigInt(bit)).toString(16).padStart(64, "0");
-    const parsed = buildBitmapFromFlag(`0x${value}`);
-    assert.equal(Buffer.from(parsed).toString("hex"), value);
+  for (const bit of [0, 31, 32, 53, 63]) {
+    const bitmap = 1n << BigInt(bit);
+    for (const written of [
+      bitmap,
+      `0x${bitmap.toString(16)}`,
+      bitmap.toString(),
+      new BN(bitmap.toString()),
+    ])
+      assert.equal(parseNodeBitmap(written), bitmap);
+    // Printed in decimal and read back, as `attestation sign` and `submit --args` do.
+    const args = buildAttestation({
+      value: new Uint8Array(32),
+      sourceId: new Uint8Array(32),
+      registryVersion: 1,
+      signaturesRequired: 3,
+      timestamp: 1,
+      nodeBitmap: bitmap,
+    });
+    const printed = normalizeForJson(args.signature.nodeBitmap);
+    assert.equal(parseNodeBitmap(printed), bitmap);
+    assert.equal(args.signature.providerKeyId, 0);
   }
+  for (const bad of [1n << 64n, -1, "0xzz", undefined])
+    assert.throws(() => parseNodeBitmap(bad), /node bitmap/);
 });

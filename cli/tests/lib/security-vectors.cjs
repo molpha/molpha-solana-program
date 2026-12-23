@@ -31,7 +31,8 @@ function wire(attestation, raw, coalition) {
     integer(p.timestamp.toString(), 8),
     Buffer.from(s.aggSigS),
     Buffer.from(s.commitment),
-    Buffer.from(s.signersBitmap),
+    integer(s.nodeBitmap.toString(), 8),
+    integer(s.providerKeyId, 4),
     raw === null
       ? Buffer.from([0])
       : Buffer.concat([Buffer.from([1]), integer(raw.length, 4), raw]),
@@ -40,85 +41,110 @@ function wire(attestation, raw, coalition) {
   ]);
 }
 
-function exactHash(p, bitmap) {
+function exactHash(p, bitmap, providerKeyId) {
   return Buffer.from(
     keccak_256(
       Buffer.concat([
-        Buffer.from(keccak_256(Buffer.from("MOLPHA_MESSAGE_V1"))),
+        Buffer.from(keccak_256(Buffer.from("MOLPHA_MESSAGE_V2"))),
         Buffer.from(p.value),
         Buffer.from(p.sourceId),
         Buffer.from(integer(p.registryVersion, 4)).reverse(),
         integer(p.signaturesRequired, 1),
         Buffer.from(integer(p.timestamp.toString(), 8)).reverse(),
-        bitmap,
+        Buffer.from(integer(bitmap, 8)).reverse(),
+        Buffer.from(integer(providerKeyId, 4)).reverse(),
       ]),
     ),
   );
 }
 
+// The Molpha signer holds key 1, and the one provider the Rust side registers, with scalar 5, key 2.
+const PROVIDER_KEY_ID = 2;
+const PROVIDER_SCALAR = 5n;
+
 function buildCorpus() {
   const specs = [
-    ["nodes", "1700200000000", [0, 1, 2], null],
-    ["provider", "1700200000001", [0, 1, 65], null],
-    ["empty-preimage", "1700200000002", [0, 1, 2], Buffer.alloc(0)],
-    ["32-byte-preimage", "1700200000003", [0, 1, 2], Buffer.alloc(32, 41)],
-    ["256-byte-preimage", "1700200000004", [0, 1, 65], Buffer.alloc(256, 42)],
-    ["safe-integer-max", "9007199254740991", [0, 1, 2], null],
-    ["two-to-53", "9007199254740992", [0, 1, 2], null],
-    ["bn-above-safe-integer", "9007199254740993", [0, 1, 65], null],
-    ["u64-max", "18446744073709551615", [0, 1, 2], null],
+    ["nodes", "1700200000000", [0, 1, 2], 0, null],
+    ["provider", "1700200000001", [0, 1], PROVIDER_KEY_ID, null],
+    ["empty-preimage", "1700200000002", [0, 1, 2], 0, Buffer.alloc(0)],
+    ["32-byte-preimage", "1700200000003", [0, 1, 2], 0, Buffer.alloc(32, 41)],
+    [
+      "256-byte-preimage",
+      "1700200000004",
+      [0, 1],
+      PROVIDER_KEY_ID,
+      Buffer.alloc(256, 42),
+    ],
+    ["safe-integer-max", "9007199254740991", [0, 1, 2], 0, null],
+    ["two-to-53", "9007199254740992", [0, 1, 2], 0, null],
+    [
+      "bn-above-safe-integer",
+      "9007199254740993",
+      [0, 1],
+      PROVIDER_KEY_ID,
+      null,
+    ],
+    ["u64-max", "18446744073709551615", [0, 1, 2], 0, null],
   ];
-  const cases = specs.map(([name, timestamp, bits, raw], index) => {
-    const bitmap = Buffer.alloc(32);
-    for (const bit of bits) bitmap[31 - (bit >> 3)] |= 1 << (bit & 7);
-    const value =
-      raw === null ? Buffer.alloc(32, index + 1) : Buffer.from(keccak_256(raw));
-    const fields = {
-      value,
-      sourceId: Buffer.from(keccak_256(Buffer.from(`security-vector:${name}`))),
-      registryVersion: 6,
-      signaturesRequired: 3,
-      timestamp: new BN(timestamp),
-      signersBitmap: bitmap,
-    };
-    const unsigned = buildAttestation(fields);
-    const hash = exactHash(unsigned.payload, bitmap);
-    let secret = 0n;
-    for (const bit of bits)
-      secret = (secret + BigInt(bit === 65 ? 5 : bit + 1)) % CURVE.n;
-    const point = Point.BASE.multiply(secret);
-    const signature = schnorrSignForVerifier({
-      coalitionPubkeyCompressed: point.toRawBytes(true),
-      messageHash: hash,
-      coalitionPrivkey: secret,
-      nonce: etc.numberToBytesBE(BigInt(index + 101)),
-    });
-    const attestation = buildAttestation({
-      ...fields,
-      aggSigS: signature.s,
-      commitment: signature.commitment,
-    });
-    const affine = point.toAffine();
-    const coalition = {
-      x: etc.numberToBytesBE(affine.x),
-      y: etc.numberToBytesBE(affine.y),
-    };
-    if (BigInt(timestamp) <= BigInt(Number.MAX_SAFE_INTEGER)) {
-      const clientHash = computeMessageHash({
-        ...fields,
-        timestamp: Number(timestamp),
+  const cases = specs.map(
+    ([name, timestamp, slots, providerKeyId, raw], index) => {
+      const nodeBitmap = slots.reduce(
+        (acc, slot) => acc | (1n << BigInt(slot)),
+        0n,
+      );
+      const value =
+        raw === null
+          ? Buffer.alloc(32, index + 1)
+          : Buffer.from(keccak_256(raw));
+      const fields = {
+        value,
+        sourceId: Buffer.from(
+          keccak_256(Buffer.from(`security-vector:${name}`)),
+        ),
+        registryVersion: 4,
+        signaturesRequired: 3,
+        timestamp: new BN(timestamp),
+        nodeBitmap,
+        providerKeyId,
+      };
+      const unsigned = buildAttestation(fields);
+      const hash = exactHash(unsigned.payload, nodeBitmap, providerKeyId);
+      let secret = providerKeyId === 0 ? 0n : PROVIDER_SCALAR;
+      for (const slot of slots) secret = (secret + BigInt(slot + 1)) % CURVE.n;
+      const point = Point.BASE.multiply(secret);
+      const signature = schnorrSignForVerifier({
+        coalitionPubkeyCompressed: point.toRawBytes(true),
+        messageHash: hash,
+        coalitionPrivkey: secret,
+        nonce: etc.numberToBytesBE(BigInt(index + 101)),
       });
-      if (!hash.equals(Buffer.from(clientHash)))
-        throw new Error("number API differs from exact hash");
-    }
-    return {
-      name,
-      timestamp,
-      message_hash: hash.toString("hex"),
-      args_hex: wire(attestation, raw, coalition).toString("hex"),
-      outcome: "ok",
-    };
-  });
+      const attestation = buildAttestation({
+        ...fields,
+        aggSigS: signature.s,
+        commitment: signature.commitment,
+      });
+      const affine = point.toAffine();
+      const coalition = {
+        x: etc.numberToBytesBE(affine.x),
+        y: etc.numberToBytesBE(affine.y),
+      };
+      if (BigInt(timestamp) <= BigInt(Number.MAX_SAFE_INTEGER)) {
+        const clientHash = computeMessageHash({
+          ...fields,
+          timestamp: Number(timestamp),
+        });
+        if (!hash.equals(Buffer.from(clientHash)))
+          throw new Error("number API differs from exact hash");
+      }
+      return {
+        name,
+        timestamp,
+        message_hash: hash.toString("hex"),
+        args_hex: wire(attestation, raw, coalition).toString("hex"),
+        outcome: "ok",
+      };
+    },
+  );
   const tampered = {
     ...cases[0],
     name: "tampered-value",

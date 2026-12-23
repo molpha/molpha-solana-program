@@ -31,6 +31,10 @@ pub fn slash_offence<'info>(
     let guilty_bitmap = offence.validate(&EvidenceAccounts {
         remaining: ctx.remaining_accounts,
         evidence_registry: &ctx.accounts.evidence_registry,
+        provider_keys: [
+            ctx.accounts.provider_key_a.as_deref(),
+            ctx.accounts.provider_key_b.as_deref(),
+        ],
         protocol_config: &ctx.accounts.protocol_config,
         current_registry_version: ctx.accounts.registry_state.current_version,
     })?;
@@ -67,15 +71,14 @@ pub fn slash_offence<'info>(
         &batch.victims,
     )?;
 
-    if let Some(node_count) = published {
+    if published {
         let registry = RegistryRef::load(&ctx.accounts.new_registry)?;
         emit!(RegistryUpdated {
             new_version: ctx.accounts.registry_state.current_version,
-            node_count: u16::from(node_count),
+            node_count: u16::from(registry.node_count),
             redundancy_buffer: registry.redundancy_buffer,
             reason: RegistryVersionReason::NodePunished,
             updated_at: clock.unix_timestamp,
-            provider_count: u16::from(registry.provider_count),
         });
     }
 
@@ -144,7 +147,7 @@ pub fn slash_offence<'info>(
         &offence,
         evidence_hash,
         reporter,
-        guilty_bitmap.to_bytes(),
+        guilty_bitmap.bits(),
         guilty_bitmap.popcount() as u16,
         slashed_total,
         bounty,
@@ -154,7 +157,7 @@ pub fn slash_offence<'info>(
 
     emit!(OffenceProven {
         offence: offence.kind(),
-        guilty_bitmap: guilty_bitmap.to_bytes(),
+        guilty_bitmap: guilty_bitmap.bits(),
         evidence_hash,
         reporter,
         slashed_total,
@@ -201,6 +204,13 @@ pub struct SlashOffence<'info> {
     )]
     pub evidence_registry: AccountLoader<'info, Registry>,
 
+    /// CHECK: the `ProviderKey` the evidence's first attestation names, omitted when it names none.
+    /// The verifier checks the owner, the type and the key id inside.
+    pub provider_key_a: Option<UncheckedAccount<'info>>,
+
+    /// CHECK: the same, for the evidence's second attestation.
+    pub provider_key_b: Option<UncheckedAccount<'info>>,
+
     #[account(
         mut,
         seeds = [Registry::SEED_PREFIX, registry_state.current_version.to_le_bytes().as_ref()],
@@ -208,8 +218,7 @@ pub struct SlashOffence<'info> {
     )]
     pub current_registry: AccountLoader<'info, Registry>,
 
-    /// CHECK: the next registry version's PDA. The handler creates it, or takes over one that
-    /// `extend_registry` allocated, and writes the snapshot.
+    /// CHECK: the next registry version's PDA, created and written by the handler.
     #[account(
         mut,
         seeds = [Registry::SEED_PREFIX, registry_state.next_version.to_le_bytes().as_ref()],
