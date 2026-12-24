@@ -6,10 +6,8 @@
 //! Pure unit tests — no VM.
 
 use anchor_lang::prelude::{AccountInfo, Pubkey};
-use anchor_lang::Discriminator;
-use molpha::state::{
-    Registry, RegistryBuilder, RegistryMut, RegistryNode, RegistryRef, NODE_SLOTS,
-};
+use anchor_lang::{Discriminator, Result};
+use molpha::state::{Registry, RegistryMut, RegistryNode, RegistryRef, NODE_SLOTS};
 
 type Key = ([u8; 32], [u8; 32]);
 
@@ -20,50 +18,80 @@ fn key(seed: u8) -> Key {
 /// A member id no snapshot here holds.
 const STRANGER: u32 = 9_999;
 
-/// A snapshot held in memory: a header, and a node table with room for `table.len()`.
+/// Owned state behind a registry `AccountInfo`. The data is backed by `u64`s so the header's
+/// alignment is guaranteed, as it is for account data in the VM.
 struct Snapshot {
-    header: Registry,
-    table: Vec<RegistryNode>,
+    key: Pubkey,
+    owner: Pubkey,
+    lamports: u64,
+    words: Vec<u64>,
+    len: usize,
 }
 
 impl Snapshot {
-    fn with_room(room: usize) -> Self {
+    /// An allocated, never-written account of `len` bytes.
+    fn allocated(len: usize) -> Self {
         Self {
-            header: Registry {
-                grace_active_until: 0,
-                active_from: 0,
-                version: 0,
-                node_count: 0,
-                redundancy_buffer: 0,
-                bump: 0,
-                min_signatures: 0,
-                root: [0; 32],
-            },
-            table: vec![RegistryNode::VACANT; room],
+            key: Pubkey::new_unique(),
+            owner: molpha::ID,
+            lamports: 1,
+            words: vec![0u64; len.div_ceil(8)],
+            len,
         }
+    }
+
+    /// An initialised snapshot without nodes, in an account with room for `room` of them.
+    fn with_room(room: usize) -> Self {
+        let mut snapshot = Self::allocated(Registry::space(room));
+        RegistryMut::load_init(&snapshot.info()).unwrap();
+        snapshot
     }
 
     /// A snapshot whose nodes are `ids`, each with a distinct key, and no room to spare.
     fn of(ids: &[u32]) -> Self {
         let mut snapshot = Self::with_room(ids.len());
         for (i, id) in ids.iter().enumerate() {
-            snapshot
-                .builder()
-                .insert_node(*id, key(i as u8 + 1))
-                .unwrap();
+            snapshot.insert_node(*id, key(i as u8 + 1)).unwrap();
         }
         snapshot
     }
 
-    fn builder(&mut self) -> RegistryBuilder<'_> {
-        RegistryBuilder {
-            header: &mut self.header,
-            table: &mut self.table,
-        }
+    fn info(&mut self) -> AccountInfo<'_> {
+        let bytes: &mut [u8] = bytemuck::cast_slice_mut(&mut self.words);
+        AccountInfo::new(
+            &self.key,
+            false,
+            true,
+            &mut self.lamports,
+            &mut bytes[..self.len],
+            &self.owner,
+            false,
+        )
+    }
+
+    fn bytes(&self) -> &[u8] {
+        &bytemuck::cast_slice(&self.words)[..self.len]
+    }
+
+    fn bytes_mut(&mut self) -> &mut [u8] {
+        &mut bytemuck::cast_slice_mut(&mut self.words)[..self.len]
+    }
+
+    fn header(&self) -> &Registry {
+        bytemuck::from_bytes(&self.bytes()[8..Registry::HEADER_SPACE])
+    }
+
+    fn header_mut(&mut self) -> &mut Registry {
+        bytemuck::from_bytes_mut(&mut self.bytes_mut()[8..Registry::HEADER_SPACE])
+    }
+
+    /// Every record the account has room for, the ones past the node slots included.
+    fn table(&self) -> &[RegistryNode] {
+        bytemuck::cast_slice(&self.bytes()[Registry::HEADER_SPACE..])
     }
 
     fn record(&self, slot: usize) -> RegistryNode {
-        self.table[..usize::from(self.header.node_count)][slot]
+        self.table()[..usize::from(self.header().node_count)][slot]
     }
 
     fn node(&self, slot: usize) -> u32 {
@@ -74,13 +102,43 @@ impl Snapshot {
         self.record(slot).xy()
     }
 
+    /// Run `edit` on the account as the program borrows it.
+    fn edit<R>(&mut self, edit: impl FnOnce(&mut RegistryMut<'_>) -> R) -> R {
+        let info = self.info();
+        let mut registry = RegistryMut::load(&info).unwrap();
+        edit(&mut registry)
+    }
+
+    fn insert_node(&mut self, member_id: u32, key: Key) -> Result<u8> {
+        self.edit(|registry| registry.insert_node(member_id, key))
+    }
+
+    fn replace_key(&mut self, member_id: u32, key: Key) -> Result<()> {
+        self.edit(|registry| registry.replace_key(member_id, key))
+    }
+
+    fn remove_nodes(&mut self, member_ids: &[u32]) {
+        self.edit(|registry| registry.remove_nodes(member_ids))
+    }
+
+    fn copy_from_previous(
+        &mut self,
+        previous: &mut Snapshot,
+        grace_active_until: i64,
+        active_from: i64,
+        bump: u8,
+    ) -> Result<()> {
+        self.edit(|next| {
+            previous.edit(|previous| {
+                next.copy_from_previous(previous, grace_active_until, active_from, bump)
+            })
+        })
+    }
+
     /// The next version: a copy of this one with room for `room` nodes.
     fn successor(&mut self, room: usize) -> Snapshot {
         let mut next = Snapshot::with_room(room);
-        let count = usize::from(self.header.node_count);
-        next.builder()
-            .copy_from_previous(&mut self.header, &self.table[..count], 1, 1, 0)
-            .unwrap();
+        next.copy_from_previous(self, 1, 1, 0).unwrap();
         next
     }
 }
@@ -94,28 +152,26 @@ fn nodes(count: usize) -> Vec<u32> {
 fn snapshot_copy_and_remove_do_not_mutate_source() {
     let members = nodes(3);
     let mut source = Snapshot::of(&members);
-    source.header.version = 7;
-    source.header.redundancy_buffer = 2;
-    source.header.bump = 1;
+    source.header_mut().version = 7;
+    source.edit(|registry| registry.set_redundancy_buffer(2));
+    source.header_mut().bump = 1;
 
     let mut next = Snapshot::with_room(3);
-    next.builder()
-        .copy_from_previous(&mut source.header, &source.table, 8, 3, 2)
-        .unwrap();
-    next.builder().remove_nodes(&[members[1]]);
+    next.copy_from_previous(&mut source, 8, 3, 2).unwrap();
+    next.remove_nodes(&[members[1]]);
 
-    assert_eq!(source.header.node_count, 3);
+    assert_eq!(source.header().node_count, 3);
     assert_eq!(source.node(1), members[1]);
-    assert_eq!(source.header.grace_active_until, 8);
-    assert_eq!(next.header.version, 8);
-    assert_eq!(next.header.active_from, 3);
-    assert_eq!(next.header.grace_active_until, 0);
-    assert_eq!(next.header.redundancy_buffer, 2);
-    assert_eq!(next.header.bump, 2);
+    assert_eq!(source.header().grace_active_until, 8);
+    assert_eq!(next.header().version, 8);
+    assert_eq!(next.header().active_from, 3);
+    assert_eq!(next.header().grace_active_until, 0);
+    assert_eq!(next.header().redundancy_buffer, 2);
+    assert_eq!(next.header().bump, 2);
     // The removed member's slot is a hole; the last member did not move into it.
-    assert_eq!(next.header.node_count, 3);
-    assert!(next.table[1].is_vacant());
-    assert_eq!(next.table[1].xy(), ([0; 32], [0; 32]));
+    assert_eq!(next.header().node_count, 3);
+    assert!(next.table()[1].is_vacant());
+    assert_eq!(next.table()[1].xy(), ([0; 32], [0; 32]));
     assert_eq!(next.node(0), members[0]);
     assert_eq!(next.node(2), members[2]);
 }
@@ -125,9 +181,9 @@ fn removing_the_last_member_trims_the_slot_count() {
     let members = nodes(3);
     let mut current = Snapshot::of(&members);
     let mut next = current.successor(3);
-    next.builder().remove_nodes(&[members[2]]);
-    assert_eq!(next.header.node_count, 2);
-    assert!(next.table[2].is_vacant(), "the freed slot is cleared");
+    next.remove_nodes(&[members[2]]);
+    assert_eq!(next.header().node_count, 2);
+    assert!(next.table()[2].is_vacant(), "the freed slot is cleared");
 }
 
 #[test]
@@ -137,17 +193,17 @@ fn trailing_holes_are_trimmed_back_to_the_last_live_member() {
     let mut next = current.successor(5);
 
     // A hole in the middle stays; once the tail is removed the table ends on a live member.
-    next.builder().remove_nodes(&[members[3]]);
-    assert_eq!(next.header.node_count, 5);
-    next.builder().remove_nodes(&[members[4]]);
-    assert_eq!(next.header.node_count, 3);
+    next.remove_nodes(&[members[3]]);
+    assert_eq!(next.header().node_count, 5);
+    next.remove_nodes(&[members[4]]);
+    assert_eq!(next.header().node_count, 3);
     assert_eq!(next.node(2), members[2]);
 
-    next.builder().remove_nodes(&[members[1]]);
-    next.builder().remove_nodes(&[members[2]]);
-    assert_eq!(next.header.node_count, 1);
-    next.builder().remove_nodes(&[members[0]]);
-    assert_eq!(next.header.node_count, 0);
+    next.remove_nodes(&[members[1]]);
+    next.remove_nodes(&[members[2]]);
+    assert_eq!(next.header().node_count, 1);
+    next.remove_nodes(&[members[0]]);
+    assert_eq!(next.header().node_count, 0);
 }
 
 #[test]
@@ -156,15 +212,15 @@ fn remove_batch_leaves_every_other_member_in_its_slot() {
     let mut current = Snapshot::of(&members);
     let mut next = current.successor(4);
 
-    next.builder().remove_nodes(&[members[0], members[3]]);
+    next.remove_nodes(&[members[0], members[3]]);
     // Slot 3 was the last, so the count trims; slot 0 is a hole, slots 1 and 2 did not move.
-    assert_eq!(next.header.node_count, 3);
-    assert!(next.table[0].is_vacant());
+    assert_eq!(next.header().node_count, 3);
+    assert!(next.table()[0].is_vacant());
     assert_eq!(next.node(1), members[1]);
     assert_eq!(next.node(2), members[2]);
     assert_eq!(next.key(1), key(2));
     assert_eq!(next.key(2), key(3));
-    assert_eq!(current.header.node_count, 4);
+    assert_eq!(current.header().node_count, 4);
 }
 
 #[test]
@@ -172,8 +228,8 @@ fn remove_batch_skips_absent_victim() {
     let mut current = Snapshot::of(&nodes(1));
     let mut next = current.successor(1);
 
-    next.builder().remove_nodes(&[STRANGER]);
-    assert_eq!(next.header.node_count, 1);
+    next.remove_nodes(&[STRANGER]);
+    assert_eq!(next.header().node_count, 1);
 }
 
 /// A hole's record reads as member id 0, which is the Molpha signer's.
@@ -182,16 +238,16 @@ fn member_zero_never_matches_a_hole() {
     let members = nodes(3);
     let mut current = Snapshot::of(&members);
     let mut next = current.successor(3);
-    next.builder().remove_nodes(&[members[1]]);
+    next.remove_nodes(&[members[1]]);
     assert_eq!(next.node(1), 0);
 
-    next.builder().remove_nodes(&[0]);
-    assert!(next.builder().replace_key(0, key(9)).is_err());
-    assert!(next.builder().replace_key(members[1], key(9)).is_err());
-    assert_eq!(next.header.node_count, 3);
-    assert!(next.table[1].is_vacant());
+    next.remove_nodes(&[0]);
+    assert!(next.replace_key(0, key(9)).is_err());
+    assert!(next.replace_key(members[1], key(9)).is_err());
+    assert_eq!(next.header().node_count, 3);
+    assert!(next.table()[1].is_vacant());
     // So a node with that id would still be let in, once.
-    assert_eq!(next.builder().insert_node(0, key(9)).unwrap(), 1);
+    assert_eq!(next.insert_node(0, key(9)).unwrap(), 1);
 }
 
 #[test]
@@ -199,22 +255,19 @@ fn a_registration_takes_the_lowest_hole_and_keeps_the_other_slots() {
     let members = nodes(6);
     let mut current = Snapshot::of(&members);
     let mut next = current.successor(6);
-    next.builder().remove_nodes(&[members[4], members[1]]);
-    assert_eq!(next.header.node_count, 6);
+    next.remove_nodes(&[members[4], members[1]]);
+    assert_eq!(next.header().node_count, 6);
 
     let first = 101;
-    assert_eq!(next.builder().insert_node(first, key(0x51)).unwrap(), 1);
+    assert_eq!(next.insert_node(first, key(0x51)).unwrap(), 1);
     let second = 102;
-    assert_eq!(next.builder().insert_node(second, key(0x52)).unwrap(), 4);
+    assert_eq!(next.insert_node(second, key(0x52)).unwrap(), 4);
     // No hole is left, so the next one goes past the last slot.
     let third = 103;
     let mut roomy = Snapshot::with_room(7);
-    roomy
-        .builder()
-        .copy_from_previous(&mut next.header, &next.table, 1, 1, 0)
-        .unwrap();
-    assert_eq!(roomy.builder().insert_node(third, key(0x53)).unwrap(), 6);
-    assert_eq!(roomy.header.node_count, 7);
+    roomy.copy_from_previous(&mut next, 1, 1, 0).unwrap();
+    assert_eq!(roomy.insert_node(third, key(0x53)).unwrap(), 6);
+    assert_eq!(roomy.header().node_count, 7);
 
     assert_eq!(next.node(1), first);
     assert_eq!(next.node(4), second);
@@ -231,30 +284,27 @@ fn a_registry_holds_at_most_64_nodes_and_refills_a_hole() {
     let mut snapshot = Snapshot::with_room(NODE_SLOTS + 8);
     let all = nodes(NODE_SLOTS);
     for (i, node) in all.iter().enumerate() {
-        snapshot
-            .builder()
-            .insert_node(*node, key(i as u8 + 1))
-            .unwrap();
+        snapshot.insert_node(*node, key(i as u8 + 1)).unwrap();
     }
-    assert!(snapshot.builder().insert_node(STRANGER, key(0xee)).is_err());
+    assert!(snapshot.insert_node(STRANGER, key(0xee)).is_err());
 
-    snapshot.builder().remove_nodes(&[all[40]]);
-    assert_eq!(usize::from(snapshot.header.node_count), NODE_SLOTS);
+    snapshot.remove_nodes(&[all[40]]);
+    assert_eq!(usize::from(snapshot.header().node_count), NODE_SLOTS);
     let newcomer = 1_000;
-    let slot = snapshot.builder().insert_node(newcomer, key(0xee));
+    let slot = snapshot.insert_node(newcomer, key(0xee));
     assert_eq!(slot.unwrap(), 40);
     assert_eq!(snapshot.node(40), newcomer);
     assert_eq!(snapshot.node(41), all[41]);
-    assert!(snapshot.builder().insert_node(STRANGER, key(0xef)).is_err());
+    assert!(snapshot.insert_node(STRANGER, key(0xef)).is_err());
 }
 
 #[test]
 fn registry_is_active_until_grace_expires() {
-    let registry = Snapshot::with_room(0).header;
+    let registry = *Snapshot::with_room(0).header();
     assert!(registry.is_active(0));
     assert!(registry.is_active(i64::MAX));
 
-    let mut expired = Snapshot::with_room(0).header;
+    let mut expired = *Snapshot::with_room(0).header();
     expired.grace_active_until = 100;
     assert!(expired.is_active(99));
     assert!(!expired.is_active(100));
@@ -280,10 +330,10 @@ fn removal_does_not_move_a_members_key() {
     let members = nodes(3);
     let mut current = Snapshot::of(&members);
     let mut next = current.successor(3);
-    next.builder().remove_nodes(&[members[0]]);
+    next.remove_nodes(&[members[0]]);
 
     // Nobody fills the hole: every remaining member keeps its own slot and key.
-    assert!(next.table[0].is_vacant());
+    assert!(next.table()[0].is_vacant());
     assert_eq!(next.node(1), members[1]);
     assert_eq!(next.key(1), key(2));
     assert_eq!(next.node(2), members[2]);
@@ -296,9 +346,9 @@ fn replace_key_changes_one_member_and_keeps_its_index() {
     let mut current = Snapshot::of(&members);
     let mut next = current.successor(3);
 
-    next.builder().replace_key(members[1], key(0x40)).unwrap();
+    next.replace_key(members[1], key(0x40)).unwrap();
 
-    assert_eq!(next.header.node_count, 3);
+    assert_eq!(next.header().node_count, 3);
     assert_eq!(next.node(1), members[1]);
     assert_eq!(next.key(1), key(0x40));
     // Neighbours are untouched, and the version it was copied from still names the old key.
@@ -310,7 +360,7 @@ fn replace_key_changes_one_member_and_keeps_its_index() {
 #[test]
 fn replace_key_rejects_a_node_that_is_not_a_member() {
     let mut snapshot = Snapshot::of(&nodes(1));
-    assert!(snapshot.builder().replace_key(STRANGER, key(0x40)).is_err());
+    assert!(snapshot.replace_key(STRANGER, key(0x40)).is_err());
 }
 
 #[test]
@@ -318,7 +368,7 @@ fn a_node_cannot_appear_twice() {
     let members = nodes(1);
     let mut current = Snapshot::of(&members);
     let mut next = current.successor(2);
-    assert!(next.builder().insert_node(members[0], key(9)).is_err());
+    assert!(next.insert_node(members[0], key(9)).is_err());
 }
 
 #[test]
@@ -328,94 +378,32 @@ fn appending_needs_room_in_the_table() {
 
     // A successor sized for one more member takes it; one sized for the same count does not.
     let mut roomy = current.successor(3);
-    roomy.builder().insert_node(STRANGER, key(7)).unwrap();
-    assert_eq!(roomy.header.node_count, 3);
+    roomy.insert_node(STRANGER, key(7)).unwrap();
+    assert_eq!(roomy.header().node_count, 3);
 
     let mut tight = current.successor(2);
-    assert!(tight.builder().insert_node(STRANGER, key(7)).is_err());
+    assert!(tight.insert_node(STRANGER, key(7)).is_err());
 }
 
 #[test]
 fn copying_needs_room_for_every_member() {
     let mut current = Snapshot::of(&nodes(3));
     let mut small = Snapshot::with_room(2);
-    assert!(small
-        .builder()
-        .copy_from_previous(&mut current.header, &current.table, 1, 1, 0)
-        .is_err());
-    // And the member slice must be the previous snapshot's own members.
-    let mut next = Snapshot::with_room(3);
-    assert!(next
-        .builder()
-        .copy_from_previous(&mut current.header, &current.table[..2], 1, 1, 0)
-        .is_err());
+    assert!(small.copy_from_previous(&mut current, 1, 1, 0).is_err());
+    // The refused copy did not put an end to the version it was taken from.
+    assert_eq!(current.header().grace_active_until, 0);
 }
 
 // ---------------------------------------------------------------------------
 // reading and writing a snapshot through its account
 // ---------------------------------------------------------------------------
 
-/// Owned state behind a registry `AccountInfo`. The data is backed by `u64`s so the header's
-/// alignment is guaranteed, as it is for account data in the VM.
-struct RegistryAccount {
-    key: Pubkey,
-    owner: Pubkey,
-    lamports: u64,
-    words: Vec<u64>,
-    len: usize,
-}
-
-impl RegistryAccount {
-    /// An allocated, never-written account of `len` bytes.
-    fn allocated(len: usize) -> Self {
-        Self {
-            key: Pubkey::new_unique(),
-            owner: molpha::ID,
-            lamports: 1,
-            words: vec![0u64; len.div_ceil(8)],
-            len,
-        }
-    }
-
-    fn info(&mut self) -> AccountInfo<'_> {
-        let bytes: &mut [u8] = bytemuck::cast_slice_mut(&mut self.words);
-        AccountInfo::new(
-            &self.key,
-            false,
-            true,
-            &mut self.lamports,
-            &mut bytes[..self.len],
-            &self.owner,
-            false,
-        )
-    }
-
-    fn bytes(&mut self) -> &mut [u8] {
-        let bytes: &mut [u8] = bytemuck::cast_slice_mut(&mut self.words);
-        &mut bytes[..self.len]
-    }
-
-    /// An initialised snapshot of `nodes`, written through `RegistryMut`.
-    fn of(nodes: &[u32]) -> Self {
-        let mut account = Self::allocated(Registry::space(nodes.len()));
-        {
-            let info = account.info();
-            let mut registry = RegistryMut::load_init(&info).unwrap();
-            let mut builder = registry.builder();
-            builder.header.version = 5;
-            builder.header.redundancy_buffer = 2;
-            for (i, node) in nodes.iter().enumerate() {
-                builder.insert_node(*node, key(i as u8 + 1)).unwrap();
-            }
-        }
-        account
-    }
-}
-
 #[test]
 fn a_snapshot_written_to_an_account_reads_back_with_its_members() {
     let members = nodes(3);
-    let mut account = RegistryAccount::of(&members);
+    let mut account = Snapshot::of(&members);
+    account.header_mut().version = 5;
+    account.edit(|registry| registry.set_redundancy_buffer(2));
     assert_eq!(account.bytes()[..8], *Registry::DISCRIMINATOR);
 
     let info = account.info();
@@ -445,12 +433,8 @@ fn a_snapshot_written_to_an_account_reads_back_with_its_members() {
 #[test]
 fn a_hole_in_an_account_is_not_a_readable_member() {
     let members = nodes(4);
-    let mut account = RegistryAccount::of(&members);
-    {
-        let info = account.info();
-        let mut registry = RegistryMut::load(&info).unwrap();
-        registry.builder().remove_nodes(&[members[1]]);
-    }
+    let mut account = Snapshot::of(&members);
+    account.remove_nodes(&[members[1]]);
 
     let info = account.info();
     let registry = RegistryRef::load(&info).unwrap();
@@ -470,7 +454,7 @@ fn a_hole_in_an_account_is_not_a_readable_member() {
 
 #[test]
 fn an_account_is_initialised_as_a_registry_only_once() {
-    let mut account = RegistryAccount::allocated(Registry::space(2));
+    let mut account = Snapshot::allocated(Registry::space(2));
     {
         let info = account.info();
         RegistryMut::load_init(&info).unwrap();
@@ -482,7 +466,7 @@ fn an_account_is_initialised_as_a_registry_only_once() {
 
 #[test]
 fn an_unwritten_account_is_not_a_registry() {
-    let mut account = RegistryAccount::allocated(Registry::space(2));
+    let mut account = Snapshot::allocated(Registry::space(2));
     let info = account.info();
     assert!(RegistryRef::load(&info).is_err());
     assert!(RegistryMut::load(&info).is_err());
@@ -490,7 +474,7 @@ fn an_unwritten_account_is_not_a_registry() {
 
 #[test]
 fn a_registry_must_be_owned_by_the_program() {
-    let mut account = RegistryAccount::of(&nodes(1));
+    let mut account = Snapshot::of(&nodes(1));
     account.owner = Pubkey::new_unique();
     let info = account.info();
     assert!(RegistryRef::load(&info).is_err());
@@ -508,14 +492,14 @@ fn a_registry_account_is_a_header_and_whole_member_records() {
         Registry::space(1) - 1,
         Registry::space(1) + 1,
     ] {
-        let mut account = RegistryAccount::allocated(len);
+        let mut account = Snapshot::allocated(len);
         let info = account.info();
         assert!(RegistryMut::load_init(&info).is_err(), "length {len}");
     }
 
     // A header that claims more nodes than the account holds.
-    let mut account = RegistryAccount::of(&nodes(2));
-    account.bytes()[8 + 20] = 3;
+    let mut account = Snapshot::of(&nodes(2));
+    account.bytes_mut()[8 + 20] = 3;
     let info = account.info();
     assert!(RegistryRef::load(&info).is_err());
 }

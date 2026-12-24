@@ -8,7 +8,7 @@ use molpha_verifier::SignerXy;
 use crate::{
     error::MolphaError,
     state::{
-        AdmissionDelay, Member, ProviderKey, Registry, RegistryBuilder, RegistryMut, RegistryRef,
+        AdmissionDelay, Member, ProviderKey, Registry, RegistryMut, RegistryRef,
         MAX_REDUNDANCY_BUFFER, NODE_SLOTS,
     },
     utils::pda_account::{create_pda, settle_rent},
@@ -191,16 +191,12 @@ impl RegistryState {
         previous_root: [u8; 32],
         min_signatures: u8,
     ) -> Result<()> {
-        let (version, active_from) = {
-            let (header, _) = registry.parts();
-            (header.version, header.active_from)
-        };
-        let published_at =
-            u64::try_from(active_from).map_err(|_| error!(ErrorCode::AccountDidNotDeserialize))?;
+        let published_at = u64::try_from(registry.active_from)
+            .map_err(|_| error!(ErrorCode::AccountDidNotDeserialize))?;
         self.node_keys_hash = node_keys_hash(registry.entries());
         self.root = registry_root(
             &previous_root,
-            version,
+            registry.version,
             published_at,
             min_signatures,
             &self.node_keys_hash,
@@ -241,7 +237,7 @@ impl RegistryState {
         apply: F,
     ) -> Result<R>
     where
-        F: FnOnce(&mut RegistryBuilder<'_>) -> Result<R>,
+        F: FnOnce(&mut RegistryMut<'_>) -> Result<R>,
     {
         // Room for every current slot, and for the ones being added. A removal leaves the table
         // larger than it needs, and an insert that takes a hole adds no slot; the account is shrunk
@@ -262,29 +258,21 @@ impl RegistryState {
         let (result, slot_count) = {
             let mut current = RegistryMut::load(transition.current.as_ref())?;
             let mut next = RegistryMut::load_init(transition.next)?;
-            let (previous, previous_nodes) = current.parts();
             // Mirrors refuse a version published before its predecessor.
-            let active_from = transition.now.max(previous.active_from);
-            let previous_min_signatures = previous.min_signatures;
-            let mut builder = next.builder();
-            builder.copy_from_previous(
-                previous,
-                previous_nodes,
+            let active_from = transition.now.max(current.active_from);
+            next.copy_from_previous(
+                &mut current,
                 transition.grace_active_until,
                 active_from,
                 transition.bump,
             )?;
             if let Some(buffer) = self.staged_buffer() {
-                builder.header.redundancy_buffer = buffer;
+                next.set_redundancy_buffer(buffer);
                 self.staged_redundancy_buffer = 0;
             }
-            let result = apply(&mut builder)?;
-            let slot_count = usize::from(builder.header.node_count);
-            self.extend_root_chain(
-                &mut next,
-                previous_min_signatures,
-                transition.min_signatures,
-            )?;
+            let result = apply(&mut next)?;
+            let slot_count = usize::from(next.node_count);
+            self.extend_root_chain(&mut next, current.min_signatures, transition.min_signatures)?;
             (result, slot_count)
         };
         transition.next.resize(Registry::space(slot_count))?;
