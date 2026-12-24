@@ -54,15 +54,33 @@ type ProtocolConfigArgs = {
   maxSettlementDelaySeconds: BN;
   challengerBountyBps: number;
   x402RoundBase: BN;
-  minSigners: number;
   epochLenSeconds: BN;
   ticketGraceSeconds: BN;
   targetTicketsPerEpoch: number;
   minAvailabilityBps: number;
   minAvailabilitySamples: number;
   protocolFeeBps: number;
-  redundancyBuffer?: number;
 };
+
+function requireIntegerIn(
+  field: string,
+  value: number,
+  min: number,
+  max: number,
+): void {
+  if (!Number.isInteger(value) || value < min || value > max) {
+    throw new Error(`${field} must be an integer between ${min} and ${max}`);
+  }
+}
+
+/** Mirror the program's bounds on what a registry version is published with. */
+export function validateRegistryPolicy(policy: {
+  minSigners: number;
+  redundancyBuffer: number;
+}): void {
+  requireIntegerIn("minSigners", policy.minSigners, 3, 255);
+  requireIntegerIn("redundancyBuffer", policy.redundancyBuffer, 1, 8);
+}
 
 /** Mirror the program's static bounds before encoding or submitting a transaction.
  * Timestamp and slot deadlines are also checked against the on-chain clock.
@@ -108,23 +126,12 @@ export function validateProtocolConfig(args: ProtocolConfigArgs): void {
   }
   for (const [field, min, max] of [
     ["challengerBountyBps", 0, 10000],
-    ["minSigners", 3, 255],
-    ["redundancyBuffer", 1, 8],
     ["targetTicketsPerEpoch", 1, Math.floor(MAX_TICKETS_PER_EPOCH / 8)],
     ["minAvailabilityBps", 0, 10000],
     ["minAvailabilitySamples", 1, 65535],
     ["protocolFeeBps", 0, 10000],
   ] as const) {
-    if (field === "redundancyBuffer" && args[field] === undefined) continue;
-    const value = args[field];
-    if (
-      value === undefined ||
-      !Number.isInteger(value) ||
-      value < min ||
-      value > max
-    ) {
-      throw new Error(`${field} must be an integer between ${min} and ${max}`);
-    }
+    requireIntegerIn(field, args[field], min, max);
   }
   if (args.rewardPerSignature.muln(256).add(args.x402RoundBase).gt(maxU64)) {
     throw new Error("base price plus rewards for 256 signers must fit u64");

@@ -7,7 +7,8 @@ use molpha_verifier::SignerXy;
 
 use crate::{
     error::MolphaError,
-    state::{AdmissionDelay, Member, ProviderKey, Registry, MAX_REDUNDANCY_BUFFER},
+    events::RegistryPublished,
+    state::{AdmissionDelay, Member, ProtocolConfig, ProviderKey, Registry},
     utils::pda_account::create_pda,
 };
 
@@ -35,18 +36,13 @@ pub struct RegistryState {
     pub provider_log_seq: u32,
     /// The id of the next provider key. Starts at 1 and only grows: ids are never reused.
     pub next_provider_key_id: u32,
-    pub next_version: u32,
     pub bump: u8,
     /// The id of the next member to register. Starts at 0 and only grows: ids are never reused.
     pub next_member_id: u32,
-    /// The key-table hash in `root`, which a new version is compared with.
-    pub node_keys_hash: [u8; 32],
-    /// Redundancy buffer the next published version takes; `0` when no change is staged.
-    pub staged_redundancy_buffer: u8,
     pub admission_delay: AdmissionDelay,
 }
 
-const _: () = assert!(RegistryState::SPACE == 142);
+const _: () = assert!(RegistryState::SPACE == 105);
 
 /// The accounts a registry transition reads and writes.
 pub struct RegistryTransition<'a, 'info> {
@@ -56,9 +52,8 @@ pub struct RegistryTransition<'a, 'info> {
     /// Funds the next version's rent.
     pub payer: &'a AccountInfo<'info>,
     pub system_program: &'a AccountInfo<'info>,
-    pub grace_active_until: i64,
-    /// `ProtocolConfig.min_signers` as of this version, which its root commits to.
-    pub min_signatures: u8,
+    /// The policy the next version takes, and the grace the current one gets.
+    pub config: &'a ProtocolConfig,
     /// Cluster time of the transition: the next version's `active_from`.
     pub now: i64,
     pub bump: u8,
@@ -69,7 +64,6 @@ impl RegistryState {
     pub const SPACE: usize = 8 + Self::INIT_SPACE;
 
     pub fn init(&mut self, bump: u8) {
-        self.next_version = 1;
         self.next_provider_key_id = 1;
         self.provider_log_root = provider_log_anchor(&crate::ID.to_bytes());
         self.bump = bump;
@@ -159,72 +153,13 @@ impl RegistryState {
         self.root != [0; 32]
     }
 
-    /// Extend the chain by `next`, the version after the current one; the first version starts it
-    /// from this program's anchor value. A later version that changes none of the keys and not
-    /// `min_signatures` has no valid preimage, and would stop every mirror for good, so it is
-    /// refused.
-    fn extend_root_chain(
-        &mut self,
-        next: &mut Registry,
-        previous_min_signatures: u8,
-        min_signatures: u8,
-    ) -> Result<()> {
-        if !self.has_root() {
-            let anchor = registry_anchor(&crate::ID.to_bytes());
-            return self.set_root(next, anchor, min_signatures);
-        }
-        let before = self.node_keys_hash;
-        self.set_root(next, self.root, min_signatures)?;
-        require!(
-            before != self.node_keys_hash || previous_min_signatures != min_signatures,
-            MolphaError::EmptyRegistryVersion
-        );
-        Ok(())
-    }
-
-    fn set_root(
-        &mut self,
-        registry: &mut Registry,
-        previous_root: [u8; 32],
-        min_signatures: u8,
-    ) -> Result<()> {
-        let published_at = u64::try_from(registry.active_from)
-            .map_err(|_| error!(ErrorCode::AccountDidNotDeserialize))?;
-        self.node_keys_hash = node_keys_hash(registry.entries());
-        self.root = registry_root(
-            &previous_root,
-            registry.version,
-            published_at,
-            min_signatures,
-            &self.node_keys_hash,
-        );
-        registry.root = self.root;
-        registry.min_signatures = min_signatures;
-        Ok(())
-    }
-
-    /// The redundancy buffer waiting for the next version, if any.
-    pub fn staged_buffer(&self) -> Option<u8> {
-        (self.staged_redundancy_buffer != 0).then_some(self.staged_redundancy_buffer)
-    }
-
-    /// Stage `buffer` for the next published version. Staging the buffer already in force drops a
-    /// change that is still waiting.
-    pub fn stage_buffer(&mut self, buffer: u8, in_force: u8) -> Result<()> {
-        require!(
-            (1..=MAX_REDUNDANCY_BUFFER).contains(&buffer),
-            MolphaError::InvalidRedundancyBuffer
-        );
-        require!(
-            buffer != self.staged_buffer().unwrap_or(in_force),
-            MolphaError::RegistryPolicyUnchanged
-        );
-        self.staged_redundancy_buffer = if buffer == in_force { 0 } else { buffer };
-        Ok(())
-    }
-
     /// Publish the next registry version: copy the current snapshot into the next account, run
-    /// `apply` on the copy, and extend the root chain by the version.
+    /// `apply` on the copy, take the policy from the config, and extend the root chain by the
+    /// version. The first version that holds a node starts the chain from this program's anchor
+    /// value.
+    ///
+    /// A version that changes none of the nodes and not `min_signatures` has no valid preimage, and
+    /// would stop every mirror for good, so it is refused.
     fn publish<F, R>(&mut self, transition: &RegistryTransition<'_, '_>, apply: F) -> Result<R>
     where
         F: FnOnce(&mut Registry) -> Result<R>,
@@ -236,33 +171,55 @@ impl RegistryState {
             Registry::SPACE,
             &[
                 Registry::SEED_PREFIX,
-                &self.next_version.to_le_bytes(),
+                &(self.current_version + 1).to_le_bytes(),
                 &[transition.bump],
             ],
         )?;
 
-        let result = {
-            let mut current = transition.current.load_mut()?;
-            let mut next = Registry::load_created(transition.next)?;
-            // Mirrors refuse a version published before its predecessor.
-            let active_from = transition.now.max(current.active_from);
-            next.copy_from_previous(
-                &mut current,
-                transition.grace_active_until,
-                active_from,
-                transition.bump,
-            );
-            if let Some(buffer) = self.staged_buffer() {
-                next.redundancy_buffer = buffer;
-                self.staged_redundancy_buffer = 0;
-            }
-            let result = apply(&mut next)?;
-            self.extend_root_chain(&mut next, current.min_signatures, transition.min_signatures)?;
-            result
-        };
+        let config = transition.config;
+        let mut current = transition.current.load_mut()?;
+        let mut next = Registry::load_created(transition.next)?;
+        // Mirrors refuse a version published before its predecessor.
+        let active_from = transition.now.max(current.active_from);
+        next.copy_from_previous(
+            &mut current,
+            config.get_grace_active_until(transition.now)?,
+            active_from,
+            transition.bump,
+        );
+        next.min_signatures = config.min_signers;
+        next.redundancy_buffer = config.redundancy_buffer;
+        let result = apply(&mut next)?;
+        require!(
+            next.min_signatures != current.min_signatures || !next.has_same_nodes(&current),
+            MolphaError::EmptyRegistryVersion
+        );
 
-        self.current_version = self.next_version;
-        self.next_version = self.next_version.checked_add(1).unwrap();
+        let previous_root = if self.has_root() {
+            self.root
+        } else {
+            registry_anchor(&crate::ID.to_bytes())
+        };
+        let published_at =
+            u64::try_from(active_from).map_err(|_| error!(ErrorCode::AccountDidNotDeserialize))?;
+        next.root = registry_root(
+            &previous_root,
+            next.version,
+            published_at,
+            next.min_signatures,
+            &node_keys_hash(next.entries()),
+        );
+        self.root = next.root;
+        self.current_version = next.version;
+
+        emit!(RegistryPublished {
+            version: next.version,
+            root: next.root,
+            published_at: active_from,
+            min_signatures: next.min_signatures,
+            redundancy_buffer: next.redundancy_buffer,
+            node_count: next.node_count,
+        });
         Ok(result)
     }
 
@@ -310,7 +267,7 @@ impl RegistryState {
         })
     }
 
-    /// Publish a version with the same nodes, for a new `min_signers`.
+    /// Publish a version with the same nodes, for a new `min_signers` in the config.
     pub fn republish(&mut self, transition: &RegistryTransition<'_, '_>) -> Result<()> {
         self.publish(transition, |_| Ok(()))
     }

@@ -3,7 +3,7 @@ use anchor_spl::token::{self, Token, TokenAccount, Transfer};
 
 use crate::{
     error::MolphaError,
-    events::{OffenceProven, RegistryUpdated, RegistryVersionReason},
+    events::OffenceProven,
     state::{
         bps_of, EvidenceAccounts, Offence, ProtocolConfig, PunishmentCase, Registry, RegistryState,
         RegistryTransition,
@@ -55,32 +55,19 @@ pub fn slash_offence<'info>(
     require!(!batch.victims.is_empty(), MolphaError::NothingToPunish);
 
     let slashed_total = batch.slashed_total();
-    let grace_active_until = config.get_grace_active_until(clock.unix_timestamp)?;
     // No version when every guilty node had already left the registry.
-    let published = ctx.accounts.registry_state.remove_nodes(
+    ctx.accounts.registry_state.remove_nodes(
         &RegistryTransition {
             current: &ctx.accounts.current_registry,
             next: &ctx.accounts.new_registry,
             payer: &ctx.accounts.reporter,
             system_program: &ctx.accounts.system_program,
-            grace_active_until,
-            min_signatures: config.min_signers,
+            config: &*config,
             now: clock.unix_timestamp,
             bump: ctx.bumps.new_registry,
         },
         &batch.victims,
     )?;
-
-    if published {
-        let registry = Registry::load_published(&ctx.accounts.new_registry)?;
-        emit!(RegistryUpdated {
-            new_version: ctx.accounts.registry_state.current_version,
-            node_count: u16::from(registry.node_count),
-            redundancy_buffer: registry.redundancy_buffer,
-            reason: RegistryVersionReason::NodePunished,
-            updated_at: clock.unix_timestamp,
-        });
-    }
 
     // Cancelled reward credits stop being a claim on the treasury.
     config.reward_liability = config
@@ -221,7 +208,7 @@ pub struct SlashOffence<'info> {
     /// CHECK: the next registry version's PDA, created and written by the handler.
     #[account(
         mut,
-        seeds = [Registry::SEED_PREFIX, registry_state.next_version.to_le_bytes().as_ref()],
+        seeds = [Registry::SEED_PREFIX, (registry_state.current_version + 1).to_le_bytes().as_ref()],
         bump,
     )]
     pub new_registry: UncheckedAccount<'info>,

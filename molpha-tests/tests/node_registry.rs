@@ -6,17 +6,13 @@ use anchor_lang::prelude::Pubkey;
 use molpha::error::MolphaError;
 use molpha::events::{NodeDeactivated, NodeEndpointUpdated, NodeRegistered};
 use molpha::instructions::RegisterNodeArgs;
-use molpha::state::{KeyXClaim, Member, MemberEndpoint, MemberStatus};
+use molpha::state::{KeyXClaim, Member, MemberEndpoint, MemberStatus, MIN_SIGNERS_FLOOR};
 use molpha_tests::crypto::{self, NodeKey};
 use molpha_tests::env::{assert_anchor_error, assert_molpha_error, only_event};
 use molpha_tests::pda;
 use molpha_tests::scenario::{Duty, Protocol};
 use solana_keypair::Keypair;
 use solana_signer::Signer;
-
-fn salt(byte: u8) -> [u8; 32] {
-    [byte; 32]
-}
 
 /// A funded node-owner keypair with a USDC balance large enough for the deposit.
 fn funded_owner(p: &mut Protocol) -> Keypair {
@@ -26,23 +22,15 @@ fn funded_owner(p: &mut Protocol) -> Keypair {
     owner
 }
 
+/// `register_node` and `activate_member` in one transaction.
 fn register(
     p: &mut Protocol,
     owner: &Keypair,
     args: &RegisterNodeArgs,
 ) -> litesvm::types::TransactionResult {
     let authority = p.authority.insecure_clone();
-    let ix = p.register_node_ix(&owner.pubkey(), args, &authority.pubkey());
-    p.env.send(&[ix], &[&authority, owner])
-}
-
-fn register_ix(
-    p: &mut Protocol,
-    owner: &Keypair,
-    ix: anchor_lang::solana_program::instruction::Instruction,
-) -> litesvm::types::TransactionResult {
-    let authority = p.authority.insecure_clone();
-    p.env.send(&[ix], &[&authority, owner])
+    let ixs = p.register_and_activate_node_ixs(&owner.pubkey(), args);
+    p.env.send(&ixs, &[&authority, owner])
 }
 
 // ---------------------------------------------------------------------------
@@ -57,10 +45,10 @@ fn register_node_writes_identity_takes_the_deposit_and_appends_a_snapshot() {
     let owner_usdc = pda::ata(&owner.pubkey(), &p.usdc_mint);
     let owner_before = p.env.token_balance(&owner_usdc);
 
-    let args = p.register_node_args(&owner.pubkey(), &key, salt(9), 7_777);
+    let args = p.register_node_args(&owner.pubkey(), &key, 7_777);
     let authority = p.authority.insecure_clone();
-    let ix = p.register_node_ix(&owner.pubkey(), &args, &authority.pubkey());
-    let meta = p.env.send_ok(&[ix], &[&authority, &owner]);
+    let ixs = p.register_and_activate_node_ixs(&owner.pubkey(), &args);
+    let meta = p.env.send_ok(&ixs, &[&authority, &owner]);
 
     let node: Member = p.env.get(&p.node_pda(&owner.pubkey()));
     assert_eq!(node.authority, owner.pubkey());
@@ -118,7 +106,7 @@ fn register_node_requires_the_protocol_authority() {
     let owner = funded_owner(&mut p);
     let impostor = p.env.keypair();
 
-    let args = p.register_node_args(&owner.pubkey(), &key, salt(1), 8_001);
+    let args = p.register_node_args(&owner.pubkey(), &key, 8_001);
     let ix = p.register_node_ix(&owner.pubkey(), &args, &impostor.pubkey());
     let failed = p.env.send_err(&[ix], &[&impostor, &owner]);
     assert_anchor_error(&failed, anchor_lang::error::ErrorCode::ConstraintHasOne);
@@ -131,7 +119,7 @@ fn register_node_rejects_an_unroutable_endpoint() {
     let keys = crypto::node_keys("register-endpoint", 2);
     let owner = funded_owner(&mut p);
 
-    let mut zero_ip = p.register_node_args(&owner.pubkey(), &keys[0], salt(1), 8_001);
+    let mut zero_ip = p.register_node_args(&owner.pubkey(), &keys[0], 8_001);
     zero_ip.endpoint = MemberEndpoint::Node {
         ip: [0, 0, 0, 0],
         port: 8_001,
@@ -139,22 +127,11 @@ fn register_node_rejects_an_unroutable_endpoint() {
     let failed = register(&mut p, &owner, &zero_ip).unwrap_err();
     assert_molpha_error(&failed, MolphaError::InvalidNodeEndpoint);
 
-    let zero_port = p.register_node_args(&owner.pubkey(), &keys[1], salt(2), 0);
+    let zero_port = p.register_node_args(&owner.pubkey(), &keys[1], 0);
     let failed = register(&mut p, &owner, &zero_port).unwrap_err();
     assert_molpha_error(&failed, MolphaError::InvalidNodeEndpoint);
 
     assert_eq!(p.current_version(), 0);
-}
-
-#[test]
-fn register_node_rejects_a_zero_registration_salt() {
-    let mut p = Protocol::start();
-    let key = crypto::node_keys("register-salt", 1).remove(0);
-    let owner = funded_owner(&mut p);
-
-    let args = p.register_node_args(&owner.pubkey(), &key, [0u8; 32], 8_001);
-    let failed = register(&mut p, &owner, &args).unwrap_err();
-    assert_molpha_error(&failed, MolphaError::InvalidRegistrationSalt);
 }
 
 #[test]
@@ -180,10 +157,7 @@ fn register_node_accepts_a_proof_of_possession_whose_reduction_needs_the_full_wi
     let owner = p.env.keypair_from_secret(OWNER_SECRET);
     p.fund_usdc(&owner.pubkey(), p.args.minimum_node_deposit * 4);
 
-    let mut registration_salt = [0u8; 32];
-    registration_salt[0] = 1;
-
-    let args = p.register_node_args(&owner.pubkey(), &key, registration_salt, 8_010);
+    let args = p.register_node_args(&owner.pubkey(), &key, 8_010);
     register(&mut p, &owner, &args).expect("proof of possession verifies");
 
     let node: Member = p.env.get(&p.node_pda(&owner.pubkey()));
@@ -198,7 +172,7 @@ fn register_node_rejects_a_public_key_that_is_not_a_curve_point() {
     let key = crypto::node_keys("register-curve", 1).remove(0);
     let owner = funded_owner(&mut p);
 
-    let mut args = p.register_node_args(&owner.pubkey(), &key, salt(3), 8_001);
+    let mut args = p.register_node_args(&owner.pubkey(), &key, 8_001);
     // Valid prefix, garbage x coordinate.
     args.secp256k1_pubkey_compressed = [0xff; 33];
     args.secp256k1_pubkey_compressed[0] = 0x02;
@@ -212,10 +186,10 @@ fn register_node_rejects_a_proof_of_possession_for_a_different_node_id() {
     let key = crypto::node_keys("register-pop-binding", 1).remove(0);
     let owner = funded_owner(&mut p);
 
-    // A PoP that is valid — but signed over a node id built from a different salt.
-    let other_node_id = crypto::derive_node_id(&owner.pubkey(), &key.compressed, &salt(200));
+    // A PoP that is valid — but signed over the node id of another owner.
+    let other_node_id = crypto::derive_node_id(&p.authority.pubkey(), &key.compressed);
     let (pop_sig_r, pop_sig_s) = crypto::sign_pop(&molpha::ID, &other_node_id, &key, &[7u8; 32]);
-    let mut args = p.register_node_args(&owner.pubkey(), &key, salt(3), 8_001);
+    let mut args = p.register_node_args(&owner.pubkey(), &key, 8_001);
     args.pop_sig_r = pop_sig_r;
     args.pop_sig_s = pop_sig_s;
 
@@ -230,7 +204,7 @@ fn register_node_rejects_a_rogue_key_whose_secret_the_registrant_does_not_hold()
     let owner = funded_owner(&mut p);
 
     // Claim `keys[0]`'s public key while signing with `keys[1]`'s secret.
-    let node_id = crypto::derive_node_id(&owner.pubkey(), &keys[0].compressed, &salt(4));
+    let node_id = crypto::derive_node_id(&owner.pubkey(), &keys[0].compressed);
     let (pop_sig_r, pop_sig_s) = crypto::sign_pop_with(
         &molpha::ID,
         &node_id,
@@ -238,7 +212,7 @@ fn register_node_rejects_a_rogue_key_whose_secret_the_registrant_does_not_hold()
         &keys[1].secret,
         &[11u8; 32],
     );
-    let mut args = p.register_node_args(&owner.pubkey(), &keys[0], salt(4), 8_001);
+    let mut args = p.register_node_args(&owner.pubkey(), &keys[0], 8_001);
     args.pop_sig_r = pop_sig_r;
     args.pop_sig_s = pop_sig_s;
 
@@ -252,12 +226,12 @@ fn a_secp256k1_key_can_only_ever_back_one_node() {
     let key = crypto::node_keys("register-key-claim", 1).remove(0);
 
     let first = funded_owner(&mut p);
-    let args = p.register_node_args(&first.pubkey(), &key, salt(5), 8_001);
+    let args = p.register_node_args(&first.pubkey(), &key, 8_001);
     register(&mut p, &first, &args).expect("first registration");
 
-    // A different owner, a different salt — same key. The claim PDA blocks it.
+    // A different owner, same key. The claim PDA blocks it.
     let second = funded_owner(&mut p);
-    let args = p.register_node_args(&second.pubkey(), &key, salt(6), 8_002);
+    let args = p.register_node_args(&second.pubkey(), &key, 8_002);
     let failed = register(&mut p, &second, &args).unwrap_err();
     assert!(
         failed
@@ -272,19 +246,19 @@ fn a_secp256k1_key_can_only_ever_back_one_node() {
 }
 
 #[test]
-fn register_node_rejects_a_registry_version_that_is_not_the_next_one() {
+fn a_node_is_activated_into_the_next_registry_version_only() {
     let mut p = Protocol::start();
     let key = crypto::node_keys("register-version", 1).remove(0);
     let owner = funded_owner(&mut p);
+    let args = p.register_node_args(&owner.pubkey(), &key, 8_001);
+    let authority = p.authority.insecure_clone();
+    let ix = p.register_node_ix(&owner.pubkey(), &args, &authority.pubkey());
+    p.env.send_ok(&[ix], &[&authority, &owner]);
+    assert_eq!(p.current_version(), 0, "registering publishes nothing");
 
-    let args = p.register_node_args(&owner.pubkey(), &key, salt(10), 8_001);
-    let ix = p.register_node_ix_with_registry(
-        &owner.pubkey(),
-        &args,
-        &p.authority.pubkey(),
-        3, // current is 1, so 2 is the only legal successor
-    );
-    let failed = register_ix(&mut p, &owner, ix).unwrap_err();
+    let member = p.node_pda(&owner.pubkey());
+    let ix = p.activate_node_at_ix(&authority.pubkey(), member, 2);
+    let failed = p.env.send_err(&[ix], &[&authority]);
     assert_anchor_error(&failed, anchor_lang::error::ErrorCode::ConstraintSeeds);
 }
 
@@ -295,7 +269,7 @@ fn register_node_rejects_an_owner_who_cannot_cover_the_deposit() {
     let owner = p.env.keypair();
     p.fund_usdc(&owner.pubkey(), p.args.minimum_node_deposit - 1);
 
-    let args = p.register_node_args(&owner.pubkey(), &key, salt(11), 8_001);
+    let args = p.register_node_args(&owner.pubkey(), &key, 8_001);
     let failed = register(&mut p, &owner, &args).unwrap_err();
     assert!(
         failed
@@ -492,9 +466,8 @@ fn update_registry_policy_rejects_a_no_op_change() {
     let mut p = Protocol::start();
     p.register_nodes("policy-noop", 1);
     let authority = p.authority.insecure_clone();
-    let buffer = p.args.redundancy_buffer;
 
-    let ix = p.update_registry_policy_ix(&authority.pubkey(), buffer);
+    let ix = p.update_redundancy_buffer_ix(&authority.pubkey(), p.args.redundancy_buffer);
     let failed = p.env.send_err(&[ix], &[&authority]);
     assert_molpha_error(&failed, MolphaError::RegistryPolicyUnchanged);
     assert_eq!(p.current_version(), 1);
@@ -506,9 +479,28 @@ fn update_registry_policy_rejects_a_caller_that_is_not_the_authority() {
     p.register_nodes("policy-auth", 1);
     let impostor = p.env.keypair();
 
-    let ix = p.update_registry_policy_ix(&impostor.pubkey(), 9);
+    let ix = p.update_registry_policy_ix(&impostor.pubkey(), 4, 4);
     let failed = p.env.send_err(&[ix], &[&impostor]);
     assert_anchor_error(&failed, anchor_lang::error::ErrorCode::ConstraintHasOne);
+}
+
+#[test]
+fn update_registry_policy_rejects_values_out_of_range() {
+    let mut p = Protocol::start();
+    p.register_nodes("policy-range", 1);
+    let authority = p.authority.insecure_clone();
+    let before = p.env.account_data(&pda::protocol_config());
+    for (min_signers, buffer, expected) in [
+        (MIN_SIGNERS_FLOOR - 1, 2, MolphaError::InvalidMinSigners),
+        (4, 0, MolphaError::InvalidRedundancyBuffer),
+        (3, 9, MolphaError::InvalidRedundancyBuffer),
+    ] {
+        let ix = p.update_registry_policy_ix(&authority.pubkey(), min_signers, buffer);
+        let failed = p.env.send_err(&[ix], &[&authority]);
+        assert_molpha_error(&failed, expected);
+    }
+    assert_eq!(p.env.account_data(&pda::protocol_config()), before);
+    assert_eq!(p.current_version(), 1);
 }
 
 // ---------------------------------------------------------------------------
@@ -525,7 +517,7 @@ fn a_historical_snapshot_still_verifies_after_membership_and_policy_change() {
 
     // A policy change, and the membership change that publishes it.
     let authority = p.authority.insecure_clone();
-    let ix = p.update_registry_policy_ix(&authority.pubkey(), 4);
+    let ix = p.update_redundancy_buffer_ix(&authority.pubkey(), 4);
     p.env.send_ok(&[ix], &[&authority]);
     let owner = p.nodes[5].owner.insecure_clone();
     let ix = p.deactivate_node_ix(5, &owner.pubkey());

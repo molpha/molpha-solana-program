@@ -8,7 +8,7 @@ goes through the CLI; see [`cli/README.md`](../cli/README.md).
 | Command                      | Script                     | What it does                                        |
 | ---------------------------- | -------------------------- | --------------------------------------------------- |
 | `yarn generate-nodes`        | `generate-nodes.js`        | Writes a manifest of Solana and secp256k1 keypairs  |
-| `yarn register-nodes`        | `register-nodes.js`        | Registers the manifest's nodes with `register_node` |
+| `yarn register-nodes`        | `register-nodes.js`        | Registers and activates the manifest's nodes        |
 | `yarn update-node-endpoints` | `update-node-endpoints.js` | Syncs each node's IP and port from the manifest     |
 
 ```bash

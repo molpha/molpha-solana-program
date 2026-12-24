@@ -7,6 +7,7 @@
 //!
 //! Run one area with a filter, for example `cargo test -p molpha-tests --test suite limits`.
 
+mod activate_member;
 mod attestation;
 mod compute_bench;
 mod delegates;
@@ -34,7 +35,6 @@ mod punish_unsolicited_signing;
 mod registry_allocation;
 mod registry_snapshot;
 mod registry_sync;
-mod reinstate_node;
 mod revenue;
 mod rotate_node_key;
 mod security_boundary;

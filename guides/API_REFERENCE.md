@@ -16,14 +16,13 @@ Entrypoints are declared in `programs/molpha/src/lib.rs`.
 | Configuration | `update_config`, `update_registry_policy`                                                       | Authority                                         |
 | Registry      | `set_admission_delay`                                                                           | Authority                                         |
 | Members       | `register_node` (a node, a provider or the Molpha signer)                                       | The member's owner and authority, both signing    |
-| Members       | `activate_addition`                                                                             | Anyone after the admission delay                  |
+| Members       | `activate_member` (a waiting member, or a frozen node)                                          | Anyone after the wait; authority ends a freeze    |
 | Members       | `cancel_addition`                                                                               | Authority, or the waiting member's owner          |
 | Nodes         | `rotate_node_key`                                                                               | Node owner, with the node's current signing key   |
 | Providers     | `add_provider_key`                                                                              | The provider's owner, with its current key        |
 | Providers     | `revoke_provider_key` (not the last key)                                                        | The provider's owner                              |
 | Members       | `update_node_endpoint`                                                                          | The member's owner                                |
 | Members       | `deactivate_node` (not the Molpha signer)                                                       | The member's owner                                |
-| Nodes         | `reinstate_node`                                                                                | Anyone after the freeze window; authority earlier |
 | Node funds    | `claim_node_rewards`, `withdraw_node_deposit`                                                   | Node owner                                        |
 | Plans         | `add_plan`, `update_plan`                                                                       | Authority                                         |
 | Subscriptions | `subscribe`, `extend_subscription`                                                              | Subscriber                                        |
@@ -69,8 +68,8 @@ comparing it with them.
   `slash_offence` takes the guilty nodes' `Member` accounts. Evidence against a superseded registry
   version must be filed within `max_settlement_delay_seconds` of that version's grace ending
   (`EvidenceExpired`).
-- The `Registry` account in the IDL is a snapshot's 64-byte header. Its `node_count` slots follow in
-  the same account as 68-byte `(member_id, x, y)` records, the id in little-endian. A slot whose `x`
+- The `Registry` account is a 64-byte header and 64 node slots, of which the first `node_count` are
+  in use. A slot is a 68-byte `(member_id, x, y)` record, the id in little-endian. A slot whose `x`
   is zero is a hole. See [Registry snapshots](ARCHITECTURE.md#registry-snapshots).
 - `submit_attestation` and `submit_ticket` take the `ProviderKey` of the key the attestation names,
   and refuse one when it names none (`UnexpectedProviderKey`). See

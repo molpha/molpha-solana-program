@@ -163,16 +163,15 @@ test("the key claim is on the x coordinate: a key and its negation share it", ()
 });
 
 // A provider proves possession like a node: the node PoP over the node id of the provider authority,
-// its key and its salt. `provider pop` derives the key, the node id and the proof in that order.
+// and its key. `provider pop` derives the key, the node id and the proof in that order.
 test("the provider proof of possession is the node one over the authority's node id", () => {
   const programId = new PublicKey(
     "dzemhcTeUnUEhDcyUssWP8GfcMCYwKezVg4U1hvdEJe",
   );
   const authority = new PublicKey(new Uint8Array(32).fill(0x42));
   const secret = new Uint8Array(32).fill(0x11);
-  const salt = new Uint8Array(32).fill(0x33);
   const key = secp256k1PublicKeyCompressed(secret);
-  const nodeId = deriveNodeId(authority, key, salt);
+  const nodeId = deriveNodeId(authority, key);
   const pop = signNodePop({
     programId,
     nodeId,
@@ -184,19 +183,15 @@ test("the provider proof of possession is the node one over the authority's node
     hex(key),
     "034f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa",
   );
-  // The node id, and so the message, binds the authority and the salt.
-  const other = deriveNodeId(
-    new PublicKey(new Uint8Array(32).fill(1)),
-    key,
-    salt,
-  );
+  // The node id, and so the message, binds the authority and the key.
+  const other = deriveNodeId(new PublicKey(new Uint8Array(32).fill(1)), key);
   assert.notEqual(
     hex(deriveNodePopMessage(programId, nodeId)),
     hex(deriveNodePopMessage(programId, other)),
   );
   assert.notEqual(
     hex(nodeId),
-    hex(deriveNodeId(authority, key, new Uint8Array(32).fill(0x34))),
+    hex(deriveNodeId(authority, new Uint8Array(33).fill(0x02))),
   );
 });
 
@@ -241,22 +236,19 @@ test("a provider registration carries the p2p key under the name Anchor derives"
   );
   const p2pKey = Uint8Array.from({ length: 32 }, (_, i) => i + 1);
   const args = registerProviderArgs({
-    registrationSalt: new Uint8Array(32).fill(9),
     p2pKey,
     secpPubkey: new Uint8Array(33).fill(2),
     popSigR: new Uint8Array(32).fill(3),
     popSigS: new Uint8Array(32).fill(4),
   });
-  // discriminator 8, salt 32, endpoint tag 1 (1 = Provider), p2p key 32, signing key 33.
+  // discriminator 8, endpoint tag 1 (1 = Provider), p2p key 32, signing key 33.
   const data = program.coder.instruction.encode("registerNode", { args });
-  assert.deepEqual([...data.subarray(8, 40)], new Array(32).fill(9));
-  assert.equal(data[40], 1);
-  assert.deepEqual([...data.subarray(41, 73)], [...p2pKey]);
-  assert.deepEqual([...data.subarray(73, 106)], new Array(33).fill(2));
+  assert.equal(data[8], 1);
+  assert.deepEqual([...data.subarray(9, 41)], [...p2pKey]);
+  assert.deepEqual([...data.subarray(41, 74)], new Array(33).fill(2));
   // The Molpha signer is the same argument with the third endpoint kind.
   const signer = program.coder.instruction.encode("registerNode", {
     args: registerProviderArgs({
-      registrationSalt: new Uint8Array(32).fill(9),
       p2pKey,
       secpPubkey: new Uint8Array(33).fill(2),
       popSigR: new Uint8Array(32).fill(3),
@@ -264,8 +256,8 @@ test("a provider registration carries the p2p key under the name Anchor derives"
       molphaSigner: true,
     }),
   });
-  assert.equal(signer[40], 2);
-  assert.deepEqual([...signer.subarray(41)], [...data.subarray(41)]);
+  assert.equal(signer[8], 2);
+  assert.deepEqual([...signer.subarray(9)], [...data.subarray(9)]);
   // The spelling the CLI used before serialises as zeros: the failure this test exists to prevent.
   const wrong = program.coder.instruction.encode("registerNode", {
     args: {
@@ -273,7 +265,7 @@ test("a provider registration carries the p2p key under the name Anchor derives"
       endpoint: { provider: { p2pKey: Array.from(p2pKey) } },
     },
   });
-  assert.deepEqual([...wrong.subarray(41, 73)], new Array(32).fill(0));
+  assert.deepEqual([...wrong.subarray(9, 41)], new Array(32).fill(0));
 });
 
 const idlFile = path.join(__dirname, "../../target/idl/molpha.json");
@@ -285,11 +277,13 @@ test("one member account serves every kind and every registry instruction", () =
     "register_molpha_signer",
     "start_root_chain",
     "extend_registry",
+    "activate_addition",
+    "reinstate_node",
   ])
     assert.ok(!idl.instructions.some((i) => i.name === gone), gone);
   for (const name of [
     "register_node",
-    "activate_addition",
+    "activate_member",
     "cancel_addition",
     "rotate_node_key",
     "update_node_endpoint",

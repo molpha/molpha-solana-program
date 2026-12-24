@@ -32,14 +32,13 @@ const DEPOSIT_BUFFER_BPS = 11000;
 // Bits 0..63 of a signers bitmap are nodes; bits 64..255 are provider signers.
 const MAX_NODES = 64;
 
-function deriveNodeId(owner, secpCompressed, registrationSalt) {
+function deriveNodeId(owner, secpCompressed) {
   return Buffer.from(
     keccak_256(
       Buffer.concat([
         NODE_ID_PREFIX,
         owner.toBuffer(),
         Buffer.from(secpCompressed),
-        Buffer.from(registrationSalt),
       ]),
     ),
   );
@@ -164,26 +163,6 @@ function secpPrivateKeyFromNodeRecord(node) {
   return key;
 }
 
-function registrationSaltFromNodeRecord(node) {
-  const hex = (node.registrationSalt ?? "").replace(/^0x/, "");
-  if (hex.length !== 64) {
-    throw new Error(
-      `Node ${node.index ?? "?"}: registrationSalt must be 32 bytes hex`,
-    );
-  }
-  return Buffer.from(hex, "hex");
-}
-
-function nodeIdFromRecord(node) {
-  if (node.nodeId) {
-    return Buffer.from(node.nodeId.replace(/^0x/, ""), "hex");
-  }
-  const owner = new PublicKey(node.solana.publicKey);
-  const salt = registrationSaltFromNodeRecord(node);
-  const secp = secpCompressedFromNodeRecord(node);
-  return deriveNodeId(owner, secp, salt);
-}
-
 function parseIpv4(value, label = "ip") {
   const parts = String(value)
     .split(".")
@@ -228,14 +207,12 @@ function prepareLoadedNodes(manifest, programId, limit) {
     const solanaOwner = keypairFromNodeRecord(record);
     const secpCompressed = secpCompressedFromNodeRecord(record);
     const secpPrivateKey = secpPrivateKeyFromNodeRecord(record);
-    const registrationSalt = registrationSaltFromNodeRecord(record);
-    const nodeId = nodeIdFromRecord(record);
+    const nodeId = deriveNodeId(solanaOwner.publicKey, secpCompressed);
     return {
       record: { ...record },
       solanaOwner,
       secpCompressed,
       secpPrivateKey,
-      registrationSalt,
       nodeId,
     };
   });
@@ -249,18 +226,12 @@ function generateFreshNodes(programId, startIndex, count) {
     const evm = generateEvmKeypair();
     const secpCompressed = evm.publicKeyCompressed;
     const secpPrivateKey = evm.privateKey;
-    const registrationSalt = Buffer.alloc(32, index + 1);
-    const nodeId = deriveNodeId(
-      solanaOwner.publicKey,
-      secpCompressed,
-      registrationSalt,
-    );
+    const nodeId = deriveNodeId(solanaOwner.publicKey, secpCompressed);
 
     items.push({
       record: {
         index,
         nodeId: `0x${nodeId.toString("hex")}`,
-        registrationSalt: `0x${registrationSalt.toString("hex")}`,
         ip: null,
         port: null,
         solana: solanaKeypairRecord(solanaOwner),
@@ -273,7 +244,6 @@ function generateFreshNodes(programId, startIndex, count) {
       solanaOwner,
       secpCompressed,
       secpPrivateKey,
-      registrationSalt,
       nodeId,
     });
   }

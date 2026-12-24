@@ -32,15 +32,15 @@ fn fresh_key(domain: &str) -> NodeKey {
     crypto::node_keys(domain, 1).remove(0)
 }
 
-/// A funded owner and the instruction that registers a new node for it.
-fn registration(p: &mut Protocol, domain: &str) -> (Keypair, Instruction) {
+/// A funded owner and the instructions that register a new node for it and activate it.
+fn registration(p: &mut Protocol, domain: &str) -> (Keypair, [Instruction; 2]) {
     let key = fresh_key(domain);
     let owner = p.env.keypair();
     let deposit = p.args.minimum_node_deposit;
     p.fund_usdc(&owner.pubkey(), deposit * 4);
-    let args = p.register_node_args(&owner.pubkey(), &key, [0xa7; 32], 9_500);
-    let ix = p.register_node_ix(&owner.pubkey(), &args, &p.authority.pubkey());
-    (owner, ix)
+    let args = p.register_node_args(&owner.pubkey(), &key, 9_500);
+    let ixs = p.register_and_activate_node_ixs(&owner.pubkey(), &args);
+    (owner, ixs)
 }
 
 // ---------------------------------------------------------------------------
@@ -106,9 +106,9 @@ fn a_registry_fills_to_64_nodes_and_every_transition_still_works() {
     let version = p.current_version();
 
     // A 65th node has no bit.
-    let (owner, ix) = registration(&mut p, "full-extra");
+    let (owner, ixs) = registration(&mut p, "full-extra");
     let authority = p.authority.insecure_clone();
-    let failed = p.env.send_err(&[ix], &[&authority, &owner]);
+    let failed = p.env.send_err(&ixs, &[&authority, &owner]);
     assert_molpha_error(&failed, MolphaError::NodeCapExceeded);
     assert_eq!(p.current_version(), version);
 

@@ -224,7 +224,6 @@ function epochSummary(epoch: number, address: PublicKey, state: any) {
     start: state.start.toString(),
     end: state.end.toString(),
     ticketGrace: state.ticketGrace.toString(),
-    minSigners: state.minSigners,
     tau: state.tau.toString(),
     pool: state.pool.toString(),
     paid: state.paid.toString(),

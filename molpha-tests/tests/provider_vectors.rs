@@ -123,7 +123,7 @@ fn parse() -> Vectors {
 }
 
 /// The `Registry` account bytes for `reg`: header, then the node table.
-fn registry_account(reg: &Reg, bump: u8) -> Vec<u8> {
+fn registry_account(reg: &Reg, min_signatures: u8, bump: u8) -> Vec<u8> {
     let mut data = vec![0u8; Registry::SPACE];
     data[..8].copy_from_slice(Registry::DISCRIMINATOR);
     // grace_active_until = 0 (current), active_from = 0.
@@ -131,6 +131,7 @@ fn registry_account(reg: &Reg, bump: u8) -> Vec<u8> {
     data[28] = reg.node_count as u8;
     data[29] = reg.buffer;
     data[30] = bump;
+    data[31] = min_signatures;
     for (slot, (member_id, (x, y))) in &reg.records {
         let at = 64 + 68 * slot;
         data[at..at + 4].copy_from_slice(&member_id.to_le_bytes());
@@ -151,7 +152,7 @@ fn the_program_follows_the_provider_key_vectors() {
             &molpha::ID,
         );
         p.env
-            .plant_program_account(&address, registry_account(reg, bump));
+            .plant_program_account(&address, registry_account(reg, min_signers, bump));
     }
     for key in &vectors.keys {
         let mut data = Vec::new();

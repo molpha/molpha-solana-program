@@ -31,8 +31,8 @@ pub mod molpha {
         instructions::set_admission_delay(ctx, delay_seconds)
     }
 
-    pub fn activate_addition(ctx: Context<ActivateAddition>) -> Result<()> {
-        instructions::activate_addition(ctx)
+    pub fn activate_member(ctx: Context<ActivateMember>) -> Result<()> {
+        instructions::activate_member(ctx)
     }
 
     pub fn cancel_addition(ctx: Context<CancelAddition>) -> Result<()> {
@@ -68,9 +68,10 @@ pub mod molpha {
 
     pub fn update_registry_policy(
         ctx: Context<UpdateRegistryPolicy>,
+        min_signers: u8,
         redundancy_buffer: u8,
     ) -> Result<()> {
-        instructions::update_registry_policy(ctx, redundancy_buffer)
+        instructions::update_registry_policy(ctx, min_signers, redundancy_buffer)
     }
 
     pub fn add_plan(ctx: Context<AddPlan>, config: PlanConfig) -> Result<()> {
@@ -172,9 +173,5 @@ pub mod molpha {
         offence: state::Offence,
     ) -> Result<()> {
         instructions::slash_offence(ctx, offence)
-    }
-
-    pub fn reinstate_node(ctx: Context<ReinstateNode>) -> Result<()> {
-        instructions::reinstate_node(ctx)
     }
 }

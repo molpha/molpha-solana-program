@@ -29,7 +29,7 @@ pub enum MolphaError {
     RegistryNotActive,
     #[msg("source_id does not match feed.source_id")]
     InvalidSourceId,
-    #[msg("new redundancy buffer must differ from the current registry policy")]
+    #[msg("min_signers or the redundancy buffer must differ from the current policy")]
     RegistryPolicyUnchanged,
     #[msg("redundancy buffer must be between 1 and 8")]
     InvalidRedundancyBuffer,
@@ -53,11 +53,9 @@ pub enum MolphaError {
     DelegateCannotBeOwner,
     #[msg("subscription delegate_count >= plan.max_delegates")]
     DelegateCapReached,
-    #[msg("registration_salt must not be zero")]
-    InvalidRegistrationSalt,
     #[msg("the nodes and the provider that signed are fewer than signatures_required")]
     InsufficientSigners,
-    #[msg("signatures_required is below protocol min_signers")]
+    #[msg("signatures_required is below the registry version's min_signatures")]
     SignaturesBelowMinSigners,
     #[msg("Signer bits outside selection bitmap")]
     SignersNotSubsetOfSelection,
@@ -106,8 +104,6 @@ pub enum MolphaError {
     GuiltySetEmpty,
     #[msg("node is permanently tombstoned")]
     NodeTombstoned,
-    #[msg("node is not Frozen")]
-    NodeNotFrozen,
     #[msg("node is still inside its freeze window")]
     NodeStillFrozen,
     #[msg("node is already present in the current registry")]
@@ -245,7 +241,7 @@ pub enum MolphaError {
     InvalidAdmissionDelay,
     #[msg("the admission delay has not passed yet")]
     AdditionNotMature,
-    #[msg("the member is not waiting to be admitted")]
+    #[msg("the member is not waiting to enter the registry")]
     AdditionNotPending,
     #[msg("the attestation names a provider key whose account is missing or is another key's")]
     UnknownProviderKey,

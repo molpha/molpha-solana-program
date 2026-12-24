@@ -8,9 +8,7 @@ use crate::{
     error::MolphaError,
     events::{EpochCreated, ProtocolInitialized},
     program::Molpha,
-    state::{
-        epoch::TAU_MIN, EpochState, ProtocolConfig, Registry, RegistryState, MAX_REDUNDANCY_BUFFER,
-    },
+    state::{epoch::TAU_MIN, EpochState, ProtocolConfig, Registry, RegistryState},
 };
 
 #[derive(AnchorSerialize, AnchorDeserialize, Clone, Debug)]
@@ -52,6 +50,7 @@ pub fn initialize(ctx: Context<Initialize>, args: InitializeArgs) -> Result<()> 
     protocol_config.withdrawal_cooldown_slots = args.withdrawal_cooldown_slots;
     protocol_config.x402_round_base = args.x402_round_base;
     protocol_config.min_signers = args.min_signers;
+    protocol_config.redundancy_buffer = args.redundancy_buffer;
     protocol_config.epoch_len_seconds = args.epoch_len_seconds;
     protocol_config.ticket_grace_seconds = args.ticket_grace_seconds;
     protocol_config.target_tickets_per_epoch = args.target_tickets_per_epoch;
@@ -61,11 +60,6 @@ pub fn initialize(ctx: Context<Initialize>, args: InitializeArgs) -> Result<()> 
     protocol_config.validate()?;
     protocol_config.bump = ctx.bumps.protocol_config;
     require!(args.initial_tau >= TAU_MIN, MolphaError::InvalidInitialTau);
-
-    require!(
-        (1..=MAX_REDUNDANCY_BUFFER).contains(&args.redundancy_buffer),
-        MolphaError::InvalidRedundancyBuffer
-    );
 
     ctx.accounts.registry_state.init(ctx.bumps.registry_state);
     ctx.accounts.registry.load_init()?.init_genesis(
@@ -97,7 +91,6 @@ pub fn initialize(ctx: Context<Initialize>, args: InitializeArgs) -> Result<()> 
             args.initial_tau,
             config.min_availability_bps,
             config.min_availability_samples,
-            config.min_signers,
             authority,
             bump,
         );

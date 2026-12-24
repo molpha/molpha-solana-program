@@ -10,7 +10,6 @@ pub struct ProtocolConfigUpdated {
     pub minimum_node_deposit: u64,
     pub withdrawal_cooldown_slots: u64,
     pub x402_round_base: u64,
-    pub min_signers: u8,
     pub epoch_len_seconds: u64,
     pub ticket_grace_seconds: u64,
     pub target_tickets_per_epoch: u32,
@@ -31,6 +30,7 @@ pub struct ProtocolInitialized {
     pub initialized_at: i64,
 }
 
+/// A node was admitted: its key can sign from this registry version on.
 #[event]
 pub struct NodeRegistered {
     pub node: Pubkey,
@@ -86,42 +86,28 @@ pub struct NodeDepositWithdrawn {
     pub withdrawn_at: i64,
 }
 
+/// A registry version went live, whatever published it. The one event a relayer has to follow; the
+/// previous root is in the previous version's event and snapshot. The instruction's own event says
+/// what changed.
 #[event]
-pub struct RegistryUpdated {
-    pub new_version: u32,
-    /// Node slots of the new version, holes included.
-    pub node_count: u16,
-    pub redundancy_buffer: u8,
-    pub reason: RegistryVersionReason,
-    pub updated_at: i64,
-}
-
-#[derive(AnchorSerialize, AnchorDeserialize, Clone, Copy, Debug)]
-pub enum RegistryVersionReason {
-    NodeAdded,
-    NodeRemoved,
-    PolicyChanged,
-    NodePunished,
-    NodeReinstated,
-}
-
-/// The first node entered the registry, which starts the root chain. Every later version has a root.
-#[event]
-pub struct RegistryAnchored {
+pub struct RegistryPublished {
     pub version: u32,
-    pub previous_root: [u8; 32],
     pub root: [u8; 32],
-    pub published_at: u64,
+    /// The version's `active_from`, which the root commits to.
+    pub published_at: i64,
     pub min_signatures: u8,
+    pub redundancy_buffer: u8,
+    /// Node slots of the version, holes included.
+    pub node_count: u8,
 }
 
-/// The next registry version, whatever publishes it, takes this redundancy buffer. Equal to the
-/// buffer in force when a waiting change was dropped.
+/// `RegistryPublished` follows when `min_signers` changed and the registry holds nodes. A new
+/// redundancy buffer alone waits for the next version.
 #[event]
-pub struct RedundancyBufferStaged {
+pub struct RegistryPolicyUpdated {
+    pub min_signers: u8,
     pub redundancy_buffer: u8,
-    pub current_version: u32,
-    pub staged_at: i64,
+    pub updated_at: i64,
 }
 
 #[event]
@@ -133,8 +119,8 @@ pub struct AdmissionDelaySet {
     pub set_at: i64,
 }
 
-/// A member registered and is waiting out the admission delay. `NodeRegistered` or
-/// `ProviderRegistered` follows when it is activated.
+/// A member registered. `NodeRegistered` or `ProviderRegistered` follows when it is activated, from
+/// `matures_at` on.
 #[event]
 pub struct AdditionQueued {
     pub member: Pubkey,

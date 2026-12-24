@@ -47,21 +47,28 @@ order, and are never reused; the Molpha signer is always id 0. `kind` says what 
 | Leaves through `deactivate_node` | yes | yes | no |
 | Changes its key with | `rotate_node_key` | `add_provider_key`, `revoke_provider_key` | the same two |
 
-`claim_node_rewards`, `withdraw_node_deposit`, `reinstate_node` and slashing take nodes only and
-refuse the other kinds with `MemberKindMismatch`. One authority may run several members.
+`claim_node_rewards`, `withdraw_node_deposit` and slashing take nodes only and refuse the other
+kinds with `MemberKindMismatch`. One authority may run several members.
 
-- For a node, `register_node`, `deactivate_node`, `reinstate_node` and `rotate_node_key` each create
-  an immutable `Registry` version `N+1`; so do a new `min_signers` in `update_config` and a
-  punishment. A punishment whose guilty nodes have all left the registry already creates none.
-  Provider changes never create one.
-- `update_registry_policy` changes the redundancy buffer. The change waits for the next version
-  instead of publishing one (see [Registry root chain](#registry-root-chain)).
+- A member joins in two steps. `register_node` creates the member, takes a node's deposit and claims
+  the key; `activate_member` lets the key sign. Without an [admission delay](#admission-delay) both
+  go in one transaction, which still fits a legacy packet.
+- For a node, `activate_member`, `deactivate_node` and `rotate_node_key` each create an immutable
+  `Registry` version `N+1`; so do a new `min_signers` and a punishment. A punishment whose guilty
+  nodes have all left the registry already creates none. Provider changes never create one.
+- `update_registry_policy` sets what a version is published with: `min_signers` and the redundancy
+  buffer, both kept in `ProtocolConfig`. A new `min_signers` publishes a version, once there is a
+  node. A new buffer alone waits for the next one (see
+  [Registry root chain](#registry-root-chain)).
+- A version's `min_signatures` is the quorum floor of every attestation and ticket that names it.
+  After `min_signers` is raised, rounds of the previous version still pass at the old floor until its
+  grace ends.
+- Every version emits one `RegistryPublished` event, whichever instruction published it.
 - A `Registry` version stores, for each node slot in order, the node's member id and its secp256k1
   signing key `(x, y)`, 68 bytes per slot. Verification reads node keys from the version a round
   names, so `submit_attestation` and `submit_ticket` take no per-node accounts.
-- A version's account is a 64-byte header followed by exactly its slots, so it costs what its
-  membership needs. A registry holds up to 64 nodes, one per bit of `node_bitmap`. See
-  [Registry snapshots](#registry-snapshots).
+- A version's account is a 64-byte header followed by room for 64 node slots, one per bit of
+  `node_bitmap`. See [Registry snapshots](#registry-snapshots).
 - `Member` accounts are permanent, so historical rounds and rewards can always be resolved. They
   hold a node's current key and the ids of a provider's active keys.
 - A member registers a compressed secp256k1 key with a domain-separated Schnorr proof of possession
@@ -102,7 +109,7 @@ A rotation publishes a version, so it changes the next version's address. A fili
 the old address fails and has to be rebuilt; a rotation can delay a punishment this way but not
 escape it, and only once per cooldown.
 
-A frozen node cannot rotate: rotation is for active members. `reinstate_node` brings it back with
+A frozen node cannot rotate: rotation is for active members. `activate_member` brings it back with
 the key it was frozen with, and the owner can rotate once it is active again.
 
 ## Provider keys
@@ -145,7 +152,7 @@ follow it through a chain of roots: each version's root commits to the previous 
 its publication time, `min_signers` and every node key. The encoding is frozen and
 specified in `docs/registry-sync.md` of `molpha-verifier`; this program calls that crate for it.
 
-- `RegistryState` holds the current version and its root. `current_version` (offset 8, `u32` LE)
+- `RegistryState` holds the current version and its root; the next version is always one more. `current_version` (offset 8, `u32` LE)
   and `root` (offset 12, 32 bytes) never move: nodes read them straight from the account.
   `next_member_id`, `next_provider_key_id` and the provider log are there too.
 - Each `Registry` snapshot keeps its own `root` and `min_signatures`, next to its publication time
@@ -153,7 +160,7 @@ specified in `docs/registry-sync.md` of `molpha-verifier`; this program calls th
   closed, so a relayer can rebuild any version for a mirror that is behind.
 - Every published version extends the chain, whichever instruction publishes it.
 - A version that changes no key and not `min_signers` has no valid encoding and would stop every
-  mirror for good. That is why a buffer change is staged, and why the program refuses one with
+  mirror for good. That is why a new buffer waits for one, and why the program refuses one with
   `EmptyRegistryVersion`.
 
 ### Starting the chain
@@ -179,11 +186,12 @@ again. The program does not check this.
 default) to 7 days. It limits what a stolen authority key can do, because a waiting member can be
 seen and cancelled before it signs anything.
 
-- With a delay of 0, `register_node` publishes a node's version, or creates a provider's key, at once.
-- With a delay, `register_node` leaves the member `Pending` until `matures_at`: its key is in no
-  version, in no `ProviderKey` and in no log entry. The deposit is locked and the key claimed already. Once the delay has passed, anyone can call
-  `activate_addition`. Before that the member's owner or the authority can call `cancel_addition`;
-  a cancelled node can withdraw its deposit at once.
+- `register_node` leaves every member `Pending` until `matures_at`: its key is in no version, in no
+  `ProviderKey` and in no log entry. The deposit is locked and the key claimed already.
+- Once the delay has passed, anyone can call `activate_member`; with a delay of 0 that is in the same
+  transaction. The authority cannot call it earlier for a waiting member.
+- Until it is activated, the member's owner or the authority can call `cancel_addition`; a cancelled
+  node can withdraw its deposit at once.
 - Raising the delay applies at once. Lowering it applies after the delay in force has passed, so a
   stolen key cannot switch it off. Members already waiting keep the time they were given.
 - The delay covers new members only. Key changes need the member's own keys, and a reinstated
@@ -257,8 +265,9 @@ may `submit_ticket`. The round must:
 The round's whole selection is re-derived and counted in the epoch's `EpochState` as selected and
 signed per node. Counters are keyed by an epoch roster of member ids, because registry positions
 move between versions. A `TicketMarker` keyed by round identity `(source_id, k, ts)` stops the
-same round counting twice; it can be closed once the epoch stops accepting tickets. An epoch pins
-`min_signers` when it is created, so later config updates do not invalidate its pending tickets.
+same round counting twice; it can be closed once the epoch stops accepting tickets. The quorum floor
+is the `min_signatures` of the registry version the ticket names, so a later policy change does not
+invalidate pending tickets.
 
 The round timestamp `ts` is in unix milliseconds. Epoch boundaries and chain clocks are in
 seconds.
@@ -306,7 +315,7 @@ how long a key a node rotated away from can still be used against it.
   its `ProviderKey` is passed as `provider_key_a` or `provider_key_b`; a revoked one still proves
   what the nodes signed. A provider is never guilty.
 - Inactivity freezes a node whose inclusion rate in a finalized epoch is below the availability
-  floor, without taking principal. There is one case per node per epoch. `reinstate_node` restores
+  floor, without taking principal. There is one case per node per epoch. `activate_member` restores
   the node after its freeze window, or earlier when called by the authority.
 
 ## Withdrawals

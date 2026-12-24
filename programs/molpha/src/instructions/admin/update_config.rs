@@ -1,9 +1,6 @@
 use anchor_lang::prelude::*;
 
-use crate::{
-    events::{ProtocolConfigUpdated, RegistryUpdated, RegistryVersionReason},
-    state::{ProtocolConfig, Registry, RegistryState, RegistryTransition},
-};
+use crate::{events::ProtocolConfigUpdated, state::ProtocolConfig};
 
 #[derive(AnchorSerialize, AnchorDeserialize, Clone, Debug)]
 pub struct UpdateConfigArgs {
@@ -13,7 +10,6 @@ pub struct UpdateConfigArgs {
     pub max_settlement_delay_seconds: u64,
     pub challenger_bounty_bps: u16,
     pub x402_round_base: u64,
-    pub min_signers: u8,
     /// Epoch parameters apply to epochs created after this update, never to existing ones.
     pub epoch_len_seconds: u64,
     pub ticket_grace_seconds: u64,
@@ -23,19 +19,15 @@ pub struct UpdateConfigArgs {
     pub protocol_fee_bps: u16,
 }
 
-/// A new `min_signers` publishes a registry version, because the root commits to it: mirrors learn
-/// it the way they learn a new node. Before the first node there is no root yet, and the first
-/// version takes it. Nothing else here reaches the registry.
+/// Everything but the registry policy, which `update_registry_policy` sets.
 pub fn update_config(ctx: Context<UpdateConfig>, args: UpdateConfigArgs) -> Result<()> {
     let protocol_config = &mut ctx.accounts.protocol_config;
-    let min_signers_changed = protocol_config.min_signers != args.min_signers;
     protocol_config.reward_per_signature = args.reward_per_signature;
     protocol_config.max_settlement_delay_seconds = args.max_settlement_delay_seconds;
     protocol_config.challenger_bounty_bps = args.challenger_bounty_bps;
     protocol_config.minimum_node_deposit = args.minimum_node_deposit;
     protocol_config.withdrawal_cooldown_slots = args.withdrawal_cooldown_slots;
     protocol_config.x402_round_base = args.x402_round_base;
-    protocol_config.min_signers = args.min_signers;
     protocol_config.epoch_len_seconds = args.epoch_len_seconds;
     protocol_config.ticket_grace_seconds = args.ticket_grace_seconds;
     protocol_config.target_tickets_per_epoch = args.target_tickets_per_epoch;
@@ -51,7 +43,6 @@ pub fn update_config(ctx: Context<UpdateConfig>, args: UpdateConfigArgs) -> Resu
         minimum_node_deposit: args.minimum_node_deposit,
         withdrawal_cooldown_slots: args.withdrawal_cooldown_slots,
         x402_round_base: args.x402_round_base,
-        min_signers: args.min_signers,
         epoch_len_seconds: args.epoch_len_seconds,
         ticket_grace_seconds: args.ticket_grace_seconds,
         target_tickets_per_epoch: args.target_tickets_per_epoch,
@@ -60,39 +51,11 @@ pub fn update_config(ctx: Context<UpdateConfig>, args: UpdateConfigArgs) -> Resu
         protocol_fee_bps: args.protocol_fee_bps,
     });
 
-    if min_signers_changed && ctx.accounts.registry_state.has_root() {
-        publish_min_signers(ctx)?;
-    }
-    Ok(())
-}
-
-fn publish_min_signers(ctx: Context<UpdateConfig>) -> Result<()> {
-    let now = Clock::get()?.unix_timestamp;
-    let accounts = ctx.accounts;
-    accounts.registry_state.republish(&RegistryTransition {
-        current: &accounts.current_registry,
-        next: &accounts.new_registry,
-        payer: &accounts.authority,
-        system_program: &accounts.system_program,
-        grace_active_until: accounts.protocol_config.get_grace_active_until(now)?,
-        min_signatures: accounts.protocol_config.min_signers,
-        now,
-        bump: ctx.bumps.new_registry,
-    })?;
-    let registry = Registry::load_published(&accounts.new_registry)?;
-    emit!(RegistryUpdated {
-        new_version: registry.version,
-        node_count: u16::from(registry.node_count),
-        redundancy_buffer: registry.redundancy_buffer,
-        reason: RegistryVersionReason::PolicyChanged,
-        updated_at: now,
-    });
     Ok(())
 }
 
 #[derive(Accounts)]
 pub struct UpdateConfig<'info> {
-    #[account(mut)]
     pub authority: Signer<'info>,
 
     #[account(
@@ -102,29 +65,4 @@ pub struct UpdateConfig<'info> {
         bump = protocol_config.bump
     )]
     pub protocol_config: Box<Account<'info, ProtocolConfig>>,
-
-    #[account(
-        mut,
-        seeds = [RegistryState::SEED_PREFIX],
-        bump = registry_state.bump,
-    )]
-    pub registry_state: Box<Account<'info, RegistryState>>,
-
-    #[account(
-        mut,
-        seeds = [Registry::SEED_PREFIX, registry_state.current_version.to_le_bytes().as_ref()],
-        bump = current_registry.load()?.bump,
-    )]
-    pub current_registry: AccountLoader<'info, Registry>,
-
-    /// CHECK: the next registry version's PDA, created and written only when
-    /// `min_signers` changes.
-    #[account(
-        mut,
-        seeds = [Registry::SEED_PREFIX, registry_state.next_version.to_le_bytes().as_ref()],
-        bump,
-    )]
-    pub new_registry: UncheckedAccount<'info>,
-
-    pub system_program: Program<'info, System>,
 }

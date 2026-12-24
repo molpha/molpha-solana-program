@@ -1,4 +1,4 @@
-use core::cell::{Ref, RefMut};
+use core::cell::RefMut;
 
 use anchor_lang::prelude::*;
 use anchor_lang::Discriminator;
@@ -117,18 +117,6 @@ impl Registry {
         }))
     }
 
-    /// Read back the snapshot this instruction has just published.
-    pub(crate) fn load_published<'a>(account: &'a AccountInfo<'_>) -> Result<Ref<'a, Self>> {
-        let data = account.try_borrow_data()?;
-        require!(
-            data.starts_with(Self::DISCRIMINATOR),
-            ErrorCode::AccountDiscriminatorMismatch
-        );
-        Ok(Ref::map(data, |data| {
-            bytemuck::from_bytes(&data[Self::DISCRIMINATOR.len()..])
-        }))
-    }
-
     pub fn init_genesis(&mut self, redundancy_buffer: u8, active_from: i64, bump: u8) {
         self.redundancy_buffer = redundancy_buffer;
         self.active_from = active_from;
@@ -161,6 +149,11 @@ impl Registry {
             .position(|node| node.member_id == member_id && !node.is_vacant())
     }
 
+    /// Whether both versions hold the same nodes with the same keys, slot by slot.
+    pub fn has_same_nodes(&self, other: &Self) -> bool {
+        bytemuck::bytes_of(&self.nodes) == bytemuck::bytes_of(&other.nodes)
+    }
+
     /// The node slots as the verifier's entries.
     pub fn entries(&self) -> &[NodeEntry] {
         NodeEntry::slice_from_bytes(bytemuck::cast_slice(self.slots()))
@@ -177,8 +170,8 @@ impl Registry {
         }
     }
 
-    /// Start from the previous snapshot: the same nodes and policy, one version on. The previous
-    /// snapshot is stamped with the time its grace ends, the only change it ever sees.
+    /// Start from the previous snapshot: the same nodes, one version on. The previous snapshot is
+    /// stamped with the time its grace ends, the only change it ever sees.
     pub fn copy_from_previous(
         &mut self,
         previous: &mut Registry,
@@ -188,7 +181,6 @@ impl Registry {
     ) {
         self.version = previous.version + 1;
         self.node_count = previous.node_count;
-        self.redundancy_buffer = previous.redundancy_buffer;
         self.bump = bump;
         self.active_from = active_from;
         self.grace_active_until = 0;

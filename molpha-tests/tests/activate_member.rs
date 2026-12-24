@@ -1,4 +1,5 @@
-//! `reinstate_node`: bringing a frozen node back into the registry.
+//! `activate_member` on a frozen node: bringing it back into the registry. `registry_sync.rs` covers
+//! new members and the admission delay.
 //!
 //! The node is frozen through a genuine epoch inactivity filing before each reinstatement.
 
@@ -41,7 +42,7 @@ fn a_thawed_node_is_reinstated_by_anyone_and_rejoins_the_registry() {
     p.env.advance_seconds(INACTIVITY_FREEZE_SECS + 1);
     let stranger = p.env.keypair();
     let expected_version = p.current_version() + 1;
-    let ix = p.reinstate_node_ix(&stranger.pubkey(), &owner);
+    let ix = p.activate_member_ix(&stranger.pubkey(), p.node_pda(&owner));
     let meta = p.env.send_ok(&[ix], &[&stranger]);
 
     let node: Member = p.env.get(&node_pda);
@@ -64,7 +65,7 @@ fn a_still_frozen_node_cannot_be_reinstated_by_a_stranger() {
     let owner = p.nodes[index].owner.pubkey();
     let stranger = p.env.keypair();
 
-    let ix = p.reinstate_node_ix(&stranger.pubkey(), &owner);
+    let ix = p.activate_member_ix(&stranger.pubkey(), p.node_pda(&owner));
     let failed = p.env.send_err(&[ix], &[&stranger]);
     assert_molpha_error(&failed, MolphaError::NodeStillFrozen);
     assert_eq!(
@@ -78,7 +79,7 @@ fn a_still_frozen_node_cannot_be_reinstated_early_by_its_owner() {
     let (mut p, index) = frozen_protocol();
     let owner = p.nodes[index].owner.insecure_clone();
 
-    let ix = p.reinstate_node_ix(&owner.pubkey(), &owner.pubkey());
+    let ix = p.activate_member_ix(&owner.pubkey(), p.node_pda(&owner.pubkey()));
     let failed = p.env.send_err(&[ix], &[&owner]);
     assert_molpha_error(&failed, MolphaError::NodeStillFrozen);
     assert_eq!(
@@ -93,7 +94,7 @@ fn the_protocol_authority_may_thaw_a_node_early() {
     let owner = p.nodes[index].owner.pubkey();
     let authority = p.authority.insecure_clone();
 
-    let ix = p.reinstate_node_ix(&authority.pubkey(), &owner);
+    let ix = p.activate_member_ix(&authority.pubkey(), p.node_pda(&owner));
     p.env.send_ok(&[ix], &[&authority]);
     assert_eq!(
         p.env.get::<Member>(&p.nodes[index].pda).status,
@@ -108,9 +109,9 @@ fn an_active_node_has_nothing_to_reinstate() {
     let owner = p.nodes[0].owner.pubkey();
     let caller = p.env.keypair();
 
-    let ix = p.reinstate_node_ix(&caller.pubkey(), &owner);
+    let ix = p.activate_member_ix(&caller.pubkey(), p.node_pda(&owner));
     let failed = p.env.send_err(&[ix], &[&caller]);
-    assert_molpha_error(&failed, MolphaError::NodeNotFrozen);
+    assert_molpha_error(&failed, MolphaError::AdditionNotPending);
 }
 
 #[test]
@@ -122,9 +123,9 @@ fn a_voluntarily_deactivated_node_is_not_reinstated_this_way() {
     p.env.send_ok(&[ix], &[&owner]);
 
     let caller = p.env.keypair();
-    let ix = p.reinstate_node_ix(&caller.pubkey(), &owner.pubkey());
+    let ix = p.activate_member_ix(&caller.pubkey(), p.node_pda(&owner.pubkey()));
     let failed = p.env.send_err(&[ix], &[&caller]);
-    assert_molpha_error(&failed, MolphaError::NodeNotFrozen);
+    assert_molpha_error(&failed, MolphaError::AdditionNotPending);
 }
 
 #[test]
@@ -140,9 +141,9 @@ fn a_tombstoned_node_is_never_reinstated_even_by_the_authority() {
     });
 
     let authority = p.authority.insecure_clone();
-    let ix = p.reinstate_node_ix(&authority.pubkey(), &owner.pubkey());
+    let ix = p.activate_member_ix(&authority.pubkey(), p.node_pda(&owner.pubkey()));
     let failed = p.env.send_err(&[ix], &[&authority]);
-    assert_molpha_error(&failed, MolphaError::NodeNotFrozen);
+    assert_molpha_error(&failed, MolphaError::AdditionNotPending);
 }
 
 #[test]
@@ -158,7 +159,7 @@ fn a_frozen_node_that_is_still_in_the_registry_is_not_added_twice() {
 
     let owner = p.nodes[0].owner.pubkey();
     let caller = p.env.keypair();
-    let ix = p.reinstate_node_ix(&caller.pubkey(), &owner);
+    let ix = p.activate_member_ix(&caller.pubkey(), p.node_pda(&owner));
     let failed = p.env.send_err(&[ix], &[&caller]);
     assert_molpha_error(&failed, MolphaError::NodeAlreadyInRegistry);
 }
@@ -171,7 +172,7 @@ fn reinstatement_requires_the_next_registry_version() {
     let caller = p.env.keypair();
 
     let skipped = p.current_version() + 2;
-    let ix = p.reinstate_node_raw_ix(&caller.pubkey(), &owner, skipped);
+    let ix = p.activate_node_at_ix(&caller.pubkey(), p.node_pda(&owner), skipped);
 
     let failed = p.env.send_err(&[ix], &[&caller]);
     assert_anchor_error(&failed, anchor_lang::error::ErrorCode::ConstraintSeeds);

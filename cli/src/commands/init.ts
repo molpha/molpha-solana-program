@@ -4,6 +4,7 @@ import {
   U64_MAX,
   validateInitialTau,
   validateProtocolConfig,
+  validateRegistryPolicy,
 } from "../lib/protocol-config";
 import {
   ASSOCIATED_TOKEN_PROGRAM_ID,
@@ -228,6 +229,7 @@ export function registerInitCommand(program: Command): void {
         initialTau: resolveInitialTau(options, config),
       };
       validateProtocolConfig(args);
+      validateRegistryPolicy(args);
       validateInitialTau(args.initialTau);
       const treasury = getAssociatedTokenAddressSync(
         args.usdcMint,

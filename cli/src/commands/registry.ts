@@ -11,6 +11,7 @@ import {
 import { Command } from "commander";
 import { fetchAccountOrNull } from "../lib/accounts";
 import { CliContext, getCliContext } from "../lib/client";
+import { buildActivateMember } from "../lib/activation";
 import { deriveNodeId } from "../lib/ids";
 import {
   MemberAccount,
@@ -21,6 +22,7 @@ import {
 } from "../lib/members";
 import {
   currentAdmissionDelay,
+  currentRegistryVersion,
   fetchRegistry,
   RegistryAccount,
 } from "../lib/registry";
@@ -37,11 +39,11 @@ import {
   findMemberPda,
   findNodeDepositVault,
   findProtocolConfigPda,
-  findProviderKeyPda,
   findRegistryPda,
   findRegistryStatePda,
   findKeyXClaimPda,
 } from "../lib/pdas";
+import { validateRegistryPolicy } from "../lib/protocol-config";
 import { buildRegisterNodeArgs } from "../lib/signing/register-node";
 import {
   hexToBytes,
@@ -64,11 +66,9 @@ export function registerRegistryCommands(program: Command): void {
       const ctx = await getCliContext(command);
       const loaded = await loadRegistryState(ctx);
       const currentVersion = Number(loaded.state.currentVersion);
-      const nextVersion = Number(loaded.state.nextVersion);
       writeJson({
         address: loaded.address.toBase58(),
         currentVersion,
-        nextVersion,
         nextMemberId: Number(loaded.state.nextMemberId),
         root: bytesHex(loaded.state.root),
         providerLog: {
@@ -81,7 +81,10 @@ export function registerRegistryCommands(program: Command): void {
           ctx.programId,
           currentVersion,
         )[0].toBase58(),
-        nextRegistry: findRegistryPda(ctx.programId, nextVersion)[0].toBase58(),
+        nextRegistry: findRegistryPda(
+          ctx.programId,
+          currentVersion + 1,
+        )[0].toBase58(),
       });
     });
 
@@ -141,13 +144,12 @@ export function registerRegistryCommands(program: Command): void {
   registry
     .command("register")
     .description(
-      "Register a node and create the next registry version. The Molpha signer registers before any member (`provider register --molpha-signer`)",
+      "Register a node, and activate it in the same transaction unless an admission delay is set. The Molpha signer registers before any member (`provider register --molpha-signer`)",
     )
     .requiredOption(
       "--secp-pubkey <hex>",
       "33-byte compressed secp256k1 pubkey",
     )
-    .requiredOption("--registration-salt <hex>", "32-byte registration salt")
     .requiredOption("--pop-sig-r <hex>", "32-byte even-Y Schnorr nonce x")
     .requiredOption("--pop-sig-s <hex>", "32-byte Schnorr response scalar")
     .option("--ip <dotted>", "IPv4 endpoint", "127.0.0.1")
@@ -170,9 +172,7 @@ export function registerRegistryCommands(program: Command): void {
       if (!config || !state) throw new Error("Protocol is not initialized");
 
       const currentVersion = Number(state.currentVersion);
-      const newRegistryVersion = currentVersion + 1;
       const [currentRegistry] = findRegistryPda(ctx.programId, currentVersion);
-      const [newRegistry] = findRegistryPda(ctx.programId, newRegistryVersion);
       const current = await fetchRegistry(ctx.program, currentRegistry);
       if (!current)
         throw new Error(`Current registry ${currentVersion} is missing`);
@@ -184,16 +184,7 @@ export function registerRegistryCommands(program: Command): void {
         ? loadKeypair(options.nodeOwnerWallet)
         : ctx.payer;
       const secpPubkey = hexToBytes(options.secpPubkey, 33, "secp pubkey");
-      const registrationSalt = hexToBytes(
-        options.registrationSalt,
-        32,
-        "registration salt",
-      );
-      const nodeId = deriveNodeId(
-        nodeOwner.publicKey,
-        secpPubkey,
-        registrationSalt,
-      );
+      const nodeId = deriveNodeId(nodeOwner.publicKey, secpPubkey);
       const id = Number(state.nextMemberId);
       const [node] = findMemberPda(ctx.programId, id);
       const [keyXClaim] = findKeyXClaimPda(ctx.programId, secpPubkey);
@@ -209,7 +200,6 @@ export function registerRegistryCommands(program: Command): void {
 
       const args = {
         ...buildRegisterNodeArgs({
-          registrationSalt,
           secp256k1PubkeyCompressed: secpPubkey,
           popSigR: hexToBytes(options.popSigR, 32, "PoP signature r"),
           popSigS: hexToBytes(options.popSigS, 32, "PoP signature s"),
@@ -219,6 +209,7 @@ export function registerRegistryCommands(program: Command): void {
       };
 
       const delaySeconds = currentAdmissionDelay(state);
+      const activation = buildActivateMember(ctx, { id, isNode: true, state });
       const builder = (ctx.program.methods as any)
         .registerNode(args)
         .accountsPartial({
@@ -226,11 +217,8 @@ export function registerRegistryCommands(program: Command): void {
           nodeOwner: nodeOwner.publicKey,
           protocolConfig,
           registryState,
-          currentRegistry,
-          newRegistry,
           member: node,
           keyXClaim,
-          providerKey: null,
           ownerUsdc,
           nodeDepositVault,
           systemProgram: SystemProgram.programId,
@@ -241,6 +229,8 @@ export function registerRegistryCommands(program: Command): void {
         ]);
       if (!nodeOwner.publicKey.equals(ctx.wallet.publicKey))
         builder.signers([nodeOwner]);
+      if (delaySeconds === 0)
+        builder.postInstructions([await activation.builder.instruction()]);
       const signature = await builder.rpc();
       writeJson({
         signature,
@@ -254,8 +244,7 @@ export function registerRegistryCommands(program: Command): void {
           : {
               // The lowest hole, else the slot after the last.
               nodeIndex: nextRegistrySlot(current),
-              registryVersion: newRegistryVersion,
-              registry: newRegistry.toBase58(),
+              ...activation.result,
             }),
       });
     });
@@ -533,77 +522,56 @@ export function registerRegistryCommands(program: Command): void {
     });
 
   registry
-    .command("set-buffer")
+    .command("set-policy")
     .description(
-      "Change the redundancy buffer. The change waits for the next registry version",
+      "Set what a registry version is published with. A new min signers publishes a version; a new redundancy buffer alone waits for the next one",
     )
-    .requiredOption("--value <number>", "new redundancy buffer")
+    .option(
+      "--min-signers <count>",
+      "minimum signatures_required accepted for attestations and tickets",
+    )
+    .option(
+      "--redundancy-buffer <count>",
+      "nodes selected on top of the quorum",
+    )
     .action(async (options, command: Command) => {
       const ctx = await getCliContext(command);
-      const value = parseInteger(options.value, "redundancy buffer");
-      if (value < 0 || value > 255)
-        throw new Error("redundancy buffer must fit u8");
+      if (
+        options.minSigners === undefined &&
+        options.redundancyBuffer === undefined
+      )
+        throw new Error("Give --min-signers, --redundancy-buffer or both");
+      const [protocolConfig] = findProtocolConfigPda(ctx.programId);
+      const config = await fetchAccountOrNull<any>(
+        ctx.program,
+        "protocolConfig",
+        protocolConfig,
+      );
+      if (!config) throw new Error("Protocol is not initialized");
+      const policy = {
+        minSigners: Number(options.minSigners ?? config.minSigners),
+        redundancyBuffer: Number(
+          options.redundancyBuffer ?? config.redundancyBuffer,
+        ),
+      };
+      validateRegistryPolicy(policy);
       const { address: registryState, state } = await loadRegistryState(ctx);
       const currentVersion = Number(state.currentVersion);
       const signature = await (ctx.program.methods as any)
-        .updateRegistryPolicy(value)
+        .updateRegistryPolicy(policy.minSigners, policy.redundancyBuffer)
         .accountsPartial({
           authority: ctx.wallet.publicKey,
-          protocolConfig: findProtocolConfigPda(ctx.programId)[0],
-          registryState,
-          currentRegistry: findRegistryPda(ctx.programId, currentVersion)[0],
-        })
-        .rpc();
-      writeJson({
-        signature,
-        stagedRedundancyBuffer: value,
-        registryVersion: currentVersion,
-      });
-    });
-
-  registry
-    .command("reinstate")
-    .description(
-      "Restore a frozen node to the current registry after its freeze window (or earlier as protocol authority)",
-    )
-    .option("--id <number>", "member id of the node")
-    .option(
-      "--node-owner <pubkey>",
-      "or its owner (defaults to signer; protocol authority may target another owner)",
-    )
-    .action(async (options, command: Command) => {
-      const ctx = await getCliContext(command);
-      const [protocolConfig] = findProtocolConfigPda(ctx.programId);
-      const [registryState] = findRegistryStatePda(ctx.programId);
-      const state = await fetchAccountOrNull<any>(
-        ctx.program,
-        "registryState",
-        registryState,
-      );
-      if (!state) throw new Error("Registry state is not initialized");
-      const currentVersion = Number(state.currentVersion);
-      const newRegistryVersion = currentVersion + 1;
-      const [currentRegistry] = findRegistryPda(ctx.programId, currentVersion);
-      const [newRegistry] = findRegistryPda(ctx.programId, newRegistryVersion);
-      const { address: node, id } = await resolveNode(ctx, options);
-
-      const signature = await (ctx.program.methods as any)
-        .reinstateNode()
-        .accountsPartial({
-          caller: ctx.wallet.publicKey,
           protocolConfig,
           registryState,
-          currentRegistry,
-          newRegistry,
-          member: node,
+          currentRegistry: findRegistryPda(ctx.programId, currentVersion)[0],
+          newRegistry: findRegistryPda(ctx.programId, currentVersion + 1)[0],
           systemProgram: SystemProgram.programId,
         })
         .rpc();
       writeJson({
         signature,
-        id,
-        node: node.toBase58(),
-        registryVersion: newRegistryVersion,
+        ...policy,
+        registryVersion: await currentRegistryVersion(ctx.program),
       });
     });
 
@@ -639,45 +607,32 @@ export function registerRegistryCommands(program: Command): void {
   registry
     .command("activate")
     .description(
-      "Admit a member whose admission delay has passed: a node in the next registry version, a provider with its key. Anyone may call it",
+      "Admit a member whose admission delay has passed, or a frozen node whose freeze is over (earlier as the protocol authority): a node in the next registry version, a provider with its key. Anyone may call it",
     )
-    .requiredOption("--id <number>", "member id")
+    .option("--id <number>", "member id")
+    .option(
+      "--node-owner <pubkey>",
+      "or the owner of a node; the signer by default",
+    )
     .action(async (options, command: Command) => {
       const ctx = await getCliContext(command);
-      const pending = await loadPendingMember(ctx, options.id);
-      const { address: registryState, state } = await loadRegistryState(ctx);
-      const currentVersion = Number(state.currentVersion);
-      const newRegistryVersion = Number(state.nextVersion);
-      const providerKeyId = Number(state.nextProviderKeyId);
-      const isNode = isNodeMember(pending.member);
-      const [newRegistry] = findRegistryPda(ctx.programId, newRegistryVersion);
-      const [providerKey] = findProviderKeyPda(ctx.programId, providerKeyId);
-      const signature = await (ctx.program.methods as any)
-        .activateAddition()
-        .accountsPartial({
-          caller: ctx.wallet.publicKey,
-          protocolConfig: findProtocolConfigPda(ctx.programId)[0],
-          registryState,
-          currentRegistry: isNode
-            ? findRegistryPda(ctx.programId, currentVersion)[0]
-            : null,
-          newRegistry: isNode ? newRegistry : null,
-          providerKey: isNode ? null : providerKey,
-          member: pending.address,
-          systemProgram: SystemProgram.programId,
-        })
-        .rpc();
-      writeJson({
-        signature,
-        id: pending.id,
-        member: pending.address.toBase58(),
-        ...(isNode
-          ? {
-              registryVersion: newRegistryVersion,
-              registry: newRegistry.toBase58(),
-            }
-          : { providerKeyId, providerKey: providerKey.toBase58() }),
+      const { address, id, member } =
+        options.id === undefined
+          ? await resolveNode(ctx, options)
+          : await loadMember(ctx, parseInteger(options.id, "id"));
+      const status = variantName(member.status);
+      if (status !== "pending" && status !== "frozen")
+        throw new Error(
+          `Member ${id} is ${status}: there is nothing to activate`,
+        );
+      const { state } = await loadRegistryState(ctx);
+      const { builder, result } = buildActivateMember(ctx, {
+        id,
+        isNode: isNodeMember(member),
+        state,
       });
+      const signature = await builder.rpc();
+      writeJson({ signature, id, member: address.toBase58(), ...result });
     });
 
   registry

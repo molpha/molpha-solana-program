@@ -631,7 +631,7 @@ fn a_frozen_node_rejoins_with_the_key_it_holds_now() {
 
     p.env.advance_seconds(86_400 + 1);
     let stranger = p.env.keypair();
-    let ix = p.reinstate_node_ix(&stranger.pubkey(), &owner);
+    let ix = p.activate_member_ix(&stranger.pubkey(), p.node_pda(&owner));
     p.env.send_ok(&[ix], &[&stranger]);
 
     let current = p.env.registry(p.current_version());
@@ -648,7 +648,7 @@ fn a_frozen_node_rejoins_with_the_key_it_holds_now() {
 
 /// A rotation copies a snapshot, creates it and a key claim, and verifies two signatures: the
 /// current key's and the new key's proof of possession. `deactivate_node` pays the same snapshot
-/// cost with no signatures (about 18k), and `register_node` pays the same proof of possession, so
+/// cost with no signatures (about 18k), and registering a node pays the same proof of possession, so
 /// a rotation lands near a registration: the proof of possession is almost all of it.
 const ROTATE_CU_CEILING: u64 = 480_000;
 
@@ -663,14 +663,14 @@ fn a_rotation_stays_inside_its_compute_ceiling() {
     let owner: Keypair = p.env.keypair();
     let deposit = p.args.minimum_node_deposit;
     p.fund_usdc(&owner.pubkey(), deposit * 4);
-    let args = p.register_node_args(&owner.pubkey(), &newcomer, [0xcc; 32], 9_100);
+    let args = p.register_node_args(&owner.pubkey(), &newcomer, 9_100);
     let authority = p.authority.insecure_clone();
-    let ix = p.register_node_ix(&owner.pubkey(), &args, &authority.pubkey());
-    let registration = p.env.send_ok(&[ix], &[&authority, &owner]);
+    let ixs = p.register_and_activate_node_ixs(&owner.pubkey(), &args);
+    let registration = p.env.send_ok(&ixs, &[&authority, &owner]);
 
     let rotation = p.rotate_node_key(0, fresh_key("rotate-cu-new"));
     println!(
-        "ROTATE_NODE_KEY cu={} register_node cu={} deactivate_node cu={}",
+        "ROTATE_NODE_KEY cu={} register and activate cu={} deactivate_node cu={}",
         rotation.compute_units_consumed,
         registration.compute_units_consumed,
         deactivation.compute_units_consumed
