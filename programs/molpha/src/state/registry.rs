@@ -245,7 +245,11 @@ impl Deref for RegistryRef<'_> {
     }
 }
 
-/// A registry account borrowed for writing: its header and its whole node table.
+/// A registry account borrowed for writing: its header, and a node table with all the room the
+/// account has. Derefs to the header.
+///
+/// Every operation keeps the first `node_count` records as the node slots, the last of them live,
+/// and the rest zeroed.
 pub struct RegistryMut<'a> {
     header: RefMut<'a, Registry>,
     table: RefMut<'a, [RegistryNode]>,
@@ -304,12 +308,6 @@ impl<'a> RegistryMut<'a> {
         &self.table[..usize::from(self.header.node_count)]
     }
 
-    /// The header for writing, together with the node slots.
-    pub fn parts(&mut self) -> (&mut Registry, &[RegistryNode]) {
-        let count = usize::from(self.header.node_count);
-        (&mut self.header, &self.table[..count])
-    }
-
     /// The node slots as the verifier's entries.
     pub fn entries(&self) -> &[NodeEntry] {
         entries(self.nodes())
@@ -321,52 +319,30 @@ impl<'a> RegistryMut<'a> {
         self.header.min_signatures = min_signatures;
     }
 
-    /// The snapshot as something to build on: its header and the whole table it has room for.
-    pub fn builder(&mut self) -> RegistryBuilder<'_> {
-        RegistryBuilder {
-            header: &mut self.header,
-            table: &mut self.table,
-        }
-    }
-}
-
-/// A snapshot under construction: its header, and a node table whose length is the room the account
-/// has. Every operation keeps `table[..node_count]` as the node slots, the last of them live, and
-/// the rest zeroed.
-pub struct RegistryBuilder<'a> {
-    pub header: &'a mut Registry,
-    pub table: &'a mut [RegistryNode],
-}
-
-impl RegistryBuilder<'_> {
-    fn nodes(&self) -> &[RegistryNode] {
-        &self.table[..usize::from(self.header.node_count)]
-    }
-
     /// Start from the previous snapshot: the same nodes and policy, one version on. The previous
     /// snapshot is stamped with the time its grace ends, the only change it ever sees.
     pub fn copy_from_previous(
         &mut self,
-        previous: &mut Registry,
-        previous_nodes: &[RegistryNode],
+        previous: &mut RegistryMut<'_>,
         grace_active_until: i64,
         active_from: i64,
         bump: u8,
     ) -> Result<()> {
-        require!(
-            previous_nodes.len() == usize::from(previous.node_count)
-                && previous_nodes.len() <= self.table.len(),
-            MolphaError::NodeCapExceeded
-        );
+        let count = previous.nodes().len();
+        require!(count <= self.table.len(), MolphaError::NodeCapExceeded);
         self.header.version = previous.version + 1;
         self.header.node_count = previous.node_count;
         self.header.redundancy_buffer = previous.redundancy_buffer;
         self.header.bump = bump;
         self.header.active_from = active_from;
         self.header.grace_active_until = 0;
-        self.table[..previous_nodes.len()].copy_from_slice(previous_nodes);
-        previous.grace_active_until = grace_active_until;
+        self.table[..count].copy_from_slice(previous.nodes());
+        previous.header.grace_active_until = grace_active_until;
         Ok(())
+    }
+
+    pub fn set_redundancy_buffer(&mut self, buffer: u8) {
+        self.header.redundancy_buffer = buffer;
     }
 
     /// Add a node and its key in the lowest vacant slot, or after the last one when there is none.
@@ -413,6 +389,14 @@ impl RegistryBuilder<'_> {
         while self.nodes().last().is_some_and(RegistryNode::is_vacant) {
             self.header.node_count -= 1;
         }
+    }
+}
+
+impl Deref for RegistryMut<'_> {
+    type Target = Registry;
+
+    fn deref(&self) -> &Registry {
+        &self.header
     }
 }
 
