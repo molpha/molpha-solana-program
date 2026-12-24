@@ -17,7 +17,7 @@ use crate::{
     events::{AdditionQueued, NodeRegistered, ProviderRegistered, RegistryAnchored},
     state::{
         compressed_key_x, derive_node_id, KeyXClaim, Member, MemberEndpoint, MemberKind,
-        ProtocolConfig, ProviderKey, Registry, RegistryRef, RegistryState, RegistryTransition,
+        ProtocolConfig, ProviderKey, Registry, RegistryState, RegistryTransition,
     },
     utils::{pda_account::create_pda, pop_error},
 };
@@ -226,7 +226,7 @@ fn admit_node(
         id: member.id,
     });
     if is_first {
-        let published = RegistryRef::load(next)?;
+        let published = Registry::load_published(next)?;
         emit!(RegistryAnchored {
             version: registry_version,
             previous_root: registry_anchor(&crate::ID.to_bytes()),

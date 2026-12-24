@@ -373,18 +373,12 @@ use a version 0 transaction with an address lookup table: 20 guilty nodes take 7
 
 ### Registry snapshots
 
-Every instruction that changes the node set publishes a new version, in an account sized to its
-slots, holes included: `64 + 68 × slots` bytes.
+Every instruction that changes the node set publishes a new version. Its account always has room for
+all 64 slots: 4,416 bytes, about 0.0117 SOL of rent (at 2,575 lamports per byte, December 2026).
 
-| Node slots | Account bytes | Rent    |
-| ---------- | ------------- | ------- |
-| 13         | 948           | ~0.0075 |
-| 30         | 2,104         | ~0.0155 |
-| 64         | 4,416         | ~0.0316 |
-
-Rent is in SOL and is not returned: versions are never closed. The publishing instruction creates
-the account itself, since one instruction can create up to 10 KiB. Lamports sent to a version's
-address before it exists do not block it. A 65th node fails with `NodeCapExceeded`.
+Rent is not returned: versions are never closed. The publishing instruction creates the account
+itself, since one instruction can create up to 10 KiB. Lamports sent to a version's address before
+it exists do not block it; they stay in the account. A 65th node fails with `NodeCapExceeded`.
 
 ## Trust model and known limitations
 

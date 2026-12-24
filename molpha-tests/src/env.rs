@@ -928,7 +928,7 @@ pub struct RegistrySnapshot {
     pub keys: Vec<([u8; 32], [u8; 32])>,
     /// The node table as the verifier reads it, holes included.
     pub entries: Vec<molpha_verifier::NodeEntry>,
-    /// Length of the account, which is the header plus exactly the node table.
+    /// Length of the account, which has room for every slot.
     pub data_len: usize,
 }
 
@@ -943,8 +943,12 @@ impl RegistrySnapshot {
         let node_count = usize::from(body[20]);
         assert_eq!(
             data.len(),
-            molpha::state::Registry::space(node_count),
-            "a registry account holds exactly its node table"
+            molpha::state::Registry::SPACE,
+            "a registry account has room for every slot"
+        );
+        assert!(
+            body[56 + node_count * 68..].iter().all(|byte| *byte == 0),
+            "records past the slots in use are zeroed"
         );
         let entries: Vec<_> = (0..node_count)
             .map(|slot| {

@@ -3,41 +3,18 @@ import { PublicKey } from "@solana/web3.js";
 import { findRegistryStatePda } from "./pdas";
 import { RegistryLike, RegistryNodeLike } from "./signing/attestation";
 
-/** Bytes before a registry's node table: the Anchor discriminator and the header. */
-export const REGISTRY_HEADER_LEN = 64;
-/** One node record: member id (u32, little-endian), then the signing key's `x` and `y`. */
-export const REGISTRY_NODE_LEN = 68;
-
-/** Size of a registry account with `nodes` node slots. Mirrors `Registry::space`. */
-export function registrySpace(nodes: number): number {
-  return REGISTRY_HEADER_LEN + nodes * REGISTRY_NODE_LEN;
+/** The node slots in use of a decoded registry account, holes included. */
+export function registryNodes(registry: any): RegistryNodeLike[] {
+  return registry.nodes
+    .slice(0, Number(registry.nodeCount))
+    .map((node: any) => ({
+      memberId: Buffer.from(node.memberId).readUInt32LE(0),
+      x: Uint8Array.from(node.x),
+      y: Uint8Array.from(node.y),
+    }));
 }
 
-/**
- * The node table of a registry account, read from its raw data: a fixed header, then exactly
- * `nodeCount` records. The IDL describes the header only, so the table is decoded here.
- */
-export function decodeRegistryNodes(
-  data: Uint8Array,
-  nodeCount: number,
-): RegistryNodeLike[] {
-  if (data.length !== registrySpace(nodeCount)) {
-    throw new Error(
-      `registry account is ${data.length} bytes, not the ${registrySpace(nodeCount)} of ${nodeCount} node slots`,
-    );
-  }
-  return Array.from({ length: nodeCount }, (_, slot) => {
-    const start = REGISTRY_HEADER_LEN + slot * REGISTRY_NODE_LEN;
-    const record = Buffer.from(data.subarray(start, start + REGISTRY_NODE_LEN));
-    return {
-      memberId: record.readUInt32LE(0),
-      x: Uint8Array.from(record.subarray(4, 36)),
-      y: Uint8Array.from(record.subarray(36, 68)),
-    };
-  });
-}
-
-/** A registry snapshot: its decoded header fields, and its node table. */
+/** A registry snapshot: its header fields, and the node slots in use. */
 export type RegistryAccount = RegistryLike & {
   version: number;
   redundancyBuffer: number;
@@ -51,17 +28,16 @@ export async function fetchRegistry(
 ): Promise<RegistryAccount | null> {
   const info = await program.provider.connection.getAccountInfo(address);
   if (!info) return null;
-  let header: any;
+  let registry: any;
   try {
-    header = program.coder.accounts.decode("registry", info.data);
+    registry = program.coder.accounts.decode("registry", info.data);
   } catch (_error) {
     return null;
   }
-  const nodeCount = Number(header.nodeCount);
   return {
-    ...header,
-    nodeCount,
-    nodes: decodeRegistryNodes(info.data, nodeCount),
+    ...registry,
+    nodeCount: Number(registry.nodeCount),
+    nodes: registryNodes(registry),
   };
 }
 

@@ -1,7 +1,7 @@
 use anchor_lang::prelude::*;
 use molpha_verifier::bitmap::{for_each_set_bit, Bitmap};
 
-use crate::{error::MolphaError, state::RegistryRef};
+use crate::{error::MolphaError, state::Registry};
 
 /// Nodes one epoch can count. More than a registry has slots, since a slot can change hands within an
 /// epoch.
@@ -206,7 +206,7 @@ impl EpochState {
     /// counted because the roster is full.
     pub fn record_ticket(
         &mut self,
-        registry: &RegistryRef<'_>,
+        registry: &Registry,
         selection: Bitmap,
         signers: Bitmap,
         hints: &[u16],

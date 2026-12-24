@@ -7,11 +7,8 @@ use molpha_verifier::SignerXy;
 
 use crate::{
     error::MolphaError,
-    state::{
-        AdmissionDelay, Member, ProviderKey, Registry, RegistryMut, RegistryRef,
-        MAX_REDUNDANCY_BUFFER, NODE_SLOTS,
-    },
-    utils::pda_account::{create_pda, settle_rent},
+    state::{AdmissionDelay, Member, ProviderKey, Registry, MAX_REDUNDANCY_BUFFER},
+    utils::pda_account::create_pda,
 };
 
 /// Mutable pointer to the current immutable registry snapshot, and the heads of the two hash chains
@@ -168,7 +165,7 @@ impl RegistryState {
     /// refused.
     fn extend_root_chain(
         &mut self,
-        next: &mut RegistryMut<'_>,
+        next: &mut Registry,
         previous_min_signatures: u8,
         min_signatures: u8,
     ) -> Result<()> {
@@ -187,7 +184,7 @@ impl RegistryState {
 
     fn set_root(
         &mut self,
-        registry: &mut RegistryMut<'_>,
+        registry: &mut Registry,
         previous_root: [u8; 32],
         min_signatures: u8,
     ) -> Result<()> {
@@ -201,7 +198,8 @@ impl RegistryState {
             min_signatures,
             &self.node_keys_hash,
         );
-        registry.set_root(self.root, min_signatures);
+        registry.root = self.root;
+        registry.min_signatures = min_signatures;
         Ok(())
     }
 
@@ -226,28 +224,16 @@ impl RegistryState {
     }
 
     /// Publish the next registry version: copy the current snapshot into the next account, run
-    /// `apply` on the copy, size the account to the nodes it ends up with, and extend the root
-    /// chain by the version.
-    ///
-    /// `added` is how many nodes `apply` may add; one that takes a hole adds no slot.
-    fn publish<F, R>(
-        &mut self,
-        transition: &RegistryTransition<'_, '_>,
-        added: usize,
-        apply: F,
-    ) -> Result<R>
+    /// `apply` on the copy, and extend the root chain by the version.
+    fn publish<F, R>(&mut self, transition: &RegistryTransition<'_, '_>, apply: F) -> Result<R>
     where
-        F: FnOnce(&mut RegistryMut<'_>) -> Result<R>,
+        F: FnOnce(&mut Registry) -> Result<R>,
     {
-        // Room for every current slot, and for the ones being added. A removal leaves the table
-        // larger than it needs, and an insert that takes a hole adds no slot; the account is shrunk
-        // once the final count is known. The cap itself is enforced where a slot is added.
-        let slots = usize::from(transition.current.load()?.node_count) + added;
         create_pda(
             transition.next,
             transition.payer,
             transition.system_program,
-            Registry::space(slots.min(NODE_SLOTS)),
+            Registry::SPACE,
             &[
                 Registry::SEED_PREFIX,
                 &self.next_version.to_le_bytes(),
@@ -255,9 +241,9 @@ impl RegistryState {
             ],
         )?;
 
-        let (result, slot_count) = {
-            let mut current = RegistryMut::load(transition.current.as_ref())?;
-            let mut next = RegistryMut::load_init(transition.next)?;
+        let result = {
+            let mut current = transition.current.load_mut()?;
+            let mut next = Registry::load_created(transition.next)?;
             // Mirrors refuse a version published before its predecessor.
             let active_from = transition.now.max(current.active_from);
             next.copy_from_previous(
@@ -265,18 +251,15 @@ impl RegistryState {
                 transition.grace_active_until,
                 active_from,
                 transition.bump,
-            )?;
+            );
             if let Some(buffer) = self.staged_buffer() {
-                next.set_redundancy_buffer(buffer);
+                next.redundancy_buffer = buffer;
                 self.staged_redundancy_buffer = 0;
             }
             let result = apply(&mut next)?;
-            let slot_count = usize::from(next.node_count);
             self.extend_root_chain(&mut next, current.min_signatures, transition.min_signatures)?;
-            (result, slot_count)
+            result
         };
-        transition.next.resize(Registry::space(slot_count))?;
-        settle_rent(transition.next, transition.payer)?;
 
         self.current_version = self.next_version;
         self.next_version = self.next_version.checked_add(1).unwrap();
@@ -290,7 +273,7 @@ impl RegistryState {
         member_id: u32,
         key: SignerXy,
     ) -> Result<u8> {
-        self.publish(transition, 1, |next| next.insert_node(member_id, key))
+        self.publish(transition, |next| next.insert_node(member_id, key))
     }
 
     /// Publish a version in which a node signs with `key`, at the slot it already holds. Every
@@ -301,7 +284,7 @@ impl RegistryState {
         member_id: u32,
         key: SignerXy,
     ) -> Result<()> {
-        self.publish(transition, 0, |next| next.replace_key(member_id, key))
+        self.publish(transition, |next| next.replace_key(member_id, key))
     }
 
     /// Publish a version without the listed nodes. Their slots become holes; every other node keeps
@@ -316,12 +299,12 @@ impl RegistryState {
         member_ids: &[u32],
     ) -> Result<bool> {
         {
-            let current = RegistryRef::load(transition.current.as_ref())?;
+            let current = transition.current.load()?;
             if !member_ids.iter().any(|id| current.slot_of(*id).is_some()) {
                 return Ok(false);
             }
         }
-        self.publish(transition, 0, |next| {
+        self.publish(transition, |next| {
             next.remove_nodes(member_ids);
             Ok(true)
         })
@@ -329,7 +312,7 @@ impl RegistryState {
 
     /// Publish a version with the same nodes, for a new `min_signers`.
     pub fn republish(&mut self, transition: &RegistryTransition<'_, '_>) -> Result<()> {
-        self.publish(transition, 0, |_| Ok(()))
+        self.publish(transition, |_| Ok(()))
     }
 
     pub fn seeds(&self) -> [&[u8]; 2] {

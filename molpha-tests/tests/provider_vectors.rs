@@ -124,7 +124,7 @@ fn parse() -> Vectors {
 
 /// The `Registry` account bytes for `reg`: header, then the node table.
 fn registry_account(reg: &Reg, bump: u8) -> Vec<u8> {
-    let mut data = vec![0u8; Registry::space(reg.node_count)];
+    let mut data = vec![0u8; Registry::SPACE];
     data[..8].copy_from_slice(Registry::DISCRIMINATOR);
     // grace_active_until = 0 (current), active_from = 0.
     data[24..28].copy_from_slice(&reg.version.to_le_bytes());

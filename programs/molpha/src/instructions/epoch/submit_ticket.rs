@@ -8,7 +8,7 @@ use crate::{
     events::{TicketRosterOverflow, TicketSubmitted},
     state::{
         dispatch_message, ticket_hash, ticket_id, EpochState, Gateway, GatewayStatus,
-        ProtocolConfig, Registry, RegistryRef, TicketMarker, MAX_TICKETS_PER_EPOCH,
+        ProtocolConfig, Registry, TicketMarker, MAX_TICKETS_PER_EPOCH,
     },
     utils::{
         attestation::{committee, require_registry_active_at, verify_attestation_core},
@@ -98,7 +98,7 @@ pub fn submit_ticket(
         &coalition_key,
     )?;
 
-    let registry = RegistryRef::load(ctx.accounts.registry.as_ref())?;
+    let registry = ctx.accounts.registry.load()?;
     let selection = committee(&attestation, &registry)?;
     let signers = Bitmap::new(attestation.signature.node_bitmap);
     // Verification accepts any quorum of live nodes, so tickets police the committee themselves:

@@ -210,7 +210,7 @@ fn the_registry_holds_the_node_table_and_nothing_else() {
     assert_eq!(version, 2, "one version per node, none per provider");
     let data = p.env.account_data(&pda::registry(version));
 
-    assert_eq!(data.len(), 64 + 68 * 2);
+    assert_eq!(data.len(), 64 + 68 * 64);
     assert_eq!(u32_at(&data, 24), version);
     assert_eq!(data[28..30], [2, 2], "node_count, redundancy_buffer");
     assert_eq!(data[31], p.config().min_signers);
@@ -221,4 +221,5 @@ fn the_registry_holds_the_node_table_and_nothing_else() {
         assert_eq!(&data[at + 4..at + 36], node.key.x.as_ref());
         assert_eq!(&data[at + 36..at + 68], node.key.y.as_ref());
     }
+    assert!(data[64 + 68 * 2..].iter().all(|byte| *byte == 0));
 }

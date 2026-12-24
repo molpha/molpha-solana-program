@@ -149,7 +149,7 @@ pub struct Initialize<'info> {
     #[account(
         init,
         payer = authority,
-        space = Registry::space(0),
+        space = Registry::SPACE,
         seeds = [Registry::SEED_PREFIX, 0u32.to_le_bytes().as_ref()],
         bump
     )]
