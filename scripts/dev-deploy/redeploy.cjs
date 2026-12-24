@@ -597,6 +597,7 @@ async function verify(ctx, slot, wiped) {
       programId: DEV_PROGRAM_ID,
       slot,
       registryVersion: version,
+      registryRoot: Buffer.from(state.root).toString("hex"),
       nodeCount: Number(registry.nodeCount),
       wiped,
     },
