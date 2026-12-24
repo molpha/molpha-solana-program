@@ -499,8 +499,6 @@ function registerMolphaSigner(ctx, signer) {
     signer.p2pKey ?? authority.publicKey.toBase58(),
     "--secp-pubkey",
     pop.secpPubkey,
-    "--registration-salt",
-    pop.registrationSalt,
     "--pop-sig-r",
     pop.popSigR,
     "--pop-sig-s",
