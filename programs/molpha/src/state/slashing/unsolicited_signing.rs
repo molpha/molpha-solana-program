@@ -4,7 +4,7 @@ use solana_keccak_hasher::hashv;
 use molpha_verifier::{Attestation, Bitmap, CoalitionKey};
 
 use crate::error::MolphaError;
-use crate::state::{Evidence, EvidenceAccounts, RegistryRef};
+use crate::state::{Evidence, EvidenceAccounts};
 use crate::utils::attestation::committee;
 use crate::utils::slash::{attestation_hash, verify_evidence_signature};
 
@@ -26,8 +26,7 @@ impl Evidence for UnsolicitedSigningEvidence {
         // The committee is drawn by the round's node quorum: one node less when a provider signed.
         let signers = Bitmap::new(attestation.signature.node_bitmap);
         let selection = {
-            let registry_account = ctx.evidence_registry.to_account_info();
-            let registry = RegistryRef::load(&registry_account)?;
+            let registry = ctx.evidence_registry.load()?;
             committee(attestation, &registry)?
         };
         require!(

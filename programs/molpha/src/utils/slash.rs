@@ -16,7 +16,7 @@ use molpha_verifier::CoalitionKey;
 use crate::{
     error::{map_attestation_accounts_err, MolphaError},
     events::NodePunished,
-    state::{EvidenceAccounts, Member, MemberStatus, Offence, Registry, RegistryRef},
+    state::{EvidenceAccounts, Member, MemberStatus, Offence, Registry},
     utils::attestation::committee,
 };
 
@@ -88,7 +88,7 @@ pub(crate) fn slash_guilty_nodes<'info>(
     let mut batch = PunishmentBatch::default();
     let kind = input.offence.kind();
 
-    let registry = RegistryRef::load(input.evidence_registry.as_ref())?;
+    let registry = input.evidence_registry.load()?;
     let mut cursor = 0usize;
     for_each_set_bit(input.guilty_bitmap, |bit_pos| {
         let account_info = input
@@ -163,7 +163,7 @@ pub struct SlashInput<'info, 'a> {
 /// bits in that pair are filed separately. Quorum is not required.
 pub(crate) fn require_signers_selected(
     attestation: &Attestation,
-    registry: &RegistryRef<'_>,
+    registry: &Registry,
 ) -> Result<()> {
     let nodes = Bitmap::new(attestation.signature.node_bitmap);
     require!(

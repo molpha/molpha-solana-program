@@ -4,7 +4,7 @@ use solana_keccak_hasher::hashv;
 use molpha_verifier::{Bitmap, CoalitionKey, NonceEquationError};
 
 use crate::error::{map_attestation_err, MolphaError};
-use crate::state::{Evidence, EvidenceAccounts, Member, RegistryRef, NODE_SLOTS};
+use crate::state::{Evidence, EvidenceAccounts, Member, NODE_SLOTS};
 use crate::utils::slash::canonical_pair;
 
 pub const DOMAIN_NONCE_REUSE: &[u8] = b"MOLPHA_NONCE_REUSE_V1";
@@ -62,7 +62,7 @@ impl Evidence for NonceReuseEvidence {
         require!(ctx.remaining.len() == 1, MolphaError::InvalidNodeAccount);
         // The key the node signed with is the one the snapshot recorded, which a later rotation
         // may have replaced in the node's own account.
-        let registered = RegistryRef::load(ctx.evidence_registry.as_ref())?.node(node_index)?;
+        let registered = ctx.evidence_registry.load()?.node(node_index)?;
         let node: Account<Member> = Account::try_from(&ctx.remaining[0])?;
         require!(
             node.id == registered.member_id(),

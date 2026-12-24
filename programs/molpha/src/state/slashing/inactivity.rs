@@ -4,9 +4,7 @@ use solana_keccak_hasher::hashv;
 use molpha_verifier::bitmap::Bitmap;
 
 use crate::error::MolphaError;
-use crate::state::{
-    EpochState, Evidence, EvidenceAccounts, Member, MemberStatus, RegistryRef, NODE_SLOTS,
-};
+use crate::state::{EpochState, Evidence, EvidenceAccounts, Member, MemberStatus, NODE_SLOTS};
 
 pub const DOMAIN_INACTIVITY: &[u8] = b"MOLPHA_INACTIVITY_V2";
 
@@ -38,7 +36,7 @@ impl Evidence for InactivityEvidence {
         require!(node_index < NODE_SLOTS, MolphaError::InvalidNodeIndex);
 
         let node: Account<Member> = Account::try_from(&ctx.remaining[0])?;
-        let registered = RegistryRef::load(ctx.evidence_registry.as_ref())?.node(node_index)?;
+        let registered = ctx.evidence_registry.load()?.node(node_index)?;
         require!(
             node.id == registered.member_id(),
             MolphaError::InvalidNodeAccount

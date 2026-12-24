@@ -339,41 +339,31 @@ fn provider_key_layout_matches_the_verifier() {
 /// The shared verifier reads node keys out of the `Registry` account by offset: a 64-byte header
 /// (discriminator, `grace_active_until`, `active_from`, `version`, `node_count`,
 /// `redundancy_buffer`, `bump`, `min_signatures` and `root`), then one 68-byte
-/// `(member_id, x, y)` record per slot. The account is exactly as long as its slots need, and both
-/// sides compute that length the same way.
+/// `(member_id, x, y)` record for each of the 64 slots, in use or not.
 #[test]
 fn registry_layout_matches_the_verifier() {
     use molpha::state::{Registry, RegistryNode, NODE_SLOTS};
     use molpha_verifier::solana::{registry_account_len, REGISTRY_HEADER_LEN, REGISTRY_NODE_LEN};
 
-    assert_eq!(Registry::HEADER_SPACE, REGISTRY_HEADER_LEN);
     assert_eq!(RegistryNode::LEN, REGISTRY_NODE_LEN);
     assert_eq!(REGISTRY_NODE_LEN, molpha_verifier::NodeEntry::LEN);
-    for slots in [0, 1, 12, 30, NODE_SLOTS] {
-        assert_eq!(Registry::space(slots), registry_account_len(slots));
-        assert_eq!(Registry::capacity_of(Registry::space(slots)), Some(slots));
-    }
-    assert_eq!(Registry::space(0), 64);
-    assert_eq!(Registry::space(1), 132);
-    assert_eq!(Registry::space(NODE_SLOTS), 4_416);
-    // A length that is not a header plus whole records is not a registry.
-    for len in [0, 32, 63, 65, 131, 133] {
-        assert_eq!(Registry::capacity_of(len), None, "length {len}");
-    }
+    assert_eq!(Registry::SPACE, registry_account_len(NODE_SLOTS));
+    assert_eq!(Registry::SPACE, 4_416);
 
-    let header = Registry {
-        grace_active_until: 0x1111,
-        active_from: 0x2222,
-        version: 0x0a0b_0c0d,
-        node_count: 2,
-        redundancy_buffer: 3,
-        bump: 4,
-        min_signatures: 6,
-        root: [5; 32],
-    };
+    let mut registry: Registry = bytemuck::Zeroable::zeroed();
+    registry.grace_active_until = 0x1111;
+    registry.active_from = 0x2222;
+    registry.version = 0x0a0b_0c0d;
+    registry.node_count = 2;
+    registry.redundancy_buffer = 3;
+    registry.bump = 4;
+    registry.min_signatures = 6;
+    registry.root = [5; 32];
+    registry.nodes[0] = RegistryNode::new(0x0102_0304, ([0x52; 32], [0x53; 32]));
+    registry.nodes[1] = RegistryNode::new(0x1112_1314, ([0x62; 32], [0x63; 32]));
     // After the 8-byte discriminator, which Anchor writes.
-    let body = bytemuck::bytes_of(&header);
-    assert_eq!(body.len(), REGISTRY_HEADER_LEN - 8);
+    let body = bytemuck::bytes_of(&registry);
+    assert_eq!(body.len(), Registry::SPACE - 8);
     assert_eq!(body[..8], 0x1111i64.to_le_bytes());
     assert_eq!(body[8..16], 0x2222i64.to_le_bytes());
     assert_eq!(body[16..20], 0x0a0b_0c0du32.to_le_bytes());
@@ -381,11 +371,7 @@ fn registry_layout_matches_the_verifier() {
     assert_eq!(body[24..56], [5; 32]);
 
     // A node record is the verifier's `NodeEntry`, byte for byte.
-    let nodes = [
-        RegistryNode::new(0x0102_0304, ([0x52; 32], [0x53; 32])),
-        RegistryNode::new(0x1112_1314, ([0x62; 32], [0x63; 32])),
-    ];
-    let table: &[u8] = bytemuck::cast_slice(&nodes);
+    let table = &body[REGISTRY_HEADER_LEN - 8..][..2 * REGISTRY_NODE_LEN];
     assert_eq!(table[..4], [4, 3, 2, 1]);
     assert_eq!(table[4..36], [0x52; 32]);
     assert_eq!(table[36..68], [0x53; 32]);

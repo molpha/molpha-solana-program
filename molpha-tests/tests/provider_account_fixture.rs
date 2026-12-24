@@ -70,7 +70,7 @@ fn export_provider_account_bytes() {
     assert_eq!(u32_at(&state, 89), 7, "next_member_id");
     for version in [full_version, hole_version] {
         let data = registry(version);
-        assert_eq!((data.len(), data[28]), (64 + 68 * 3, 3));
+        assert_eq!((data.len(), data[28]), (64 + 68 * 64, 3));
         for slot in 0..3 {
             let record = &data[64 + 68 * slot..][..68];
             if version == hole_version && slot == 1 {
