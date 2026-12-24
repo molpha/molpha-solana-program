@@ -42,6 +42,7 @@ pub fn claim_node_rewards(ctx: Context<ClaimNodeRewards>) -> Result<()> {
     )?;
 
     emit!(RewardsClaimed {
+        node: ctx.accounts.member.key(),
         beneficiary: ctx.accounts.member.authority,
         amount,
         claimed_at: Clock::get()?.unix_timestamp,

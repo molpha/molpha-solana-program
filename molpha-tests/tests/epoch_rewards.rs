@@ -69,7 +69,10 @@ fn a_full_cycle_pays_each_node_its_share_of_income() {
         .env
         .send_ok(&[p.claim_node_rewards_ix(&owner.pubkey())], &[&owner]);
     assert_eq!(p.env.token_balance(&destination), before + credit);
-    assert_eq!(only_event::<RewardsClaimed>(&meta).amount, credit);
+    let claimed = only_event::<RewardsClaimed>(&meta);
+    assert_eq!(claimed.node, p.nodes[0].pda);
+    assert_eq!(claimed.beneficiary, owner.pubkey());
+    assert_eq!(claimed.amount, credit);
     p.assert_solvent();
 }
 
