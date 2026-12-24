@@ -6,8 +6,10 @@
  * deploys a fresh Verifier and registers the same nodes in the same order, so both chains hold the
  * same registry version with every node at the same index.
  *
- * It keeps the verifier of the previous record when that one was built from the same commit, for the
- * same nodes and registry version, and still answers with them. Its address then stays the same.
+ * It keeps the verifier of the previous record when that one was built from the same commit for this
+ * very registry, by its root, and still answers with it: a rerun for the same Solana deployment. Every
+ * redeploy of the registry has another root, also with the same nodes, because the root covers when
+ * each version was published. A verifier of an earlier one could not follow the new root chain.
  *
  *   node scripts/dev-deploy/mirror.cjs evm|starknet --source <verifier checkout> \
  *     --manifest <json> --record <json> [--previous <json>] --out <json>
@@ -288,7 +290,10 @@ function main() {
   const { nodes } = readJson(options.manifest);
   const keys = nodes.map((node) => node.evm.privateKey.replace(/^0x/, ""));
   secrets.push(...keys);
-  const { registryVersion } = readJson(options.record).solana;
+  const { registryVersion, registryRoot } = readJson(options.record).solana;
+  if (!/^[0-9a-f]{64}$/.test(registryRoot ?? "")) {
+    throw new Error("The Solana record has no registryRoot");
+  }
   const commit = run("git", ["rev-parse", "HEAD"], {
     cwd: options.source,
   }).trim();
@@ -315,6 +320,7 @@ function main() {
     let reused = false;
     if (
       previous?.commit === commit &&
+      previous.registryRoot === registryRoot &&
       previous.nodeSet === nodeSet &&
       previous.chainId === chain.network.chainId
     ) {
@@ -337,7 +343,7 @@ function main() {
     }
     fs.writeFileSync(
       options.out,
-      `${JSON.stringify({ ...chain.network, verifier: address, registryVersion, commit, nodeSet }, null, 2)}\n`,
+      `${JSON.stringify({ ...chain.network, verifier: address, registryVersion, registryRoot, commit, nodeSet }, null, 2)}\n`,
     );
     console.log(
       `${options.chain}: ${reused ? "kept" : "ready"} ${address}, registry version ${registryVersion}, ${nodes.length} nodes`,

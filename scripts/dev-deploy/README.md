@@ -26,8 +26,10 @@ dev program ID and obeys only the upgrade authority.
 rewards on dev, the gateway's queued tickets (the last ones are kept in `previous/` on its host), and
 the indexer's database with the archived rounds.
 
-A verifier is deployed again only when its repository's `dev` commit, the nodes or the registry version
-changed. Otherwise it keeps its address.
+Every redeploy also deploys new verifiers: the registry's root covers when each version was published,
+so a new registry has a new root chain, which a verifier of the earlier one could not follow. Read their
+addresses from `dev.json` on the `dev-deployments` branch. Only a rerun for the same Solana deployment
+keeps a verifier that is already in place.
 
 ## Setup
 
