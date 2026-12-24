@@ -225,6 +225,7 @@ pub struct FeedUpdated {
 
 #[event]
 pub struct RewardsClaimed {
+    pub node: Pubkey,
     pub beneficiary: Pubkey,
     pub amount: u64,
     pub claimed_at: i64,
