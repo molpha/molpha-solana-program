@@ -54,9 +54,18 @@ function parseP2pKey(value: string): Uint8Array {
 }
 
 /**
- * The `register_node` argument for a provider or the Molpha signer. Anchor camel-cases the IDL field `p2p_key` to `p2PKey`
- * (a digit starts a new word); any other spelling serialises as 32 zero bytes, which the program
- * refuses as `InvalidP2pKey`. The proof of possession is the node one, over the node id of the
+ * The endpoint of a member of `kind`, a provider or the Molpha signer (`variantName(member.kind)`);
+ * the program refuses one of another kind than the member's. Anchor camel-cases the IDL field `p2p_key` to `p2PKey` (a digit starts a new word); any
+ * other spelling serialises as 32 zero bytes, which the program refuses as `InvalidP2pKey`.
+ */
+export function providerEndpoint(kind: string, p2pKey: Uint8Array) {
+  if (kind !== "provider" && kind !== "molphaSigner")
+    throw new Error(`A ${kind} has no p2p key`);
+  return { [kind]: { p2PKey: Array.from(p2pKey) } };
+}
+
+/**
+ * The `register_node` argument for a provider or the Molpha signer. The proof of possession is the node one, over the node id of the
  * provider authority and the key (`signNodePop`).
  */
 export function registerProviderArgs(a: {
@@ -66,11 +75,11 @@ export function registerProviderArgs(a: {
   popSigS: Uint8Array;
   molphaSigner?: boolean;
 }) {
-  const identity = { p2PKey: Array.from(a.p2pKey) };
   return {
-    endpoint: a.molphaSigner
-      ? { molphaSigner: identity }
-      : { provider: identity },
+    endpoint: providerEndpoint(
+      a.molphaSigner ? "molphaSigner" : "provider",
+      a.p2pKey,
+    ),
     secp256K1PubkeyCompressed: Array.from(a.secpPubkey),
     popSigR: Array.from(a.popSigR),
     popSigS: Array.from(a.popSigS),
@@ -415,12 +424,14 @@ export function registerProviderCommands(program: Command): void {
     .action(async (options, command: Command) => {
       const ctx = await getCliContext(command);
       const id = parseInteger(options.id, "id");
-      const { address } = await loadProvider(ctx, id);
+      const { address, member } = await loadProvider(ctx, id);
       const signature = await (ctx.program.methods as any)
-        // Anchor camel-cases the IDL field `p2p_key` to `p2PKey`; see `registerProviderArgs`.
-        .updateNodeEndpoint({
-          provider: { p2PKey: Array.from(parseP2pKey(options.p2pKey)) },
-        })
+        .updateNodeEndpoint(
+          providerEndpoint(
+            variantName(member.kind),
+            parseP2pKey(options.p2pKey),
+          ),
+        )
         .accountsPartial({
           nodeOwner: ctx.wallet.publicKey,
           member: address,

@@ -352,8 +352,9 @@ test("the rotation digest is bound to the account that rotates", () => {
   );
 });
 
-// `provider p2p-key` sends `update_node_endpoint` with the Provider variant: tag 1, then the key.
-test("a p2p key update is update_node_endpoint with the provider endpoint", () => {
+// `provider p2p-key` sends `update_node_endpoint` with the variant of the member's own kind (the
+// program refuses another): tag 1 for a provider, 2 for the Molpha signer, then the key.
+test("a p2p key update is update_node_endpoint with the member's kind of endpoint", () => {
   if (!fs.existsSync(idlFile)) return;
   const { AnchorProvider, Program } = require("@coral-xyz/anchor");
   const { Connection } = require("@solana/web3.js");
@@ -374,12 +375,18 @@ test("a p2p key update is update_node_endpoint with the provider endpoint", () =
     ),
   );
   const p2pKey = Array.from({ length: 32 }, (_, i) => i + 7);
-  const data = program.coder.instruction.encode("updateNodeEndpoint", {
-    endpoint: { provider: { p2PKey: p2pKey } },
-  });
-  assert.equal(data.length, 8 + 1 + 32);
-  assert.equal(data[8], 1);
-  assert.deepEqual([...data.subarray(9)], p2pKey);
+  const { providerEndpoint } = require("../dist/commands/provider");
+  const { variantName } = require("../dist/lib/members");
+  for (const [kind, tag] of [
+    [{ provider: {} }, 1],
+    [{ molphaSigner: {} }, 2],
+  ]) {
+    const data = program.coder.instruction.encode("updateNodeEndpoint", {
+      endpoint: providerEndpoint(variantName(kind), p2pKey),
+    });
+    assert.deepEqual([...data.subarray(8)], [tag, ...p2pKey]);
+  }
+  assert.throws(() => providerEndpoint("node", p2pKey), /no p2p key/);
   const node = program.coder.instruction.encode("updateNodeEndpoint", {
     endpoint: { node: { ip: [10, 0, 0, 1], port: 8080 } },
   });
