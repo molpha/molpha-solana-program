@@ -52,10 +52,17 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # `cli_ref` is the commit whose CLI fits the deployed program. This one is the last before
+          # the registry-sync change, after which `credit` reads an epoch's roster as member ids,
+          # not node addresses. Move it when the main program is redeployed. The `main` branch does
+          # not work here: its `keeper --once` can hang.
           - environment: main
             program_id: MoLFzbM2hpKDGRmsbvB4vLdrNLHyZU8TkXQ1izbbtmB
+            cli_ref: 0cfe456582eac125bb223d0b86dd514def1e0982
+          # Empty: the commit of this workflow. dev is redeployed from its branch.
           - environment: dev
             program_id: dzemhcTeUnUEhDcyUssWP8GfcMCYwKezVg4U1hvdEJe
+            cli_ref: ""
     # The keypair and RPC secrets are given only to the steps that use them, never to the job:
     # `yarn install` runs third-party install scripts and must not see them.
     env:
@@ -83,6 +90,7 @@ jobs:
         if: steps.config.outputs.enabled == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ matrix.cli_ref || github.sha }}
           persist-credentials: false
 
       - name: Setup Node
