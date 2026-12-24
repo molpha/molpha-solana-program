@@ -5,7 +5,7 @@
   "source_inventory": {
     "programs/molpha/src/allocator.rs": "91e05015760c51030ea0102d66982622ccc78a22d472491a037745bec810a315",
     "programs/molpha/src/error.rs": "03cc0678a78dc49c40e2952636d4217f400d85b1367d9eb65bc7b019a7751287",
-    "programs/molpha/src/events.rs": "97cebbe864252f16680461459260fbdcd27b3b85c62b0c621d29c13a71c1ce4b",
+    "programs/molpha/src/events.rs": "dc15c893cbc9f9e8f4aed55861e2690c8c9824ab98a9ba8980a6b9a976431f84",
     "programs/molpha/src/instructions/admin/add_plan.rs": "82b5d76143bbfe5d8cde7bc42f70774784209d91b3d81514692764b5ab0879ab",
     "programs/molpha/src/instructions/admin/initialize.rs": "f1d922622daecffaf127ec5d3a2b25167fce8bb2a530dbae08dda18434a991b6",
     "programs/molpha/src/instructions/admin/mod.rs": "7d693ef9716ea72d044bb58c85a0a04af3c43f5a87f848a5825e5b1d45b025e8",
@@ -28,7 +28,7 @@
     "programs/molpha/src/instructions/mod.rs": "5e2ef71e70a4a6035bfe05e01797c56651209802bc46c69e78cff1265dc0b023",
     "programs/molpha/src/instructions/node/activate_member.rs": "ca679188c9507f9e99eb1bca81b0fef227960334f7c89b535f18d2ff80d96867",
     "programs/molpha/src/instructions/node/cancel_addition.rs": "575c7453ebc40aba569159c6f899380fd861776c8429722b8ed7575abfaf7798",
-    "programs/molpha/src/instructions/node/claim_node_rewards.rs": "956ab66c821e77e68a0b6c37b24ed4b8c29625899f0dff041cf3dc5a85b84a3b",
+    "programs/molpha/src/instructions/node/claim_node_rewards.rs": "471b4d85d00ca63ceab79db22118474c3b0402a22a92a5cc7f762717f19d475f",
     "programs/molpha/src/instructions/node/deactivate_node.rs": "1570d0687f1086801e38c8bdc201f705b74373c1182db1d48b08aef45b81ad32",
     "programs/molpha/src/instructions/node/mod.rs": "a674f0f13fe25386f423e93d170ec6b3d9eb687862a7a8b2d3ff1c0af39b9a0a",
     "programs/molpha/src/instructions/node/provider_keys.rs": "662261e505d4e4114c1c82c1e623479f4cdcd0ecdf810de8fc4eb126756fe90b",
