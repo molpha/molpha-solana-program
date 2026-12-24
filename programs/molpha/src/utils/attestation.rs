@@ -39,20 +39,22 @@ pub(crate) fn committee(attestation: &Attestation, registry: &Registry) -> Resul
 ///
 /// Node keys come from the registry snapshot the attestation names. `provider_key` is the
 /// `ProviderKey` it names, passed exactly when it names one; the verifier checks that it is the
-/// right key and that it was active when the round was stamped. Callers add their own time and
-/// registry-liveness checks, and pass the snapshot's `redundancy_buffer` from the header they
-/// already read.
+/// right key and that it was active when the round was stamped. The threshold floor and the
+/// redundancy buffer are the snapshot's too: a mirror holds a round to the policy of its version, and
+/// so does this program. Callers add their own time and registry-liveness checks.
 pub(crate) fn verify_attestation_core<'info>(
     registry_acc: &AccountLoader<'info, Registry>,
     provider_key: Option<&AccountInfo<'info>>,
-    redundancy_buffer: u8,
-    min_signers: u8,
     attestation: &Attestation,
     coalition_key: &CoalitionKey,
 ) -> Result<()> {
+    let (min_signatures, redundancy_buffer) = {
+        let registry = registry_acc.load()?;
+        (registry.min_signatures, registry.redundancy_buffer)
+    };
     let signatures_required = attestation.payload.signatures_required;
     require!(
-        signatures_required >= min_signers,
+        signatures_required >= min_signatures,
         MolphaError::SignaturesBelowMinSigners
     );
 

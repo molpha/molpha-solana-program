@@ -1,14 +1,8 @@
 import { validateProtocolConfig } from "../lib/protocol-config";
-import { SystemProgram } from "@solana/web3.js";
 import { Command } from "commander";
 import { fetchAccountOrNull } from "../lib/accounts";
 import { getCliContext } from "../lib/client";
-import {
-  findProtocolConfigPda,
-  findRegistryPda,
-  findRegistryStatePda,
-} from "../lib/pdas";
-import { currentRegistryVersion } from "../lib/registry";
+import { findProtocolConfigPda } from "../lib/pdas";
 import {
   bn,
   optionOrConfig,
@@ -24,7 +18,6 @@ type UpdateConfigFile = {
   maxSettlementDelaySeconds?: string;
   challengerBountyBps?: number;
   x402RoundBase?: string;
-  minSigners?: number;
   epochLenSeconds?: string;
   ticketGraceSeconds?: string;
   targetTicketsPerEpoch?: number;
@@ -43,7 +36,6 @@ type ProtocolConfigAccount = {
   maxSettlementDelaySeconds: { toString(): string };
   challengerBountyBps: number;
   x402RoundBase: { toString(): string };
-  minSigners: number;
   epochLenSeconds: { toString(): string };
   ticketGraceSeconds: { toString(): string };
   targetTicketsPerEpoch: number;
@@ -55,7 +47,9 @@ type ProtocolConfigAccount = {
 export function registerUpdateConfigCommand(admin: Command): void {
   admin
     .command("update-config")
-    .description("Update protocol config (authority only)")
+    .description(
+      "Update protocol config (authority only). `registry set-policy` sets min signers and the redundancy buffer",
+    )
     .option("--config <path>", "json config file with fields to override")
     .option(
       "--withdrawal-cooldown-slots <slots>",
@@ -71,10 +65,6 @@ export function registerUpdateConfigCommand(admin: Command): void {
     .option(
       "--x402-round-base <amount>",
       "published x402 base price per round (pricing input only)",
-    )
-    .option(
-      "--min-signers <count>",
-      "minimum signatures_required accepted for attestations and tickets",
     )
     .option("--epoch-len-seconds <seconds>", "length of epochs created later")
     .option(
@@ -115,23 +105,16 @@ export function registerUpdateConfigCommand(admin: Command): void {
 
       const args = buildUpdateConfigArgs(options, config, current);
 
-      const currentVersion = await currentRegistryVersion(ctx.program);
-      const [currentRegistry] = findRegistryPda(ctx.programId, currentVersion);
       const signature = await (ctx.program.methods as any)
         .updateConfig(args)
         .accountsPartial({
           protocolConfig: protocolConfigPda,
           authority: ctx.wallet.publicKey,
-          registryState: findRegistryStatePda(ctx.programId)[0],
-          currentRegistry,
-          newRegistry: findRegistryPda(ctx.programId, currentVersion + 1)[0],
-          systemProgram: SystemProgram.programId,
         })
         .rpc();
 
       writeJson({
         signature,
-        registryVersion: await currentRegistryVersion(ctx.program),
         protocolConfig: protocolConfigPda.toBase58(),
       });
     });
@@ -196,10 +179,6 @@ export function buildUpdateConfigArgs(
         "x402 round base",
       ),
       "x402 round base",
-    ),
-    minSigners: Number(
-      optionOrConfig(options.minSigners, config.minSigners) ??
-        current.minSigners,
     ),
     epochLenSeconds: bn(
       optionOrConfig(

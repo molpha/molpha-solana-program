@@ -57,8 +57,7 @@ pub fn rotate_node_key(ctx: Context<RotateNodeKey>, proof: KeyRotationProof) -> 
             next: &accounts.new_registry,
             payer: &accounts.node_owner,
             system_program: &accounts.system_program,
-            grace_active_until: accounts.protocol_config.get_grace_active_until(now)?,
-            min_signatures: accounts.protocol_config.min_signers,
+            config: &accounts.protocol_config,
             now,
             bump: ctx.bumps.new_registry,
         },
@@ -113,7 +112,7 @@ pub struct RotateNodeKey<'info> {
     /// CHECK: the next registry version's PDA, created and written by the handler.
     #[account(
         mut,
-        seeds = [Registry::SEED_PREFIX, registry_state.next_version.to_le_bytes().as_ref()],
+        seeds = [Registry::SEED_PREFIX, (registry_state.current_version + 1).to_le_bytes().as_ref()],
         bump,
     )]
     pub new_registry: UncheckedAccount<'info>,

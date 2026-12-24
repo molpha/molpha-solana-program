@@ -9,7 +9,7 @@ use molpha_tests::env::{
     assert_anchor_error, assert_molpha_error, only_event, set_compute_unit_price,
 };
 use molpha_tests::pda;
-use molpha_tests::scenario::{update_config_ix, Duty, Protocol, SignedAttestation};
+use molpha_tests::scenario::{Duty, Protocol, SignedAttestation};
 use solana_keypair::Keypair;
 use solana_signer::Signer;
 
@@ -232,40 +232,25 @@ fn a_registry_cannot_count_a_round_dated_before_its_creation() {
     assert_eq!(p.env.epoch(0).tickets, 0);
 }
 
+/// The floor is the one of the registry version the round names, as on the mirrors: raising it does
+/// not touch rounds already signed, and applies to the next version at once, mid-epoch.
 #[test]
-fn a_quorum_floor_update_does_not_invalidate_an_existing_epochs_tickets() {
+fn a_ticket_is_held_to_the_quorum_floor_of_its_registry_version() {
     let (mut p, gateway, submitter) = setup();
-    let signed = p.sign_canonical(p.live_duty(3));
-    let a = &p.args;
-    let args = molpha::instructions::UpdateConfigArgs {
-        withdrawal_cooldown_slots: a.withdrawal_cooldown_slots,
-        minimum_node_deposit: a.minimum_node_deposit,
-        reward_per_signature: a.reward_per_signature,
-        max_settlement_delay_seconds: a.max_settlement_delay_seconds,
-        challenger_bounty_bps: a.challenger_bounty_bps,
-        x402_round_base: a.x402_round_base,
-        min_signers: 4,
-        epoch_len_seconds: a.epoch_len_seconds,
-        ticket_grace_seconds: a.ticket_grace_seconds,
-        target_tickets_per_epoch: a.target_tickets_per_epoch,
-        min_availability_bps: a.min_availability_bps,
-        min_availability_samples: a.min_availability_samples,
-        protocol_fee_bps: a.protocol_fee_bps,
-    };
+    let before = p.sign_canonical(p.live_duty(3));
     let authority = p.authority.insecure_clone();
-    p.env.send_ok(
-        &[update_config_ix(
-            &authority.pubkey(),
-            &args,
-            p.current_version(),
-        )],
-        &[&authority],
-    );
-    p.submit_ticket(&submitter, &gateway, &signed);
+    let ix = p.update_min_signers_ix(&authority.pubkey(), 4);
+    p.env.send_ok(&[ix], &[&authority]);
+    p.submit_ticket(&submitter, &gateway, &before);
     assert_eq!(p.env.epoch(0).tickets, 1);
-    assert_eq!(p.env.epoch(0).min_signers, 3);
-    p.finalize_epoch(0);
-    assert_eq!(p.env.epoch(2).min_signers, 4);
+
+    p.env.advance_seconds(1);
+    let below = p.sign_canonical(p.live_duty(3));
+    let failed = send(&mut p, &submitter, &gateway, &below).unwrap_err();
+    assert_molpha_error(&failed, MolphaError::SignaturesBelowMinSigners);
+    let at_floor = p.sign_canonical(p.live_duty(4));
+    p.submit_ticket(&submitter, &gateway, &at_floor);
+    assert_eq!(p.env.epoch(0).tickets, 2);
 }
 
 #[test]

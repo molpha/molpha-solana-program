@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 /**
- * Register nodes from a generated manifest via `register_node`.
+ * Register nodes from a generated manifest: `register_node` and `activate_member` in one transaction.
  * Every node that is not already on-chain must have `ip` and `port` set.
  * Registration is refused before any transaction if either is missing.
  *
@@ -105,7 +105,6 @@ function parseArgs(argv) {
 function buildRegisterNodeArgs(item) {
   const endpoint = requireNodeEndpoint(item.record);
   return {
-    registrationSalt: Array.from(item.registrationSalt),
     endpoint: { node: { ip: endpoint.ip, port: endpoint.port } },
     secp256K1PubkeyCompressed: Array.from(item.secpCompressed),
     popSigR: Array.from(item.popSigR),
@@ -220,7 +219,7 @@ async function main() {
     return;
   }
 
-  // This script registers a set of our own nodes in one go, which needs a delay of 0.
+  // This script registers and activates each node in one transaction, which needs a delay of 0.
   const state = await program.account.registryState.fetch(registryStatePda);
   if (Number(state.nextMemberId) === 0) {
     throw new Error(
@@ -245,10 +244,7 @@ async function main() {
     const registryState =
       await program.account.registryState.fetch(registryStatePda);
     const currentVersion = Number(registryState.currentVersion);
-    const newRegistryVersion = Number(registryState.nextVersion);
-    if (newRegistryVersion <= currentVersion) {
-      throw new Error("Registry version overflow");
-    }
+    const newRegistryVersion = currentVersion + 1;
     const currentRegistryPda = findRegistryPda(programId, currentVersion);
     const newRegistryPda = findRegistryPda(programId, newRegistryVersion);
     const currentRegistry =
@@ -290,6 +286,19 @@ async function main() {
     item.popSigR = pop.popSigR;
     item.popSigS = pop.popSigS;
 
+    const activate = await program.methods
+      .activateMember()
+      .accountsPartial({
+        caller: admin.publicKey,
+        protocolConfig: protocolConfigPda,
+        registryState: registryStatePda,
+        currentRegistry: currentRegistryPda,
+        newRegistry: newRegistryPda,
+        providerKey: null,
+        member: nodePda,
+        systemProgram: SystemProgram.programId,
+      })
+      .instruction();
     const signature = await program.methods
       .registerNode(buildRegisterNodeArgs(item))
       .accountsPartial({
@@ -297,9 +306,6 @@ async function main() {
         nodeOwner: item.solanaOwner.publicKey,
         protocolConfig: protocolConfigPda,
         registryState: registryStatePda,
-        currentRegistry: currentRegistryPda,
-        newRegistry: newRegistryPda,
-        providerKey: null,
         member: nodePda,
         keyXClaim: keyClaimPda,
         ownerUsdc,
@@ -310,6 +316,7 @@ async function main() {
       .preInstructions([
         ComputeBudgetProgram.setComputeUnitLimit({ units: 450_000 }),
       ])
+      .postInstructions([activate])
       .signers([item.solanaOwner])
       .rpc();
 

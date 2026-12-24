@@ -64,8 +64,7 @@ fn remove_node(accounts: &mut DeactivateNode<'_>, bump: Option<u8>, now: i64) ->
             next,
             payer: &accounts.authority,
             system_program: &accounts.system_program,
-            grace_active_until: accounts.protocol_config.get_grace_active_until(now)?,
-            min_signatures: accounts.protocol_config.min_signers,
+            config: &accounts.protocol_config,
             now,
             bump,
         },
@@ -120,7 +119,7 @@ pub struct DeactivateNode<'info> {
     /// For a node; omit it for a provider.
     #[account(
         mut,
-        seeds = [Registry::SEED_PREFIX, registry_state.next_version.to_le_bytes().as_ref()],
+        seeds = [Registry::SEED_PREFIX, (registry_state.current_version + 1).to_le_bytes().as_ref()],
         bump,
     )]
     pub new_registry: Option<UncheckedAccount<'info>>,

@@ -43,7 +43,6 @@ fn snapshot_copy_and_remove_do_not_mutate_source() {
     let members = nodes(3);
     let mut source = snapshot(&members);
     source.version = 7;
-    source.redundancy_buffer = 2;
     source.bump = 1;
 
     let mut next = Registry::zeroed();
@@ -56,7 +55,6 @@ fn snapshot_copy_and_remove_do_not_mutate_source() {
     assert_eq!(next.version, 8);
     assert_eq!(next.active_from, 3);
     assert_eq!(next.grace_active_until, 0);
-    assert_eq!(next.redundancy_buffer, 2);
     assert_eq!(next.bump, 2);
     // The removed member's slot is a hole; the last member did not move into it.
     assert_eq!(next.node_count, 3);

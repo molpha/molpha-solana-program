@@ -41,7 +41,7 @@ pub fn submit_ticket(
     let now = Clock::get()?.unix_timestamp;
 
     // Cheap window and lottery checks before any signature work.
-    let min_signers = {
+    {
         let epoch = ctx.accounts.epoch_state.load()?;
         require!(epoch.accepts_tickets(now), MolphaError::TicketWindowClosed);
         require!(
@@ -56,8 +56,7 @@ pub fn submit_ticket(
             epoch.is_ticket(&ticket_hash(&attestation)),
             MolphaError::NotATicket
         );
-        epoch.min_signers
-    };
+    }
     require!(
         timestamp_secs
             <= u64::try_from(now)
@@ -68,11 +67,7 @@ pub fn submit_ticket(
 
     // The version must have been live when the round ran, not when the ticket lands: tickets
     // arrive up to an epoch plus grace later.
-    let redundancy_buffer = {
-        let registry = ctx.accounts.registry.load()?;
-        require_registry_active_at(&registry, timestamp_secs as i64)?;
-        registry.redundancy_buffer
-    };
+    require_registry_active_at(&*ctx.accounts.registry.load()?, timestamp_secs as i64)?;
 
     require!(
         verify_ed25519_signature(
@@ -92,8 +87,6 @@ pub fn submit_ticket(
     verify_attestation_core(
         &ctx.accounts.registry,
         ctx.accounts.provider_key.as_deref(),
-        redundancy_buffer,
-        min_signers,
         &attestation,
         &coalition_key,
     )?;

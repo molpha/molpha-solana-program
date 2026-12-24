@@ -7,8 +7,8 @@ use crate::error::MolphaError;
 /// Ceiling on the admission delay (7 days).
 pub const MAX_ADMISSION_DELAY_SECONDS: u32 = 604_800;
 
-/// The admission delay, kept in `RegistryState`. All zero is a delay of 0: `register_node`
-/// publishes at once.
+/// The admission delay, kept in `RegistryState`. All zero is a delay of 0: a member
+/// can be activated in the transaction that registers it.
 ///
 /// The delay limits what a stolen authority key can do, so that key must not be able to switch it
 /// off: raising the delay applies at once, lowering it only after the delay in force has passed.

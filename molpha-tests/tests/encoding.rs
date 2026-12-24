@@ -22,7 +22,7 @@ const INITIALIZE_IX_DATA_LEN: usize = 118;
 
 /// Borsh encoding of `UpdateConfigArgs`, plus the 8-byte Anchor discriminator.
 /// Pinned for the same reason as `INITIALIZE_IX_DATA_LEN`: off-chain clients encode this.
-const UPDATE_CONFIG_IX_DATA_LEN: usize = 77;
+const UPDATE_CONFIG_IX_DATA_LEN: usize = 76;
 
 /// Borsh encoding of `SubmitAttestationArgs` without a raw value: the 141-byte attestation, the
 /// `None` tag and the 64-byte coalition key. A change to it is a breaking change for every
@@ -95,7 +95,6 @@ fn update_config_args() -> UpdateConfigArgs {
         max_settlement_delay_seconds: 256,
         challenger_bounty_bps: 500,
         x402_round_base: 1_000,
-        min_signers: 3,
         epoch_len_seconds: 86_400,
         ticket_grace_seconds: 21_600,
         target_tickets_per_epoch: 2_000,
@@ -136,7 +135,16 @@ fn update_config_instruction_data_is_stable_and_round_trips() {
     );
     assert_eq!(decoded.protocol_fee_bps, args.protocol_fee_bps);
     assert_eq!(decoded.x402_round_base, args.x402_round_base);
-    assert_eq!(decoded.min_signers, args.min_signers);
+}
+
+#[test]
+fn update_registry_policy_instruction_data_is_min_signers_then_buffer() {
+    let data = molpha::instruction::UpdateRegistryPolicy {
+        min_signers: 5,
+        redundancy_buffer: 4,
+    }
+    .data();
+    assert_eq!(data[8..], [5, 4]);
 }
 
 fn attestation() -> Attestation {
@@ -384,7 +392,7 @@ fn registry_layout_matches_the_verifier() {
 /// Off-chain clients read `EpochState` as raw zero-copy bytes and derive roster hints from it.
 #[test]
 fn epoch_and_ticket_layouts_are_pinned() {
-    assert_eq!(EpochState::SPACE, 8 + 2_208);
+    assert_eq!(EpochState::SPACE, 8 + 2_200);
     assert_eq!(TicketMarker::SPACE, 8 + 8 + 32 + 1);
 }
 

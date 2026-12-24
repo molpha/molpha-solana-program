@@ -66,8 +66,7 @@ fn export_provider_account_bytes() {
     assert_eq!(u32_at(&state, 8), hole_version, "current_version");
     assert_eq!(u32_at(&state, 76), 8, "provider_log_seq");
     assert_eq!(u32_at(&state, 80), 7, "next_provider_key_id");
-    assert_eq!(u32_at(&state, 84), hole_version + 1, "next_version");
-    assert_eq!(u32_at(&state, 89), 7, "next_member_id");
+    assert_eq!(u32_at(&state, 85), 7, "next_member_id");
     for version in [full_version, hole_version] {
         let data = registry(version);
         assert_eq!((data.len(), data[28]), (64 + 68 * 64, 3));
@@ -181,8 +180,7 @@ fn export_provider_account_bytes() {
             "provider_log_root": hex(&state[44..76]),
             "provider_log_seq": u32_at(&state, 76),
             "next_provider_key_id": u32_at(&state, 80),
-            "next_version": u32_at(&state, 84),
-            "next_member_id": u32_at(&state, 89),
+            "next_member_id": u32_at(&state, 85),
             "data": hex(&state),
         },
         "registries": registries,

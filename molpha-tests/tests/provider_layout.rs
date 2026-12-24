@@ -38,7 +38,6 @@ fn discriminators_are_the_documented_ones() {
             "66557572c2bcd3a8",
             molpha::instruction::RegisterNode {
                 args: molpha::instructions::RegisterNodeArgs {
-                    registration_salt: [0; 32],
                     endpoint: molpha::state::MemberEndpoint::Provider { p2p_key: [0; 32] },
                     secp256k1_pubkey_compressed: [0; 33],
                     pop_sig_r: [0; 32],
@@ -181,13 +180,13 @@ fn the_key_claim_layout() {
 #[test]
 fn the_state_layouts_the_decoders_read() {
     let p = Protocol::builder().without_molpha_signer().start();
-    // Providers add nothing to the config: `bump` is still the last byte.
+    // Providers add nothing to the config: `bump` is the last byte.
     let config = p.env.account_data(&pda::protocol_config());
-    assert_eq!(config.len(), 166);
-    assert_eq!(config[165], p.config().bump);
+    assert_eq!(config.len(), 167);
+    assert_eq!(config[166], p.config().bump);
 
     let state = p.env.account_data(&pda::registry_state());
-    assert_eq!(state.len(), 142);
+    assert_eq!(state.len(), 105);
     assert_eq!(u32_at(&state, 8), 0, "current_version");
     assert_eq!(state[12..44], [0; 32], "root, before the first node");
     assert_eq!(
@@ -197,8 +196,8 @@ fn the_state_layouts_the_decoders_read() {
     );
     assert_eq!(u32_at(&state, 76), 0, "provider_log_seq");
     assert_eq!(u32_at(&state, 80), 1, "next_provider_key_id starts at 1");
-    assert_eq!(u32_at(&state, 84), 1, "next_version");
-    assert_eq!(u32_at(&state, 89), 0, "next_member_id starts at 0");
+    assert_eq!(state[84], p.registry_state().bump, "bump");
+    assert_eq!(u32_at(&state, 85), 0, "next_member_id starts at 0");
 }
 
 #[test]

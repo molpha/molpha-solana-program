@@ -27,7 +27,7 @@ stale `.so` silently tests the old binary.
 The files are modules of one `suite` binary (`tests/suite.rs`), so `cargo test` links LiteSVM
 once. Filter an area with `cargo test -p molpha-tests --test suite <file>`. One file per
 instruction group: `protocol_config`, `plans_and_subscriptions`, `delegates`,
-`node_registry`, `reinstate_node`, `gateway`, `attestation`, `revenue`, `tickets`, `epochs`,
+`node_registry`, `activate_member`, `gateway`, `attestation`, `revenue`, `tickets`, `epochs`,
 `epoch_rewards`, `punish_equivocation`, `punish_unsolicited_signing`, `punish_commitment_reuse`,
 `punish_nonce_reuse`, `slash_offence` (epoch inactivity), plus `evm_compatibility`, `limits` and
 `compute_bench`.

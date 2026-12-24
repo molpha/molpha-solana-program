@@ -8,7 +8,7 @@
 use molpha::error::MolphaError;
 use molpha::events::{
     ProviderEjected, ProviderKeyAdded, ProviderKeyRevoked, ProviderP2pKeyUpdated,
-    ProviderRegistered, RegistryUpdated,
+    ProviderRegistered, RegistryPublished,
 };
 use molpha::state::{Feed, KeyXClaim, Member, MemberKind, MemberStatus};
 use molpha_tests::crypto::{self, NodeKey};
@@ -68,8 +68,9 @@ fn registering_records_the_provider_and_its_key_and_leaves_the_registry_alone() 
     assert_eq!(p.next_member_id(), FIRST_ID);
     let version = p.current_version();
     let deposits = p.node_deposit_balance();
-    let ix = p.register_provider_ix(&authority.pubkey(), &args);
-    let meta = send_registration(&mut p, &authority, ix).unwrap();
+    let ixs = p.register_and_activate_provider_ixs(&authority.pubkey(), &args);
+    let protocol_authority = p.authority.insecure_clone();
+    let meta = p.env.send_ok(&ixs, &[&protocol_authority, &authority]);
 
     let provider: Member = p.env.get(&pda::member(FIRST_ID));
     assert_eq!(provider.id, FIRST_ID);
@@ -91,7 +92,7 @@ fn registering_records_the_provider_and_its_key_and_leaves_the_registry_alone() 
     assert_eq!((record.added_seq, record.revoked_seq), (2, 0));
 
     assert_eq!(p.current_version(), version, "no registry version");
-    assert!(events::<RegistryUpdated>(&meta).is_empty());
+    assert!(events::<RegistryPublished>(&meta).is_empty());
 
     // The key's x is reserved for the provider, and no deposit was taken.
     let claim: KeyXClaim = p.env.get(&pda::key_x_claim(&key.x));
@@ -146,7 +147,7 @@ fn provider_ids_are_assigned_in_order_and_never_reused() {
 }
 
 /// A provider proves possession with the node construction: `MOLPHA_NODE_POP_V1` over the node id
-/// of the registering authority, its key and its salt.
+/// of the registering authority and its key.
 #[test]
 fn the_proof_of_possession_is_the_node_one_bound_to_the_registering_authority() {
     let mut p = protocol();
@@ -157,11 +158,7 @@ fn the_proof_of_possession_is_the_node_one_bound_to_the_registering_authority() 
     let args = p.register_provider_args(&authority.pubkey(), &key, p2p);
 
     // A proof made by someone who does not hold the key (the rogue-key case).
-    let node_id = crypto::derive_node_id(
-        &authority.pubkey(),
-        &key.compressed,
-        &args.registration_salt,
-    );
+    let node_id = crypto::derive_node_id(&authority.pubkey(), &key.compressed);
     let mut forged = args.clone();
     (forged.pop_sig_r, forged.pop_sig_s) = crypto::sign_pop_with(
         &molpha::ID,
@@ -179,20 +176,6 @@ fn the_proof_of_possession_is_the_node_one_bound_to_the_registering_authority() 
     let ix = p.register_provider_ix(&thief.pubkey(), &args);
     let failed = send_registration(&mut p, &thief, ix).unwrap_err();
     assert_molpha_error(&failed, MolphaError::InvalidPoP);
-
-    // The same proof under another salt.
-    let mut resalted = args.clone();
-    resalted.registration_salt[31] ^= 1;
-    let ix = p.register_provider_ix(&authority.pubkey(), &resalted);
-    let failed = send_registration(&mut p, &authority, ix).unwrap_err();
-    assert_molpha_error(&failed, MolphaError::InvalidPoP);
-
-    // A zero salt is refused before the proof is checked, as for a node.
-    let mut zero_salt = args.clone();
-    zero_salt.registration_salt = [0; 32];
-    let ix = p.register_provider_ix(&authority.pubkey(), &zero_salt);
-    let failed = send_registration(&mut p, &authority, ix).unwrap_err();
-    assert_molpha_error(&failed, MolphaError::InvalidRegistrationSalt);
 
     assert_eq!(p.next_member_id(), FIRST_ID);
     assert!(!p.env.account_exists(&pda::member(FIRST_ID)));
@@ -235,8 +218,8 @@ fn the_p2p_key_must_be_an_ed25519_point() {
     assert_eq!(p.next_member_id(), FIRST_ID);
 }
 
-/// The endpoint's variant names the kind, and the accounts have to match it: a node cannot be
-/// registered without the registry and the deposit accounts, nor a provider without its key's.
+/// The accounts have to match the member's kind: a node cannot be registered without the deposit
+/// accounts or activated without the registry's, nor a provider activated without its key's.
 #[test]
 fn a_member_brings_the_accounts_of_its_kind() {
     let mut p = protocol();
@@ -247,13 +230,26 @@ fn a_member_brings_the_accounts_of_its_kind() {
     let version = p.current_version();
     let deposits = p.node_deposit_balance();
 
-    let node = p.register_node_args(&authority.pubkey(), &key, [5; 32], 9_000);
+    let node = p.register_node_args(&authority.pubkey(), &key, 9_000);
     let ix = p.register_provider_ix(&authority.pubkey(), &node);
     let failed = send_registration(&mut p, &authority, ix).unwrap_err();
     assert_molpha_error(&failed, MolphaError::MemberAccountsMissing);
+    assert!(!p.env.account_exists(&pda::key_x_claim(&key.x)));
+
+    let caller = p.authority.insecure_clone();
+    let member = pda::member(p.next_member_id());
+    let ixs = [
+        p.register_node_ix(&authority.pubkey(), &node, &caller.pubkey()),
+        p.activate_provider_ix(&caller.pubkey(), member),
+    ];
+    let failed = p.env.send_err(&ixs, &[&caller, &authority]);
+    assert_molpha_error(&failed, MolphaError::MemberAccountsMissing);
     let provider = p.register_provider_args(&authority.pubkey(), &key, p2p);
-    let ix = p.register_node_ix(&authority.pubkey(), &provider, &p.authority.pubkey());
-    let failed = send_registration(&mut p, &authority, ix).unwrap_err();
+    let ixs = [
+        p.register_provider_ix(&authority.pubkey(), &provider),
+        p.activate_node_ix(&caller.pubkey(), member),
+    ];
+    let failed = p.env.send_err(&ixs, &[&caller, &authority]);
     assert_molpha_error(&failed, MolphaError::MemberAccountsMissing);
 
     assert_eq!(p.current_version(), version);
@@ -294,7 +290,7 @@ fn a_duplicate_or_negated_key_cannot_be_registered_by_a_node_or_a_provider() {
     for node_key in [key.clone(), negated(&key)] {
         let owner = p.env.keypair();
         p.fund_usdc(&owner.pubkey(), p.args.minimum_node_deposit * 4);
-        let args = p.register_node_args(&owner.pubkey(), &node_key, [3; 32], 9_100);
+        let args = p.register_node_args(&owner.pubkey(), &node_key, 9_100);
         let ix = p.register_node_ix(&owner.pubkey(), &args, &p.authority.pubkey());
         let failed = send_registration(&mut p, &owner, ix).unwrap_err();
         assert!(failed
