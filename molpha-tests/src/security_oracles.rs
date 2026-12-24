@@ -10,21 +10,22 @@ use molpha::instructions::{
 use molpha::state::{
     CommitmentReuseEvidence, EpochState, EquivocationEvidence, InactivityEvidence, Member,
     MemberEndpoint, NonceReuseEvidence, Offence, PlanConfig, ProtocolConfig, Registry,
-    RegistryNode, RegistryRef, UnsolicitedSigningEvidence, TAU_MIN,
+    RegistryNode, UnsolicitedSigningEvidence, NODE_SLOTS, TAU_MIN,
 };
+use molpha_verifier::solana::RegistryAccount;
 use molpha_verifier::{Attestation, CoalitionKey, KeyRotationProof};
 
-fn exercise_registry(registry: &RegistryRef<'_>) {
-    assert!(registry.nodes().len() <= 64);
-    let live = registry.nodes().iter().filter(|node| !node.is_vacant());
-    assert_eq!(registry.live_count(), live.count());
+fn exercise_registry(registry: &Registry) {
+    let slots = registry.slots();
+    let live = slots.iter().filter(|node| !node.is_vacant()).count();
     let view = registry.view();
-    assert_eq!(usize::from(view.node_count), registry.nodes().len());
+    assert_eq!(usize::from(view.node_count), slots.len());
+    assert_eq!(view.live_count() as usize, live);
     for bit in 0..256 {
         if let Ok(node) = registry.node(bit) {
             assert_eq!(
                 bytemuck::bytes_of(&node),
-                bytemuck::bytes_of(&registry.nodes()[bit])
+                bytemuck::bytes_of(&registry.slots()[bit])
             );
             assert!(!node.is_vacant());
             // The first record of a member, should untrusted bytes repeat one.
@@ -34,27 +35,23 @@ fn exercise_registry(registry: &RegistryRef<'_>) {
     }
     // A hole's record reads as member 0, and must not be found as that member.
     if let Some(slot) = registry.slot_of(0) {
-        assert!(!registry.nodes()[slot].is_vacant());
+        assert!(!slots[slot].is_vacant());
     }
 }
 
-fn constructed_registry(input: &[u8]) -> Vec<u8> {
-    let node_count = input.first().copied().unwrap_or(0) % 9;
-    let mut data = vec![0; Registry::space(usize::from(node_count))];
-    data[..8].copy_from_slice(Registry::DISCRIMINATOR);
-    let mut header: Registry = bytemuck::Zeroable::zeroed();
-    header.version = 7;
-    header.node_count = node_count;
-    header.redundancy_buffer = 2;
-    data[8..Registry::HEADER_SPACE].copy_from_slice(bytemuck::bytes_of(&header));
-    let table: &mut [RegistryNode] = bytemuck::cast_slice_mut(&mut data[Registry::HEADER_SPACE..]);
-    for (index, node) in table.iter_mut().enumerate() {
+fn constructed_registry(input: &[u8]) -> Registry {
+    let mut registry: Registry = bytemuck::Zeroable::zeroed();
+    registry.version = 7;
+    registry.node_count = input.first().copied().unwrap_or(0) % (NODE_SLOTS as u8 + 1);
+    registry.redundancy_buffer = 2;
+    for index in 0..usize::from(registry.node_count) {
         let live = input.get(index + 1).copied().unwrap_or(index as u8) & 1 == 1;
         if live {
-            *node = RegistryNode::new(index as u32 + 1, ([index as u8; 32], [1; 32]));
+            registry.nodes[index] =
+                RegistryNode::new(index as u32 + 1, ([index as u8; 32], [1; 32]));
         }
     }
-    data
+    registry
 }
 
 pub fn registry_bytes(input: &[u8]) {
@@ -62,6 +59,8 @@ pub fn registry_bytes(input: &[u8]) {
     let Some((&control, payload)) = input.split_first() else {
         return;
     };
+    // The program reads its own snapshots through Anchor; untrusted accounts reach the verifier's
+    // reader, which has to agree with the program about one the program wrote.
     let key = Pubkey::default();
     let wrong_owner = Pubkey::new_from_array([7; 32]);
     let owner = if control & 1 == 0 {
@@ -72,15 +71,17 @@ pub fn registry_bytes(input: &[u8]) {
     let mut lamports = 1_000_000;
     let mut data = payload.to_vec();
     let ai = AccountInfo::new(&key, false, false, &mut lamports, &mut data, owner, false);
-    if let Ok(registry) = RegistryRef::load(&ai) {
+    if let Ok(account) = RegistryAccount::load(&ai) {
         assert_eq!(*owner, molpha::ID);
-        exercise_registry(&registry);
+        assert!(account.nodes().len() <= NODE_SLOTS);
+        let _ = account.view().live_count();
     };
 
-    // Valid snapshots with independently controlled holes ensure arbitrary-byte
-    // fuzzing does not spend all of its time at the discriminator and shape checks.
+    // Valid snapshots with independently controlled holes.
+    let registry = constructed_registry(payload);
+    exercise_registry(&registry);
     let mut lamports = 1_000_000;
-    let mut data = constructed_registry(payload);
+    let mut data = [Registry::DISCRIMINATOR, bytemuck::bytes_of(&registry)].concat();
     let ai = AccountInfo::new(
         &key,
         false,
@@ -90,7 +91,8 @@ pub fn registry_bytes(input: &[u8]) {
         &molpha::ID,
         false,
     );
-    exercise_registry(&RegistryRef::load(&ai).expect("constructed registry is valid"));
+    let account = RegistryAccount::load(&ai).expect("constructed registry is valid");
+    assert_eq!(account.nodes(), registry.entries());
 }
 
 fn canonical_round_trip<T: AnchorDeserialize + AnchorSerialize>(payload: &[u8]) {

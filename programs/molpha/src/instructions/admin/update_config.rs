@@ -2,7 +2,7 @@ use anchor_lang::prelude::*;
 
 use crate::{
     events::{ProtocolConfigUpdated, RegistryUpdated, RegistryVersionReason},
-    state::{ProtocolConfig, Registry, RegistryRef, RegistryState, RegistryTransition},
+    state::{ProtocolConfig, Registry, RegistryState, RegistryTransition},
 };
 
 #[derive(AnchorSerialize, AnchorDeserialize, Clone, Debug)]
@@ -79,7 +79,7 @@ fn publish_min_signers(ctx: Context<UpdateConfig>) -> Result<()> {
         now,
         bump: ctx.bumps.new_registry,
     })?;
-    let registry = RegistryRef::load(&accounts.new_registry)?;
+    let registry = Registry::load_published(&accounts.new_registry)?;
     emit!(RegistryUpdated {
         new_version: registry.version,
         node_count: u16::from(registry.node_count),

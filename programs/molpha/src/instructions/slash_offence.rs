@@ -5,8 +5,8 @@ use crate::{
     error::MolphaError,
     events::{OffenceProven, RegistryUpdated, RegistryVersionReason},
     state::{
-        bps_of, EvidenceAccounts, Offence, ProtocolConfig, PunishmentCase, Registry, RegistryRef,
-        RegistryState, RegistryTransition,
+        bps_of, EvidenceAccounts, Offence, ProtocolConfig, PunishmentCase, Registry, RegistryState,
+        RegistryTransition,
     },
     utils::slash::{slash_guilty_nodes, SlashInput},
 };
@@ -72,7 +72,7 @@ pub fn slash_offence<'info>(
     )?;
 
     if published {
-        let registry = RegistryRef::load(&ctx.accounts.new_registry)?;
+        let registry = Registry::load_published(&ctx.accounts.new_registry)?;
         emit!(RegistryUpdated {
             new_version: ctx.accounts.registry_state.current_version,
             node_count: u16::from(registry.node_count),

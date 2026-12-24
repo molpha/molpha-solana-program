@@ -1,8 +1,7 @@
 //! How registry snapshot accounts are allocated.
 //!
-//! A snapshot is exactly as large as its node table needs (a removed node leaves a hole, and a hole
-//! in the middle keeps its record). It has at most 64 slots, 4,416 bytes, so the instruction that
-//! publishes a version always creates its account itself.
+//! Every snapshot has room for all 64 slots: 4,416 bytes, which one instruction can create, so the
+//! instruction that publishes a version always creates its account itself.
 #![allow(clippy::result_large_err)] // see the note in `molpha_tests`
 
 use anchor_lang::prelude::Pubkey;
@@ -33,19 +32,6 @@ fn fresh_key(domain: &str) -> NodeKey {
     crypto::node_keys(domain, 1).remove(0)
 }
 
-/// The current snapshot holds exactly its members, and exactly the rent that takes.
-fn assert_exact_fit(p: &Protocol) -> usize {
-    let version = p.current_version();
-    // `registry` itself asserts the account is `Registry::space(records)` long.
-    let registry = p.env.registry(version);
-    assert_eq!(
-        p.env.lamports(&pda::registry(version)),
-        p.env.rent_minimum(registry.data_len),
-        "version {version} holds more or less than its rent"
-    );
-    registry.data_len
-}
-
 /// A funded owner and the instruction that registers a new node for it.
 fn registration(p: &mut Protocol, domain: &str) -> (Keypair, Instruction) {
     let key = fresh_key(domain);
@@ -58,96 +44,27 @@ fn registration(p: &mut Protocol, domain: &str) -> (Keypair, Instruction) {
 }
 
 // ---------------------------------------------------------------------------
-// exact fit
+// size and rent
 // ---------------------------------------------------------------------------
 
 #[test]
-fn every_version_is_sized_and_funded_for_exactly_its_members() {
+fn every_version_has_room_for_all_slots_and_its_publisher_pays_the_rent() {
     let mut p = Protocol::start();
-    assert_eq!(p.env.registry(0).data_len, Registry::space(0));
-    // The Molpha signer is in no version.
-    assert_eq!(p.current_version(), 0);
+    p.register_nodes("fixed-size", 3);
+    let owner = p.nodes[1].owner.insecure_clone();
+    let before = p.env.lamports(&owner.pubkey());
+    let ix = p.deactivate_node_ix(1, &owner.pubkey());
+    p.env.send_ok(&[ix], &[&owner]);
 
-    for count in 1..=4 {
-        p.register_nodes(&format!("exact-fit-{count}"), 1);
-        assert_eq!(assert_exact_fit(&p), Registry::space(count));
+    let rent = p.env.rent_minimum(Registry::SPACE);
+    // The owner pays rent only; the transaction fee is the environment payer's.
+    assert_eq!(before - p.env.lamports(&owner.pubkey()), rent);
+    assert_eq!(p.current_version(), 4);
+    for version in 0..=4 {
+        assert_eq!(p.env.registry(version).data_len, 4_416);
+        assert_eq!(p.env.lamports(&pda::registry(version)), rent);
     }
-
-    // A rotation keeps the membership, so the size, and a policy change publishes nothing.
-    p.rotate_node_key(1, fresh_key("exact-fit-rotated"));
-    assert_eq!(assert_exact_fit(&p), Registry::space(4));
-    let authority = p.authority.insecure_clone();
-    let version = p.current_version();
-    let ix = p.update_registry_policy_ix(&authority.pubkey(), 3);
-    p.env.send_ok(&[ix], &[&authority]);
-    assert_eq!(p.current_version(), version);
-
-    // A removal in the middle leaves a hole: the slots, and so the size, stay.
-    let owner = p.nodes[0].owner.insecure_clone();
-    let ix = p.deactivate_node_ix(0, &owner.pubkey());
-    p.env.send_ok(&[ix], &[&owner]);
-    assert_eq!(assert_exact_fit(&p), Registry::space(4));
-    assert_eq!(
-        p.env.registry(p.current_version()).live_slots(),
-        vec![1, 2, 3]
-    );
-
-    // Removing the last member trims the slot count, and the next version shrinks.
-    let owner = p.nodes[3].owner.insecure_clone();
-    let ix = p.deactivate_node_ix(3, &owner.pubkey());
-    p.env.send_ok(&[ix], &[&owner]);
-    assert_eq!(assert_exact_fit(&p), Registry::space(3));
-
-    // A new registration takes the hole at slot 0, so the size does not grow.
-    p.register_nodes("exact-fit-refill", 1);
-    assert_eq!(assert_exact_fit(&p), Registry::space(3));
-    assert_eq!(
-        p.env.registry(p.current_version()).live_slots(),
-        vec![0, 1, 2]
-    );
-
-    // Versions already published keep the size they were given.
-    assert_eq!(p.env.registry(1).data_len, Registry::space(1));
-    assert_eq!(p.env.registry(4).data_len, Registry::space(4));
-}
-
-#[test]
-fn a_tail_removal_pays_rent_for_the_smaller_snapshot_only() {
-    let mut p = protocol("removal-rent", 5);
-    let owner = p.nodes[4].owner.insecure_clone();
-    let before = p.env.lamports(&owner.pubkey());
-
-    let ix = p.deactivate_node_ix(4, &owner.pubkey());
-    p.env.send_ok(&[ix], &[&owner]);
-
-    // The handler works in a table with room for all five records, then shrinks it to four and returns
-    // the difference. The owner pays rent only; the transaction fee is the environment payer's.
-    assert_eq!(
-        before - p.env.lamports(&owner.pubkey()),
-        p.env.rent_minimum(Registry::space(4))
-    );
-    assert_exact_fit(&p);
-}
-
-#[test]
-fn a_removal_in_the_middle_keeps_every_slot_and_so_the_size() {
-    let mut p = protocol("removal-hole-rent", 5);
-    let owner = p.nodes[2].owner.insecure_clone();
-    let before = p.env.lamports(&owner.pubkey());
-
-    let ix = p.deactivate_node_ix(2, &owner.pubkey());
-    p.env.send_ok(&[ix], &[&owner]);
-
-    // Slot 2 is a hole inside a table of five, so the next version keeps all five records.
-    assert_eq!(
-        before - p.env.lamports(&owner.pubkey()),
-        p.env.rent_minimum(Registry::space(5))
-    );
-    assert_eq!(assert_exact_fit(&p), Registry::space(5));
-    assert_eq!(
-        p.env.registry(p.current_version()).live_slots(),
-        vec![0, 1, 3, 4]
-    );
+    assert_eq!(p.env.registry(4).live_slots(), vec![0, 2]);
 }
 
 /// Anyone can send lamports to an address, and `create_account` refuses an address that holds
@@ -159,14 +76,15 @@ fn lamports_sent_to_the_next_version_ahead_of_time_do_not_block_it() {
 
     // The least the runtime lets an address hold, which is less than a snapshot's rent: the
     // publisher tops it up.
+    let rent = p.env.rent_minimum(Registry::SPACE);
     let dust = p.env.rent_minimum(0);
-    assert!(dust < p.env.rent_minimum(Registry::space(4)));
+    assert!(dust < rent);
     let ix = system_instruction::transfer(&griefer.pubkey(), &next_registry(&p), dust);
     p.env.send_ok(&[ix], &[&griefer]);
     p.register_nodes("prefunded-a", 1);
-    assert_eq!(assert_exact_fit(&p), Registry::space(4));
+    assert_eq!(p.env.lamports(&pda::registry(p.current_version())), rent);
 
-    // Far more than rent: the snapshot keeps what it needs and the publisher gets the rest.
+    // More than rent: the publisher pays nothing, and the gift stays in the snapshot.
     let gift = 5_000_000_000;
     let ix = system_instruction::transfer(&griefer.pubkey(), &next_registry(&p), gift);
     p.env.send_ok(&[ix], &[&griefer]);
@@ -174,12 +92,8 @@ fn lamports_sent_to_the_next_version_ahead_of_time_do_not_block_it() {
     let before = p.env.lamports(&owner.pubkey());
     let ix = p.deactivate_node_ix(0, &owner.pubkey());
     p.env.send_ok(&[ix], &[&owner]);
-    // Slot 0 becomes a hole inside four slots, so the version keeps four records.
-    assert_eq!(assert_exact_fit(&p), Registry::space(4));
-    assert_eq!(
-        p.env.lamports(&owner.pubkey()) - before,
-        gift - p.env.rent_minimum(Registry::space(4))
-    );
+    assert_eq!(p.env.lamports(&owner.pubkey()), before);
+    assert_eq!(p.env.lamports(&pda::registry(p.current_version())), gift);
 }
 
 // ---------------------------------------------------------------------------
@@ -189,7 +103,6 @@ fn lamports_sent_to_the_next_version_ahead_of_time_do_not_block_it() {
 #[test]
 fn a_registry_fills_to_64_nodes_and_every_transition_still_works() {
     let mut p = protocol("full", NODE_SLOTS);
-    assert_eq!(assert_exact_fit(&p), 4_416);
     let version = p.current_version();
 
     // A 65th node has no bit.
@@ -211,7 +124,6 @@ fn a_registry_fills_to_64_nodes_and_every_transition_still_works() {
         "FULL_REGISTRY rotate_node_key cu={}",
         meta.compute_units_consumed
     );
-    assert_eq!(assert_exact_fit(&p), 4_416);
     assert_eq!(
         p.env.registry(p.current_version()).keys[last],
         (new_key.x, new_key.y)
@@ -255,7 +167,6 @@ fn a_registry_fills_to_64_nodes_and_every_transition_still_works() {
     );
     let after = p.env.registry(p.current_version());
     assert_eq!(after.live_slots().len(), NODE_SLOTS - 2);
-    assert_exact_fit(&p);
     for node in &guilty {
         assert_eq!(p.env.get::<Member>(node).status, MemberStatus::Tombstoned);
         assert!(!after.nodes.contains(node));
@@ -265,7 +176,6 @@ fn a_registry_fills_to_64_nodes_and_every_transition_still_works() {
     p.register_nodes("full-refill", 2);
     let refilled = p.env.registry(p.current_version());
     assert_eq!(refilled.live_slots().len(), NODE_SLOTS);
-    assert_eq!(assert_exact_fit(&p), 4_416);
     assert_eq!(
         p.member(p.providers[provider].id).status,
         MemberStatus::Active

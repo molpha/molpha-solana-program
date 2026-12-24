@@ -2,7 +2,7 @@ use anchor_lang::prelude::*;
 
 use crate::{
     error::{map_attestation_accounts_err, map_attestation_err, MolphaError},
-    state::{Registry, RegistryRef},
+    state::Registry,
 };
 use molpha_verifier::{
     derive_selection_bitmap, node_quorum, solana::verify_attestation, Attestation, Bitmap,
@@ -18,7 +18,7 @@ pub(crate) fn require_registry_active_at(registry: &Registry, at: i64) -> Result
 
 /// The committee drawn for an attestation's duty. A provider round is drawn by its node quorum
 /// (`signatures_required - 1`), not the wire threshold: the two draws are not nested.
-pub(crate) fn committee(attestation: &Attestation, registry: &RegistryRef<'_>) -> Result<Bitmap> {
+pub(crate) fn committee(attestation: &Attestation, registry: &Registry) -> Result<Bitmap> {
     let payload = &attestation.payload;
     derive_selection_bitmap(
         &payload.source_id,
