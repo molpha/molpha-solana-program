@@ -21,7 +21,6 @@ fn tuned_update_args() -> UpdateConfigArgs {
         max_settlement_delay_seconds: 512,
         challenger_bounty_bps: 1_250,
         x402_round_base: 2_000,
-        min_signers: 5,
         epoch_len_seconds: 43_200,
         ticket_grace_seconds: 3_600,
         target_tickets_per_epoch: 4_000,
@@ -68,6 +67,7 @@ fn initialize_writes_config_registry_state_and_genesis_snapshot() {
     );
     assert_eq!(config.x402_round_base, args.x402_round_base);
     assert_eq!(config.min_signers, args.min_signers);
+    assert_eq!(config.redundancy_buffer, args.redundancy_buffer);
     assert_eq!(
         config.reward_liability, 0,
         "a fresh protocol owes nobody anything"
@@ -355,7 +355,7 @@ fn update_config_rewrites_every_tunable_and_leaves_identity_alone() {
     let args = tuned_update_args();
 
     let authority = p.authority.insecure_clone();
-    let ix = update_config_ix(&authority.pubkey(), &args, p.current_version());
+    let ix = update_config_ix(&authority.pubkey(), &args);
     let meta = p.env.send_ok(&[ix], &[&authority]);
 
     let after: ProtocolConfig = p.env.get(&pda::protocol_config());
@@ -383,7 +383,9 @@ fn update_config_rewrites_every_tunable_and_leaves_identity_alone() {
     );
     assert_eq!(after.protocol_fee_bps, args.protocol_fee_bps);
     assert_eq!(after.x402_round_base, args.x402_round_base);
-    assert_eq!(after.min_signers, args.min_signers);
+    // The registry policy has its own instruction, which publishes it.
+    assert_eq!(after.min_signers, before.min_signers);
+    assert_eq!(after.redundancy_buffer, before.redundancy_buffer);
     assert_eq!(
         after.reward_liability, before.reward_liability,
         "retuning knobs must not rewrite what the protocol owes"
@@ -397,7 +399,6 @@ fn update_config_rewrites_every_tunable_and_leaves_identity_alone() {
     assert_eq!(after.bump, before.bump);
 
     let event: ProtocolConfigUpdated = only_event(&meta);
-    assert_eq!(event.min_signers, args.min_signers);
     assert_eq!(event.reward_per_signature, args.reward_per_signature);
     assert_eq!(event.epoch_len_seconds, args.epoch_len_seconds);
     assert_eq!(event.min_availability_bps, args.min_availability_bps);
@@ -408,33 +409,12 @@ fn update_config_rewrites_every_tunable_and_leaves_identity_alone() {
 fn update_config_rejects_a_caller_that_is_not_the_authority() {
     let mut p = Protocol::start();
     let impostor = p.env.keypair();
-    let ix = update_config_ix(
-        &impostor.pubkey(),
-        &tuned_update_args(),
-        p.current_version(),
-    );
+    let ix = update_config_ix(&impostor.pubkey(), &tuned_update_args());
     let failed = p.env.send_err(&[ix], &[&impostor]);
     assert_anchor_error(&failed, anchor_lang::error::ErrorCode::ConstraintHasOne);
 
     let config: ProtocolConfig = p.env.get(&pda::protocol_config());
     assert_eq!(config.reward_per_signature, p.args.reward_per_signature);
-}
-
-#[test]
-fn update_config_rejects_min_signers_below_the_floor() {
-    let mut p = Protocol::start();
-    let args = UpdateConfigArgs {
-        min_signers: MIN_SIGNERS_FLOOR - 1,
-        ..tuned_update_args()
-    };
-    let authority = p.authority.insecure_clone();
-    let ix = update_config_ix(&authority.pubkey(), &args, p.current_version());
-    let failed = p.env.send_err(&[ix], &[&authority]);
-    assert_molpha_error(&failed, MolphaError::InvalidMinSigners);
-
-    // The rejected write must not have partially landed.
-    let config: ProtocolConfig = p.env.get(&pda::protocol_config());
-    assert_eq!(config.min_signers, 3);
 }
 
 #[test]
@@ -445,7 +425,7 @@ fn update_config_rejects_a_zero_withdrawal_cooldown() {
         ..tuned_update_args()
     };
     let authority = p.authority.insecure_clone();
-    let ix = update_config_ix(&authority.pubkey(), &args, p.current_version());
+    let ix = update_config_ix(&authority.pubkey(), &args);
     let failed = p.env.send_err(&[ix], &[&authority]);
     assert_molpha_error(&failed, MolphaError::InvalidWithdrawalCooldown);
 }
@@ -470,7 +450,7 @@ fn update_config_rejects_a_zero_max_settlement_delay() {
         ..tuned_update_args()
     };
     let authority = p.authority.insecure_clone();
-    let ix = update_config_ix(&authority.pubkey(), &args, p.current_version());
+    let ix = update_config_ix(&authority.pubkey(), &args);
     let failed = p.env.send_err(&[ix], &[&authority]);
     assert_molpha_error(&failed, MolphaError::InvalidMaxReceiptDelay);
 }
@@ -508,7 +488,7 @@ fn update_config_rejects_a_challenger_bounty_over_one_hundred_percent() {
     let mut args = tuned_update_args();
     args.challenger_bounty_bps = 10_001;
     let authority = p.authority.insecure_clone();
-    let ix = update_config_ix(&authority.pubkey(), &args, p.current_version());
+    let ix = update_config_ix(&authority.pubkey(), &args);
     let failed = p.env.send_err(&[ix], &[&authority]);
     assert_molpha_error(&failed, MolphaError::InvalidChallengerBounty);
 
@@ -541,7 +521,7 @@ macro_rules! rejects_config {
             let mut args = tuned_update_args();
             args.$field = $value;
             let authority = p.authority.insecure_clone();
-            let ix = update_config_ix(&authority.pubkey(), &args, p.current_version());
+            let ix = update_config_ix(&authority.pubkey(), &args);
             let failed = p.env.send_err(&[ix], &[&authority]);
             assert_molpha_error(&failed, MolphaError::$error);
             assert_eq!(p.env.account_data(&pda::protocol_config()), before);
@@ -683,7 +663,7 @@ fn config_accepts_inclusive_boundaries_and_zero_optional_economics() {
         update.challenger_bounty_bps = 10_000;
         update.reward_per_signature = 0;
         update.x402_round_base = u64::MAX;
-        let ix = update_config_ix(&b.authority.pubkey(), &update, 0);
+        let ix = update_config_ix(&b.authority.pubkey(), &update);
         b.env.send_ok(&[ix], &[&b.authority]);
     }
 }

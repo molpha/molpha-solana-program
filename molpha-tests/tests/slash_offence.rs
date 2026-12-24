@@ -1,7 +1,7 @@
 //! `slash_offence` inactivity: freeze a live node whose availability in a finalized epoch fell
 //! below that epoch's payout floor. Every case builds the epoch from real tickets.
 use molpha::error::MolphaError;
-use molpha::events::{NodePunished, OffenceProven, RegistryUpdated, RegistryVersionReason};
+use molpha::events::{NodePunished, OffenceProven, RegistryPublished};
 use molpha::state::{
     InactivityEvidence, Member, MemberStatus, Offence, OffenceKind, PunishmentCase,
     INACTIVITY_FREEZE_SECS,
@@ -75,11 +75,8 @@ fn inactivity_freezes_without_slashing_and_records_a_unique_case() {
     let proven: OffenceProven = only_event(&meta);
     assert_eq!(proven.offence, OffenceKind::Inactivity);
     assert_eq!(proven.evidence_hash, hash);
-    let registry: RegistryUpdated = only_event(&meta);
-    assert!(matches!(
-        registry.reason,
-        RegistryVersionReason::NodePunished
-    ));
+    let published: RegistryPublished = only_event(&meta);
+    assert_eq!(published.version, version + 1);
     let punished = events::<NodePunished>(&meta);
     assert_eq!(punished.len(), 1);
     assert_eq!(punished[0].node, node_pda);
@@ -179,7 +176,7 @@ fn a_node_is_punished_at_most_once_per_epoch() {
 
     let authority = p.authority.insecure_clone();
     let owner = p.nodes[1].owner.pubkey();
-    let ix = p.reinstate_node_ix(&authority.pubkey(), &owner);
+    let ix = p.activate_member_ix(&authority.pubkey(), p.node_pda(&owner));
     p.env.send_ok(&[ix], &[&authority]);
     assert_eq!(p.env.get::<Member>(&node_pda).status, MemberStatus::Active);
 
@@ -205,7 +202,7 @@ fn a_freeze_overlapping_an_epoch_blocks_a_second_freeze_for_it() {
 
     let authority = p.authority.insecure_clone();
     let owner = p.nodes[1].owner.pubkey();
-    let ix = p.reinstate_node_ix(&authority.pubkey(), &owner);
+    let ix = p.activate_member_ix(&authority.pubkey(), p.node_pda(&owner));
     p.env.send_ok(&[ix], &[&authority]);
 
     let next = p.run_epoch_missing(&gateway, &node_pda, usize::from(SAMPLES));

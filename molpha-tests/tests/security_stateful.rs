@@ -8,8 +8,7 @@ use anchor_lang::Discriminator;
 use molpha::error::MolphaError;
 use molpha::instructions::UpdateConfigArgs;
 use molpha::state::{
-    EquivocationEvidence, Evidence, Member, MemberStatus, PunishmentCase, RegistryState,
-    INACTIVITY_FREEZE_SECS,
+    EquivocationEvidence, Evidence, Member, MemberStatus, PunishmentCase, INACTIVITY_FREEZE_SECS,
 };
 use molpha_tests::crypto;
 use molpha_tests::env::{assert_molpha_error, TestEnv};
@@ -168,7 +167,6 @@ fn config_args(p: &Protocol, fee: u16) -> UpdateConfigArgs {
         max_settlement_delay_seconds: c.max_settlement_delay_seconds,
         challenger_bounty_bps: c.challenger_bounty_bps,
         x402_round_base: c.x402_round_base,
-        min_signers: c.min_signers,
         epoch_len_seconds: c.epoch_len_seconds,
         ticket_grace_seconds: c.ticket_grace_seconds,
         target_tickets_per_epoch: c.target_tickets_per_epoch,
@@ -445,16 +443,14 @@ fn sequence(seed: u64, actions: &[u8]) -> [u32; 22] {
                 }
             }
             13 => {
-                // Staged for the next version, whatever publishes it.
-                let staged = p
-                    .env
-                    .get::<RegistryState>(&pda::registry_state())
-                    .staged_redundancy_buffer;
-                let in_force = p.env.registry(p.current_version()).redundancy_buffer;
-                let old = if staged == 0 { in_force } else { staged };
-                let buffer = if old == 2 { 3 } else { 2 };
+                // Waits in the config for the next version, whatever publishes it.
+                let buffer = if p.config().redundancy_buffer == 2 {
+                    3
+                } else {
+                    2
+                };
                 p.env.send_ok(
-                    &[p.update_registry_policy_ix(&authority.pubkey(), buffer)],
+                    &[p.update_redundancy_buffer_ix(&authority.pubkey(), buffer)],
                     &[&authority],
                 );
                 effective = true;
@@ -466,7 +462,6 @@ fn sequence(seed: u64, actions: &[u8]) -> [u32; 22] {
                     &[molpha_tests::scenario::update_config_ix(
                         &authority.pubkey(),
                         &args,
-                        p.current_version(),
                     )],
                     &[&authority],
                 );
@@ -515,7 +510,7 @@ fn sequence(seed: u64, actions: &[u8]) -> [u32; 22] {
                 {
                     let owner = p.nodes[index].owner.pubkey();
                     p.env.send_ok(
-                        &[p.reinstate_node_ix(&authority.pubkey(), &owner)],
+                        &[p.activate_member_ix(&authority.pubkey(), p.node_pda(&owner))],
                         &[&authority],
                     );
                     model.nodes.get_mut(&p.nodes[index].pda).unwrap().status = MemberStatus::Active;

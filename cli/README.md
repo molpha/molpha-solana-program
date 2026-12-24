@@ -27,7 +27,7 @@ You also need a funded wallet and a reachable RPC. Global options, with their de
 | Group | Commands |
 |---|---|
 | `init` | initialize protocol |
-| `registry` | `register` \| `rotate-key` \| `rotation-digest` \| `update-endpoint` \| `deactivate` \| `withdraw-deposit` \| `set-buffer` \| `reinstate` \| `set-admission-delay` \| `activate` \| `cancel` |
+| `registry` | `register` \| `rotate-key` \| `rotation-digest` \| `update-endpoint` \| `deactivate` \| `withdraw-deposit` \| `set-policy` \| `set-admission-delay` \| `activate` \| `cancel` |
 | `provider` | `register` \| `pop` \| `add-key` \| `revoke-key` \| `rotation-digest` \| `p2p-key` \| `eject` \| `show` \| `list` |
 | `plan` | `add` \| `update` \| `show` |
 | `subscription` | `subscribe` \| `extend` |
@@ -118,12 +118,11 @@ attestation. The first submit lazy-inits the feed:
 
 ```bash
 yarn molpha provider register --molpha-signer --authority-wallet <SIGNER_KEYPAIR> \
-  --secp-pubkey <HEX> --p2p-key <HEX_OR_BASE58> --registration-salt <HEX> \
+  --secp-pubkey <HEX> --p2p-key <HEX_OR_BASE58> \
   --pop-sig-r <HEX> --pop-sig-s <HEX>
 
 yarn molpha registry register \
   --secp-pubkey <COMPRESSED_SECP256K1_PUBKEY> \
-  --registration-salt <32_BYTE_HEX> \
   --pop-sig-r <32_BYTE_EVEN_NONCE_X_HEX> \
   --pop-sig-s <32_BYTE_RESPONSE_SCALAR_HEX>
 
@@ -171,8 +170,7 @@ yarn molpha registry rotate-key \
   --pop-sig-s <32_BYTE_RESPONSE_SCALAR_HEX>
 ```
 
-`account registry-version` prints a snapshot's nodes, which the IDL does not describe: they are
-decoded from the raw account (`lib/registry.ts`).
+`account registry-version` prints a snapshot and the node slots it uses.
 
 The signer must be the node owner (`--node-owner-wallet` for a separate keypair). Commands that act
 on a node find it by its owner; `--id` names one by member id, and is needed when an owner runs
@@ -263,7 +261,7 @@ yarn molpha slash offence --args ./offence.json
 yarn molpha account punishment-case --evidence-hash <32_BYTE_HEX>
 
 # Restore a frozen node after its freeze window (anyone), or earlier as protocol authority.
-yarn molpha registry reinstate --node-owner <NODE_OWNER>
+yarn molpha registry activate --node-owner <NODE_OWNER>
 
 # Protocol authority: deactivate the target gateway immediately.
 yarn molpha gateway deactivate --gateway-authority <GATEWAY_AUTHORITY>
@@ -274,7 +272,8 @@ Deactivation stops the gateway's dispatch signatures from admitting tickets imme
 ### Admission delay
 
 ```bash
-# How long a registration waits. 0 (the default) admits at once.
+# How long a registration waits. With 0 (the default) `register` also activates the member, in the
+# same transaction.
 yarn molpha registry set-admission-delay --seconds 172800
 
 # With a delay: anyone admits a waiting member once its time has passed; its owner or
@@ -283,8 +282,16 @@ yarn molpha registry activate --id <MEMBER_ID>
 yarn molpha registry cancel --id <MEMBER_ID>
 ```
 
-`registry set-buffer` publishes nothing: the new redundancy buffer applies from the next registry
-version.
+### Registry policy
+
+```bash
+# What registry versions are published with; an omitted value stays as it is.
+yarn molpha registry set-policy --min-signers 4 --redundancy-buffer 3
+```
+
+A new `--min-signers` publishes a registry version. A new `--redundancy-buffer` alone publishes
+nothing and applies from the next one. Rounds of an older version keep the `min_signers` it was
+published with.
 
 ## Notes
 
@@ -303,15 +310,15 @@ version.
 - `ticket submit` needs the dispatch signature immediately before the ticket instruction. Pass
   `--dispatch-sig` (from the gateway), or `--gateway-wallet` to sign locally in tests.
 
-Epoch parameters, including the ticket `min_signers` floor, apply to epochs created after an
-update. Existing epochs keep their ticket rules; feed submission uses the current floor. Updates
-preserve omitted values.
+Epoch parameters apply to epochs created after an update; existing epochs keep theirs. The
+`min_signers` floor of a feed submission or a ticket is the one of the registry version it names.
+Updates preserve omitted values.
 
-Both admin instructions require positive withdrawal cooldown, attestation delay, and node deposit.
+`init` and `admin update-config` require positive withdrawal cooldown, attestation delay, and node deposit.
 Epoch length is 3,600 s to 30 days with a positive grace shorter than the epoch; the ticket target
 is 1–8,191; the availability floor is 0–10,000 bps with at least one sample; gateway plus protocol
-fee is at most 10,000 bps; challenger bounty is 0–10,000; minimum signers is 3–255;
-initialization redundancy is 1–8. Zero reward and base price are allowed. Slot/timestamp deadlines and
+fee is at most 10,000 bps; challenger bounty is 0–10,000. For `init` and
+`registry set-policy`, minimum signers is 3–255 and the redundancy buffer 1–8. Zero reward and base price are allowed. Slot/timestamp deadlines and
 the base price plus rewards for 256 signers must not overflow. The CLI checks static
 bounds before sending; the program also checks deadlines against its current clock.
 

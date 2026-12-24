@@ -57,7 +57,7 @@ pub enum MembershipAction {
     Tombstone,
 }
 
-/// Freeze window for [`OffenceKind::Inactivity`]: one day, after which anyone may `reinstate_node`.
+/// Freeze window for [`OffenceKind::Inactivity`]: one day, after which anyone may `activate_member`.
 pub const INACTIVITY_FREEZE_SECS: i64 = 86_400;
 
 /// What a proven offence costs. Shared across offence types.

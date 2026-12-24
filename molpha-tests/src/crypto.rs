@@ -97,16 +97,11 @@ pub fn reduce_mod_n(bytes: &[u8; 32]) -> [u8; 32] {
 
 pub const NODE_ID_PREFIX: &[u8] = b"MOLPHA_NODE_ID_V1";
 
-pub fn derive_node_id(
-    owner: &Pubkey,
-    secp256k1_pubkey_compressed: &[u8; 33],
-    registration_salt: &[u8; 32],
-) -> [u8; 32] {
+pub fn derive_node_id(owner: &Pubkey, secp256k1_pubkey_compressed: &[u8; 33]) -> [u8; 32] {
     hashv(&[
         NODE_ID_PREFIX,
         owner.as_ref(),
         secp256k1_pubkey_compressed.as_ref(),
-        registration_salt.as_ref(),
     ])
     .to_bytes()
 }

@@ -4,10 +4,10 @@ import {
   PublicKey,
   SystemProgram,
 } from "@solana/web3.js";
-import { randomBytes } from "crypto";
 import { Command } from "commander";
 import fs from "fs";
 import { fetchAccountOrNull } from "../lib/accounts";
+import { buildActivateMember } from "../lib/activation";
 import { CliContext, getCliContext } from "../lib/client";
 import {
   findKeyXClaimPda,
@@ -57,10 +57,9 @@ function parseP2pKey(value: string): Uint8Array {
  * The `register_node` argument for a provider or the Molpha signer. Anchor camel-cases the IDL field `p2p_key` to `p2PKey`
  * (a digit starts a new word); any other spelling serialises as 32 zero bytes, which the program
  * refuses as `InvalidP2pKey`. The proof of possession is the node one, over the node id of the
- * provider authority, the key and the salt (`signNodePop`).
+ * provider authority and the key (`signNodePop`).
  */
 export function registerProviderArgs(a: {
-  registrationSalt: Uint8Array;
   p2pKey: Uint8Array;
   secpPubkey: Uint8Array;
   popSigR: Uint8Array;
@@ -69,7 +68,6 @@ export function registerProviderArgs(a: {
 }) {
   const identity = { p2PKey: Array.from(a.p2pKey) };
   return {
-    registrationSalt: Array.from(a.registrationSalt),
     endpoint: a.molphaSigner
       ? { molphaSigner: identity }
       : { provider: identity },
@@ -139,7 +137,7 @@ export function registerProviderCommands(program: Command): void {
   provider
     .command("pop")
     .description(
-      "Sign the proof of possession provider register needs: the node PoP over the node id of the provider authority, the key and a registration salt. Reads the secp256k1 private key from a file; never prints it.",
+      "Sign the proof of possession provider register needs: the node PoP over the node id of the provider authority and the key. Reads the secp256k1 private key from a file; never prints it.",
     )
     .requiredOption(
       "--secp-privkey-file <path>",
@@ -148,10 +146,6 @@ export function registerProviderCommands(program: Command): void {
     .option(
       "--authority <pubkey>",
       "the provider authority that will register it; defaults to the wallet",
-    )
-    .option(
-      "--registration-salt <hex>",
-      "32-byte registration salt; a random one when omitted",
     )
     .action(async (options, command: Command) => {
       const ctx = await getCliContext(command);
@@ -163,18 +157,14 @@ export function registerProviderCommands(program: Command): void {
         32,
         "secp256k1 private key",
       );
-      const registrationSalt = options.registrationSalt
-        ? hexToBytes(options.registrationSalt, 32, "registration salt")
-        : Uint8Array.from(randomBytes(32));
       const secpPubkey = secp256k1PublicKeyCompressed(secret);
       const pop = signNodePop({
         programId: ctx.programId,
-        nodeId: deriveNodeId(authority, secpPubkey, registrationSalt),
+        nodeId: deriveNodeId(authority, secpPubkey),
         secp256k1PrivateKey: secret,
       });
       writeJson({
         authority: authority.toBase58(),
-        registrationSalt: `0x${Buffer.from(registrationSalt).toString("hex")}`,
         secpPubkey: `0x${Buffer.from(pop.secp256k1PubkeyCompressed).toString("hex")}`,
         popSigR: `0x${Buffer.from(pop.popSigR).toString("hex")}`,
         popSigS: `0x${Buffer.from(pop.popSigS).toString("hex")}`,
@@ -184,7 +174,7 @@ export function registerProviderCommands(program: Command): void {
   provider
     .command("register")
     .description(
-      "Register a provider signer through register_node, co-signed by the protocol authority (the wallet). Its key can sign at once, or after the admission delay if one is set. No registry version, no deposit.",
+      "Register a provider signer through register_node, co-signed by the protocol authority (the wallet), and activate it in the same transaction unless an admission delay is set. No registry version, no deposit.",
     )
     .requiredOption(
       "--secp-pubkey <hex>",
@@ -194,7 +184,6 @@ export function registerProviderCommands(program: Command): void {
       "--p2p-key <hex|base58>",
       "ed25519 libp2p identity the gateway dials",
     )
-    .requiredOption("--registration-salt <hex>", "32-byte registration salt")
     .requiredOption("--pop-sig-r <hex>", "32-byte even-Y Schnorr nonce x")
     .requiredOption("--pop-sig-s <hex>", "32-byte Schnorr response scalar")
     .option("--authority-wallet <path>", "separate provider authority keypair")
@@ -214,11 +203,6 @@ export function registerProviderCommands(program: Command): void {
       const [member] = findMemberPda(ctx.programId, id);
       const [keyXClaim] = findKeyXClaimPda(ctx.programId, secpPubkey);
       const args = registerProviderArgs({
-        registrationSalt: hexToBytes(
-          options.registrationSalt,
-          32,
-          "registration salt",
-        ),
         p2pKey: parseP2pKey(options.p2pKey),
         secpPubkey,
         popSigR: hexToBytes(options.popSigR, 32, "PoP r"),
@@ -226,8 +210,7 @@ export function registerProviderCommands(program: Command): void {
         molphaSigner,
       });
       const delaySeconds = currentAdmissionDelay(state);
-      const providerKeyId = Number(state.nextProviderKeyId);
-      const [providerKey] = findProviderKeyPda(ctx.programId, providerKeyId);
+      const activation = buildActivateMember(ctx, { id, isNode: false, state });
       const builder = (ctx.program.methods as any)
         .registerNode(args)
         .accountsPartial({
@@ -235,9 +218,6 @@ export function registerProviderCommands(program: Command): void {
           nodeOwner: authority.publicKey,
           protocolConfig: findProtocolConfigPda(ctx.programId)[0],
           registryState,
-          currentRegistry: null,
-          newRegistry: null,
-          providerKey: delaySeconds > 0 ? null : providerKey,
           member,
           keyXClaim,
           ownerUsdc: null,
@@ -251,6 +231,8 @@ export function registerProviderCommands(program: Command): void {
         ]);
       if (!authority.publicKey.equals(ctx.wallet.publicKey))
         builder.signers([authority]);
+      if (delaySeconds === 0)
+        builder.postInstructions([await activation.builder.instruction()]);
       const signature = await builder.rpc();
       writeJson({
         signature,
@@ -260,7 +242,7 @@ export function registerProviderCommands(program: Command): void {
         ...(delaySeconds > 0
           ? // `registry activate` gives it its key once the delay has passed.
             { admissionDelaySeconds: delaySeconds }
-          : { providerKeyId, providerKey: providerKey.toBase58() }),
+          : activation.result),
       });
     });
 

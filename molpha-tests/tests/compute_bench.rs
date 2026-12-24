@@ -180,13 +180,12 @@ fn registry_transition_cu() {
     let owner = protocol.env.keypair();
     protocol.fund_usdc(&owner.pubkey(), protocol.args.minimum_node_deposit * 4);
     let key = crypto::node_keys("registry-transition-cu", 1).remove(0);
-    let mut salt = [0u8; 32];
-    salt[0] = 0x19;
-    let args = protocol.register_node_args(&owner.pubkey(), &key, salt, 9_019);
-    let ix = protocol.register_node_ix(&owner.pubkey(), &args, &authority.pubkey());
-    let register = protocol.env.send_ok(&[ix], &[&authority, &owner]);
+    let args = protocol.register_node_args(&owner.pubkey(), &key, 9_019);
+    let [register, activate] = protocol.register_and_activate_node_ixs(&owner.pubkey(), &args);
+    let register = protocol.env.send_ok(&[register], &[&authority, &owner]);
+    let activate = protocol.env.send_ok(&[activate], &[&authority]);
 
-    let ix = protocol.update_registry_policy_ix(&authority.pubkey(), 2);
+    let ix = protocol.update_min_signers_ix(&authority.pubkey(), 4);
     let policy = protocol.env.send_ok(&[ix], &[&authority]);
 
     let node_owner = protocol.nodes[0].owner.insecure_clone();
@@ -210,8 +209,9 @@ fn registry_transition_cu() {
     let slash = small.env.send_ok(&[ix], &[&reporter]);
 
     println!(
-        "CU_REGISTRY register_node={} update_registry_policy={} deactivate_node={} slash_equivocation={}",
+        "CU_REGISTRY register_node={} activate_member={} update_registry_policy={} deactivate_node={} slash_equivocation={}",
         register.compute_units_consumed,
+        activate.compute_units_consumed,
         policy.compute_units_consumed,
         deactivate.compute_units_consumed,
         slash.compute_units_consumed,

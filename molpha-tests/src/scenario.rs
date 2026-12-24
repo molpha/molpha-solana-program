@@ -29,18 +29,12 @@ use crate::pda;
 
 /// `register_node` args for `key` held by `owner`, with the node proof of possession over the
 /// node id. A node and a provider prove possession the same way.
-pub fn member_args(
-    owner: &Pubkey,
-    key: &NodeKey,
-    salt: [u8; 32],
-    endpoint: MemberEndpoint,
-) -> RegisterNodeArgs {
-    let node_id = crypto::derive_node_id(owner, &key.compressed, &salt);
+pub fn member_args(owner: &Pubkey, key: &NodeKey, endpoint: MemberEndpoint) -> RegisterNodeArgs {
+    let node_id = crypto::derive_node_id(owner, &key.compressed);
     let nonce = solana_keccak_hasher::hashv(&[b"molpha-test-pop-nonce".as_ref(), node_id.as_ref()])
         .to_bytes();
     let (pop_sig_r, pop_sig_s) = crypto::sign_pop(&molpha::ID, &node_id, key, &nonce);
     RegisterNodeArgs {
-        registration_salt: salt,
         endpoint,
         secp256k1_pubkey_compressed: key.compressed,
         pop_sig_r,
@@ -54,15 +48,14 @@ pub const ZERO_COALITION_KEY: CoalitionKey = CoalitionKey {
     y: [0; 32],
 };
 
-/// A node that completed `register_node`.
+/// A node that registered and was activated.
 pub struct RegisteredNode {
     pub owner: Keypair,
     pub key: NodeKey,
     /// Its member id.
     pub id: u32,
     pub pda: Pubkey,
-    pub salt: [u8; 32],
-    /// Slot in the registry snapshot created by its own registration: the lowest hole, or the
+    /// Slot in the registry snapshot created by its own activation: the lowest hole, or the
     /// slot after the last. It stays the node's slot in every later version.
     pub index: u16,
     /// Keys this node signed with before `key`, oldest first. Older registry versions still name
@@ -327,21 +320,12 @@ pub fn initialize_ix(
     }
 }
 
-/// `current_version` is the live registry version: a new `min_signers` publishes the next one.
-pub fn update_config_ix(
-    authority: &Pubkey,
-    args: &UpdateConfigArgs,
-    current_version: u32,
-) -> Instruction {
+pub fn update_config_ix(authority: &Pubkey, args: &UpdateConfigArgs) -> Instruction {
     Instruction {
         program_id: molpha::ID,
         accounts: molpha::accounts::UpdateConfig {
             authority: *authority,
             protocol_config: pda::protocol_config(),
-            registry_state: pda::registry_state(),
-            current_registry: pda::registry(current_version),
-            new_registry: pda::registry(current_version + 1),
-            system_program: anchor_lang::solana_program::system_program::ID,
         }
         .to_account_metas(None),
         data: molpha::instruction::UpdateConfig { args: args.clone() }.data(),
@@ -711,23 +695,13 @@ impl Protocol {
     // node registry
     // -----------------------------------------------------------------------
 
+    /// `register_node` for a node: it waits until `activate_member`.
     pub fn register_node_ix(
         &self,
         owner: &Pubkey,
         args: &RegisterNodeArgs,
         authority: &Pubkey,
     ) -> Instruction {
-        self.register_node_ix_with_registry(owner, args, authority, self.current_version() + 1)
-    }
-
-    pub fn register_node_ix_with_registry(
-        &self,
-        owner: &Pubkey,
-        args: &RegisterNodeArgs,
-        authority: &Pubkey,
-        new_registry_version: u32,
-    ) -> Instruction {
-        let current_version = self.current_version();
         Instruction {
             program_id: molpha::ID,
             accounts: molpha::accounts::RegisterNode {
@@ -735,9 +709,6 @@ impl Protocol {
                 node_owner: *owner,
                 protocol_config: pda::protocol_config(),
                 registry_state: pda::registry_state(),
-                current_registry: Some(pda::registry(current_version)),
-                new_registry: Some(pda::registry(new_registry_version)),
-                provider_key: None,
                 member: pda::member(self.next_member_id()),
                 key_x_claim: pda::key_x_claim_for(&args.secp256k1_pubkey_compressed),
                 owner_usdc: Some(pda::ata(owner, &self.usdc_mint)),
@@ -750,18 +721,25 @@ impl Protocol {
         }
     }
 
-    /// Well-formed `register_node` args for `key`, with a valid proof of possession.
-    pub fn register_node_args(
+    /// What an operator sends for a new node while there is no admission delay: `register_node` and
+    /// `activate_member` in one transaction.
+    pub fn register_and_activate_node_ixs(
         &self,
         owner: &Pubkey,
-        key: &NodeKey,
-        salt: [u8; 32],
-        port: u16,
-    ) -> RegisterNodeArgs {
+        args: &RegisterNodeArgs,
+    ) -> [Instruction; 2] {
+        let authority = self.authority.pubkey();
+        [
+            self.register_node_ix(owner, args, &authority),
+            self.activate_node_ix(&authority, pda::member(self.next_member_id())),
+        ]
+    }
+
+    /// Well-formed `register_node` args for `key`, with a valid proof of possession.
+    pub fn register_node_args(&self, owner: &Pubkey, key: &NodeKey, port: u16) -> RegisterNodeArgs {
         member_args(
             owner,
             key,
-            salt,
             MemberEndpoint::Node {
                 ip: [127, 0, 0, 1],
                 port,
@@ -788,20 +766,15 @@ impl Protocol {
         let deposit = self.args.minimum_node_deposit;
         self.fund_usdc(&owner.pubkey(), deposit * 4);
 
-        let mut salt = [0u8; 32];
-        salt[0] = 1;
-        salt[1..5].copy_from_slice(&(sequence as u32).to_be_bytes());
-
         let args = self.register_node_args(
             &owner.pubkey(),
             &key,
-            salt,
             8_000u16.wrapping_add(sequence as u16),
         );
         let authority = self.authority.insecure_clone();
         let id = self.next_member_id();
-        let ix = self.register_node_ix(&owner.pubkey(), &args, &authority.pubkey());
-        self.env.send_ok(&[ix], &[&authority, &owner]);
+        let ixs = self.register_and_activate_node_ixs(&owner.pubkey(), &args);
+        self.env.send_ok(&ixs, &[&authority, &owner]);
 
         let pda = pda::member(id);
         let slot = self
@@ -815,7 +788,6 @@ impl Protocol {
             key,
             id,
             pda,
-            salt,
             retired_keys: Vec::new(),
         });
     }
@@ -1374,9 +1346,24 @@ impl Protocol {
         }
     }
 
+    /// `update_registry_policy` with the redundancy buffer alone changed.
+    pub fn update_redundancy_buffer_ix(
+        &self,
+        authority: &Pubkey,
+        redundancy_buffer: u8,
+    ) -> Instruction {
+        self.update_registry_policy_ix(authority, self.config().min_signers, redundancy_buffer)
+    }
+
+    /// `update_registry_policy` with `min_signers` alone changed.
+    pub fn update_min_signers_ix(&self, authority: &Pubkey, min_signers: u8) -> Instruction {
+        self.update_registry_policy_ix(authority, min_signers, self.config().redundancy_buffer)
+    }
+
     pub fn update_registry_policy_ix(
         &self,
         authority: &Pubkey,
+        min_signers: u8,
         redundancy_buffer: u8,
     ) -> Instruction {
         let current_version = self.current_version();
@@ -1387,47 +1374,15 @@ impl Protocol {
                 protocol_config: pda::protocol_config(),
                 registry_state: pda::registry_state(),
                 current_registry: pda::registry(current_version),
-            }
-            .to_account_metas(None),
-            data: molpha::instruction::UpdateRegistryPolicy { redundancy_buffer }.data(),
-        }
-    }
-
-    pub fn reinstate_node_ix(&self, caller: &Pubkey, node_owner: &Pubkey) -> Instruction {
-        self.reinstate_node_raw_ix(caller, node_owner, self.current_version() + 1)
-    }
-
-    /// `reinstate_node` with a caller-chosen target version — for version failure cases.
-    pub fn reinstate_node_raw_ix(
-        &self,
-        caller: &Pubkey,
-        node_owner: &Pubkey,
-        new_registry_version: u32,
-    ) -> Instruction {
-        self.reinstate_member_ix(caller, self.node_pda(node_owner), new_registry_version)
-    }
-
-    /// `reinstate_node` with a caller-chosen member account.
-    pub fn reinstate_member_ix(
-        &self,
-        caller: &Pubkey,
-        member: Pubkey,
-        new_registry_version: u32,
-    ) -> Instruction {
-        let current_version = self.current_version();
-        Instruction {
-            program_id: molpha::ID,
-            accounts: molpha::accounts::ReinstateNode {
-                caller: *caller,
-                protocol_config: pda::protocol_config(),
-                registry_state: pda::registry_state(),
-                current_registry: pda::registry(current_version),
-                new_registry: pda::registry(new_registry_version),
-                member,
+                new_registry: pda::registry(current_version + 1),
                 system_program: anchor_lang::solana_program::system_program::ID,
             }
             .to_account_metas(None),
-            data: molpha::instruction::ReinstateNode.data(),
+            data: molpha::instruction::UpdateRegistryPolicy {
+                min_signers,
+                redundancy_buffer,
+            }
+            .data(),
         }
     }
 
@@ -2006,7 +1961,7 @@ impl Protocol {
         let submitter = self.env.keypair();
         for round in 0..rounds {
             let duty = self
-                .live_duty(self.args.min_signers)
+                .live_duty(self.config().min_signers)
                 .source_id([round.wrapping_add(1); 32]);
             let signed = self.sign_canonical(duty);
             self.submit_ticket(&submitter, gateway_authority, &signed);
@@ -2049,7 +2004,7 @@ impl Protocol {
             .map(|i| {
                 let mut source = [salt; 32];
                 source[..2].copy_from_slice(&i.to_be_bytes());
-                self.live_duty(self.args.min_signers).source_id(source)
+                self.live_duty(self.config().min_signers).source_id(source)
             })
             .filter(|duty| self.selection_bits(duty).contains(&index))
             .take(count)
@@ -2097,22 +2052,28 @@ impl Protocol {
         key: &NodeKey,
         p2p_key: [u8; 32],
     ) -> RegisterNodeArgs {
-        member_args(
-            authority,
-            key,
-            [3; 32],
-            MemberEndpoint::MolphaSigner { p2p_key },
-        )
+        member_args(authority, key, MemberEndpoint::MolphaSigner { p2p_key })
     }
 
-    /// Register the Molpha signer holding `key`. It has to be the first member.
+    /// Register and activate the Molpha signer holding `key`. It has to be the first member.
     pub fn register_molpha_signer(&mut self, key: NodeKey) -> TransactionMetadata {
+        self.send_molpha_signer(key, true)
+    }
+
+    /// Register the Molpha signer holding `key` and leave it waiting.
+    pub fn queue_molpha_signer(&mut self, key: NodeKey) -> TransactionMetadata {
+        self.send_molpha_signer(key, false)
+    }
+
+    fn send_molpha_signer(&mut self, key: NodeKey, activate: bool) -> TransactionMetadata {
         let signer = self.env.keypair();
         let p2p_key = self.p2p_key();
         let args = self.molpha_signer_args(&signer.pubkey(), &key, p2p_key);
         let authority = self.authority.insecure_clone();
-        let ix = self.register_provider_ix(&signer.pubkey(), &args);
-        let meta = self.env.send_ok(&[ix], &[&authority, &signer]);
+        let ixs = self.register_and_activate_provider_ixs(&signer.pubkey(), &args);
+        let meta = self
+            .env
+            .send_ok(&ixs[..1 + usize::from(activate)], &[&authority, &signer]);
         self.molpha_signer = Some(RegisteredProvider {
             authority: signer,
             key,
@@ -2169,24 +2130,61 @@ impl Protocol {
         self.env.send_ok(&[ix], &[&authority])
     }
 
-    /// `activate_addition`, with the accounts the member's kind needs.
-    pub fn activate_addition_ix(&self, caller: &Pubkey, member: Pubkey) -> Instruction {
-        let current_version = self.current_version();
-        let is_node = self.env.get::<Member>(&member).kind == MemberKind::Node;
+    /// `activate_member`, with the accounts the member's kind needs.
+    pub fn activate_member_ix(&self, caller: &Pubkey, member: Pubkey) -> Instruction {
+        match self.env.get::<Member>(&member).kind {
+            MemberKind::Node => self.activate_node_ix(caller, member),
+            _ => self.activate_provider_ix(caller, member),
+        }
+    }
+
+    /// `activate_member` for a node, which may not exist yet.
+    pub fn activate_node_ix(&self, caller: &Pubkey, member: Pubkey) -> Instruction {
+        self.activate_node_at_ix(caller, member, self.current_version() + 1)
+    }
+
+    /// `activate_member` for a node, with a caller-chosen target version.
+    pub fn activate_node_at_ix(
+        &self,
+        caller: &Pubkey,
+        member: Pubkey,
+        new_registry_version: u32,
+    ) -> Instruction {
+        self.activate_member_raw_ix(
+            caller,
+            member,
+            Some(pda::registry(new_registry_version)),
+            None,
+        )
+    }
+
+    /// `activate_member` for a provider or the Molpha signer, which may not exist yet.
+    pub fn activate_provider_ix(&self, caller: &Pubkey, member: Pubkey) -> Instruction {
+        let provider_key = pda::provider_key(self.next_provider_key_id());
+        self.activate_member_raw_ix(caller, member, None, Some(provider_key))
+    }
+
+    fn activate_member_raw_ix(
+        &self,
+        caller: &Pubkey,
+        member: Pubkey,
+        new_registry: Option<Pubkey>,
+        provider_key: Option<Pubkey>,
+    ) -> Instruction {
         Instruction {
             program_id: molpha::ID,
-            accounts: molpha::accounts::ActivateAddition {
+            accounts: molpha::accounts::ActivateMember {
                 caller: *caller,
                 protocol_config: pda::protocol_config(),
                 registry_state: pda::registry_state(),
-                current_registry: is_node.then(|| pda::registry(current_version)),
-                new_registry: is_node.then(|| pda::registry(current_version + 1)),
-                provider_key: (!is_node).then(|| pda::provider_key(self.next_provider_key_id())),
+                current_registry: new_registry.map(|_| pda::registry(self.current_version())),
+                new_registry,
+                provider_key,
                 member,
                 system_program: anchor_lang::solana_program::system_program::ID,
             }
             .to_account_metas(None),
-            data: molpha::instruction::ActivateAddition {}.data(),
+            data: molpha::instruction::ActivateMember {}.data(),
         }
     }
 
@@ -2211,10 +2209,20 @@ impl Protocol {
         key: &NodeKey,
         p2p_key: [u8; 32],
     ) -> RegisterNodeArgs {
-        let mut salt = [0u8; 32];
-        salt[0] = 2;
-        salt[1..5].copy_from_slice(&self.next_member_id().to_be_bytes());
-        member_args(authority, key, salt, MemberEndpoint::Provider { p2p_key })
+        member_args(authority, key, MemberEndpoint::Provider { p2p_key })
+    }
+
+    /// `register_node` and `activate_member` for a provider at the next id, in one transaction.
+    pub fn register_and_activate_provider_ixs(
+        &self,
+        authority: &Pubkey,
+        args: &RegisterNodeArgs,
+    ) -> [Instruction; 2] {
+        let member = pda::member(self.next_member_id());
+        [
+            self.register_provider_ix(authority, args),
+            self.activate_provider_ix(&self.authority.pubkey(), member),
+        ]
     }
 
     /// `register_node` for a provider at the next id, co-signed by the protocol authority.
@@ -2236,9 +2244,6 @@ impl Protocol {
                 node_owner: *authority,
                 protocol_config: pda::protocol_config(),
                 registry_state: pda::registry_state(),
-                current_registry: None,
-                new_registry: None,
-                provider_key: Some(pda::provider_key(self.next_provider_key_id())),
                 member: pda::member(id),
                 key_x_claim: pda::key_x_claim_for(&args.secp256k1_pubkey_compressed),
                 owner_usdc: None,
@@ -2347,14 +2352,17 @@ impl Protocol {
         self.env.keypair().pubkey().to_bytes()
     }
 
-    /// Register a provider holding `key` through `register_node`, co-signed by the protocol
-    /// authority: its key can sign at once. Returns its index in `providers`.
+    /// Register and activate a provider holding `key`, co-signed by the protocol authority: its key
+    /// can sign at once. Returns its index in `providers`.
     pub fn register_provider(&mut self, key: NodeKey) -> usize {
         let pending = self.prepare_provider(key);
-        let ix = pending.ix.clone();
         let protocol_authority = self.authority.insecure_clone();
-        self.env
-            .send_ok(&[ix], &[&protocol_authority, &pending.authority]);
+        let activate =
+            self.activate_provider_ix(&protocol_authority.pubkey(), pda::member(pending.id));
+        self.env.send_ok(
+            &[pending.ix.clone(), activate],
+            &[&protocol_authority, &pending.authority],
+        );
         self.record_provider(pending)
     }
 

@@ -31,8 +31,8 @@ pub struct Member {
     /// Registers the member (with the protocol authority), withdraws it, rotates its key. Never
     /// signs rounds.
     pub authority: Pubkey,
-    /// A node's current signing key. For the other kinds only the key that waits out the admission
-    /// delay, zero once it has its `ProviderKey`.
+    /// A node's current signing key. For the other kinds only the key that waits to be
+    /// activated, zero once it has its `ProviderKey`.
     pub x: [u8; 32],
     pub y: [u8; 32],
     /// A node's public address; zero for the other kinds.
@@ -81,11 +81,11 @@ pub enum MemberStatus {
     /// Left by its own decision, or cancelled while it was pending. Terminal.
     Deactivated,
     /// Evicted from the registry by a punishment with `MembershipAction::Freeze`; restorable via
-    /// `reinstate_node` once `frozen_until` has passed (or immediately by the protocol authority).
+    /// `activate_member` once `frozen_until` has passed (or immediately by the protocol authority).
     Frozen,
     /// Evicted from the registry by a punishment with `MembershipAction::Tombstone`. Terminal.
     Tombstoned,
-    /// Registered, waiting out the admission delay: its key can sign nothing yet.
+    /// Registered, waiting for `activate_member`: its key can sign nothing yet.
     Pending,
 }
 
@@ -258,17 +258,13 @@ impl Member {
     }
 }
 
-/// The digest a member proves possession of its key over, whatever its kind.
-pub fn derive_node_id(
-    owner: Pubkey,
-    secp256k1_pubkey_compressed: &[u8; 33],
-    registration_salt: &[u8; 32],
-) -> [u8; 32] {
+/// The digest a member proves possession of its key over, whatever its kind. The prefix keeps it
+/// apart from the digest of a key rotation, which is proven over the same way.
+pub fn derive_node_id(owner: Pubkey, secp256k1_pubkey_compressed: &[u8; 33]) -> [u8; 32] {
     hashv(&[
         NODE_ID_PREFIX,
         owner.as_ref(),
         secp256k1_pubkey_compressed.as_ref(),
-        registration_salt.as_ref(),
     ])
     .to_bytes()
 }

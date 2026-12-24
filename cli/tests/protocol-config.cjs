@@ -6,6 +6,7 @@ const {
   deriveInitialTau,
   validateInitialTau,
   validateProtocolConfig,
+  validateRegistryPolicy,
   TAU_MIN,
   U64_MAX,
 } = require("../dist/lib/protocol-config");
@@ -32,7 +33,6 @@ function config() {
     maxSettlementDelaySeconds: new BN(256),
     challengerBountyBps: 500,
     x402RoundBase: new BN(1000),
-    minSigners: 3,
     epochLenSeconds: new BN(86400),
     ticketGraceSeconds: new BN(21600),
     targetTicketsPerEpoch: 2000,
@@ -46,13 +46,12 @@ test("partial updates preserve current rates and flags override JSON as numbers"
   const current = config();
   assert.deepEqual(buildUpdateConfigArgs({}, {}, current), current);
   const args = buildUpdateConfigArgs(
-    { protocolFeeBps: "800", minSigners: "4" },
+    { protocolFeeBps: "800" },
     { protocolFeeBps: 900, minAvailabilityBps: 7000 },
     current,
   );
   assert.equal(args.protocolFeeBps, 800);
   assert.equal(args.minAvailabilityBps, 7000);
-  assert.equal(args.minSigners, 4);
   assert.equal(args.epochLenSeconds.toString(), "86400");
 });
 
@@ -108,8 +107,6 @@ test("invalid integer knobs are rejected before encoding", () => {
     }
   }
   for (const [field, value] of [
-    ["minSigners", "256"],
-    ["minSigners", "2"],
     ["challengerBountyBps", "10001"],
     ["targetTicketsPerEpoch", "0"],
     ["targetTicketsPerEpoch", "8192"],
@@ -120,9 +117,17 @@ test("invalid integer knobs are rejected before encoding", () => {
       new RegExp(field),
     );
   }
+  const policy = { minSigners: 3, redundancyBuffer: 2 };
+  validateRegistryPolicy(policy);
+  for (const minSigners of [2, 256, 3.5, NaN]) {
+    assert.throws(
+      () => validateRegistryPolicy({ ...policy, minSigners }),
+      /minSigners/,
+    );
+  }
   for (const redundancyBuffer of [0, 9, 1.5]) {
     assert.throws(
-      () => validateProtocolConfig({ ...config(), redundancyBuffer }),
+      () => validateRegistryPolicy({ ...policy, redundancyBuffer }),
       /redundancyBuffer/,
     );
   }

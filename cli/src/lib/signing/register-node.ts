@@ -1,5 +1,4 @@
 export function buildRegisterNodeArgs(params: {
-  registrationSalt: Uint8Array;
   secp256k1PubkeyCompressed: Uint8Array;
   popSigR: Uint8Array;
   popSigS: Uint8Array;
@@ -13,7 +12,6 @@ export function buildRegisterNodeArgs(params: {
     throw new Error("PoP r and s must each be 32 bytes");
   }
   return {
-    registrationSalt: Array.from(params.registrationSalt),
     endpoint: {
       node: { ip: params.ip ?? [127, 0, 0, 1], port: params.port ?? 8080 },
     },

@@ -1,6 +1,8 @@
 use crate::{
     error::MolphaError,
-    state::{MAX_EPOCH_LEN_SECONDS, MAX_TICKETS_PER_EPOCH, MIN_EPOCH_LEN_SECONDS},
+    state::{
+        MAX_EPOCH_LEN_SECONDS, MAX_REDUNDANCY_BUFFER, MAX_TICKETS_PER_EPOCH, MIN_EPOCH_LEN_SECONDS,
+    },
 };
 use anchor_lang::prelude::*;
 
@@ -31,8 +33,12 @@ pub struct ProtocolConfig {
     pub x402_round_base: u64,
     /// Sum of every `Node.claimable_rewards`.
     pub reward_liability: u64,
-    /// Current feed-admission floor; copied into each new epoch for ticket verification.
+    /// The lowest `signatures_required` a round may have. Each registry version keeps the value it
+    /// was published with, and a round is held to its own version's.
     pub min_signers: u8,
+    /// Extra signers a committee is drawn with. The next registry version takes it; a published
+    /// version keeps its own, which verification, tickets and slashing read.
+    pub redundancy_buffer: u8,
     /// Length of epochs created from now on.
     pub epoch_len_seconds: u64,
     /// Late-ticket window after an epoch ends, for epochs created from now on.
@@ -88,6 +94,10 @@ impl ProtocolConfig {
         require!(
             self.min_signers >= MIN_SIGNERS_FLOOR,
             MolphaError::InvalidMinSigners
+        );
+        require!(
+            (1..=MAX_REDUNDANCY_BUFFER).contains(&self.redundancy_buffer),
+            MolphaError::InvalidRedundancyBuffer
         );
         require!(
             self.challenger_bounty_bps <= Self::MAX_BPS,

@@ -881,7 +881,7 @@ impl TestEnv {
     /// Overwrite an existing program-owned account with `data` (discriminator included).
     ///
     /// The escape hatch for states the instruction set cannot currently reach — today only
-    /// `MemberStatus::Frozen`, which no shipped penalty produces but `reinstate_node` handles.
+    /// `MemberStatus::Frozen`, which no shipped penalty produces but `activate_member` handles.
     pub fn overwrite_account(&mut self, key: &Pubkey, data: Vec<u8>) {
         let existing = self
             .svm

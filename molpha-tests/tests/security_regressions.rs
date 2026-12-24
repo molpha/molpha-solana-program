@@ -75,15 +75,15 @@ fn registration_failure_after_deposit_transfer_restores_every_created_account_an
     let owner = p.env.keypair();
     p.fund_usdc(&owner.pubkey(), p.args.minimum_node_deposit);
     let key = crypto::node_keys("late-registration-rollback", 1).remove(0);
-    let args = p.register_node_args(&owner.pubkey(), &key, [7; 32], 8_080);
+    let args = p.register_node_args(&owner.pubkey(), &key, 8_080);
     let authority = p.authority.insecure_clone();
 
     // Defense-in-depth corrupted state: validation prevents this delay from being stored. It
     // makes get_grace_active_until fail only after the deposit CPI and account initialization.
     p.overwrite_protocol_config(|config| config.max_settlement_delay_seconds = u64::MAX);
-    let ix = p.register_node_ix(&owner.pubkey(), &args, &authority.pubkey());
-    let before = AccountSnapshot::capture(&p.env, std::slice::from_ref(&ix), &[]);
-    let failed = p.env.send_err(&[ix], &[&authority, &owner]);
+    let ixs = p.register_and_activate_node_ixs(&owner.pubkey(), &args);
+    let before = AccountSnapshot::capture(&p.env, &ixs, &[]);
+    let failed = p.env.send_err(&ixs, &[&authority, &owner]);
     assert_molpha_error(&failed, MolphaError::InvalidMaxReceiptDelay);
     before.assert_unchanged(&p.env);
 }
@@ -94,7 +94,7 @@ fn node_registration_requires_both_deposit_accounts_without_leaving_rent_account
     let owner = p.env.keypair();
     p.fund_usdc(&owner.pubkey(), p.args.minimum_node_deposit);
     let key = crypto::node_keys("missing-deposit-accounts", 1).remove(0);
-    let args = p.register_node_args(&owner.pubkey(), &key, [8; 32], 8_081);
+    let args = p.register_node_args(&owner.pubkey(), &key, 8_081);
     let authority = p.authority.insecure_clone();
     let mut ix = p.register_node_ix(&owner.pubkey(), &args, &authority.pubkey());
     account_meta_mut(&mut ix, &pda::ata(&owner.pubkey(), &p.usdc_mint)).pubkey = molpha::ID;

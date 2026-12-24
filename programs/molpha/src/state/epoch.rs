@@ -69,12 +69,9 @@ pub struct EpochState {
     pub selected: [u16; MAX_EPOCH_ROSTER],
     /// Member ids, `roster_len` of them.
     pub roster: [u32; MAX_EPOCH_ROSTER],
-    /// Snapshot of the admission quorum floor for rounds counted in this epoch.
-    pub min_signers: u8,
-    pub _reserved: [u8; 7],
 }
 
-const _: () = assert!(core::mem::size_of::<EpochState>() == 2_208);
+const _: () = assert!(core::mem::size_of::<EpochState>() == 2_200);
 
 /// Where a roster hint resolved to.
 enum RosterSlot {
@@ -97,7 +94,6 @@ impl EpochState {
         tau: u64,
         min_availability_bps: u16,
         min_samples: u16,
-        min_signers: u8,
         rent_payer: Pubkey,
         bump: u8,
     ) {
@@ -108,7 +104,6 @@ impl EpochState {
         self.tau = tau;
         self.min_availability_bps = min_availability_bps;
         self.min_samples = min_samples;
-        self.min_signers = min_signers;
         self.rent_payer = rent_payer.to_bytes();
         self.bump = bump;
     }
