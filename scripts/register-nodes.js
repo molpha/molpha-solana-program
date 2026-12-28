@@ -406,10 +406,13 @@ async function main() {
   console.log(`Registered ${registeredThisRun} node(s) this run`);
 }
 
-main().catch((err) => {
-  console.error(err.message || err);
-  if (err.logs) {
-    console.error(err.logs.join("\n"));
-  }
-  process.exit(1);
-});
+main()
+  // Explicitly: a websocket that web3.js keeps opening again would hold the finished process.
+  .then(() => process.stdout.write("", () => process.exit()))
+  .catch((err) => {
+    console.error(err.message || err);
+    if (err.logs) {
+      console.error(err.logs.join("\n"));
+    }
+    process.exit(1);
+  });
