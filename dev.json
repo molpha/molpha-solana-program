@@ -1,0 +1,16 @@
+{
+  "commit": "5a6b1b5dc04a7e1fb3a4aa3c7e2d76b1201b0f72",
+  "deployedAt": "2026-12-28T15:52:03.032Z",
+  "solana": {
+    "cluster": "devnet",
+    "programId": "dzemhcTeUnUEhDcyUssWP8GfcMCYwKezVg4U1hvdEJe",
+    "slot": 538078256,
+    "registryVersion": 5,
+    "registryRoot": "75459ea0d4a10dcd410f57883edf858cd25faab3e0a00194ebbcebae7d8c50d5",
+    "nodeCount": 5,
+    "wiped": {
+      "closedAccounts": 5,
+      "sweptUsdc": "0"
+    }
+  }
+}
