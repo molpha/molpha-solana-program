@@ -252,9 +252,11 @@ async function main() {
     );
   }
 
-  /** Registers and activates one node with the state it reads now. */
-  const register = async (item, ownerUsdc) => {
-    const nodeRecord = item.record;
+  /**
+   * Registers and activates one node with the state it reads now. `proposals` gets what the attempt
+   * makes of the node, by member address, before it is sent.
+   */
+  const register = async (item, ownerUsdc, proposals) => {
     const registryState =
       await program.account.registryState.fetch(registryStatePda);
     const currentVersion = Number(registryState.currentVersion);
@@ -273,16 +275,18 @@ async function main() {
     const memberId = Number(registryState.nextMemberId);
     const nodePda = findMemberPda(programId, memberId);
     const keyClaimPda = findKeyXClaimPda(programId, item.secpCompressed);
-    nodeRecord.index = chainIndex;
-    nodeRecord.onChain = {
-      ...nodeRecord.onChain,
-      memberId,
-      nodePda: nodePda.toBase58(),
-      keyXClaimPda: keyClaimPda.toBase58(),
-      registryVersion: newRegistryVersion,
-      registryPda: newRegistryPda.toBase58(),
-      nodeOwner: item.solanaOwner.publicKey.toBase58(),
+    const proposal = {
+      index: chainIndex,
+      onChain: {
+        memberId,
+        nodePda: nodePda.toBase58(),
+        keyXClaimPda: keyClaimPda.toBase58(),
+        registryVersion: newRegistryVersion,
+        registryPda: newRegistryPda.toBase58(),
+        nodeOwner: item.solanaOwner.publicKey.toBase58(),
+      },
     };
+    proposals.set(proposal.onChain.nodePda, proposal);
 
     const pop = signNodePop({
       programId,
@@ -305,7 +309,7 @@ async function main() {
         systemProgram: SystemProgram.programId,
       })
       .instruction();
-    return program.methods
+    const signature = await program.methods
       .registerNode(buildRegisterNodeArgs(item))
       .accountsPartial({
         authority: admin.publicKey,
@@ -325,6 +329,7 @@ async function main() {
       .postInstructions([activate])
       .signers([item.solanaOwner])
       .rpc();
+    return { signature, proposal };
   };
 
   let registeredThisRun = 0;
@@ -341,18 +346,22 @@ async function main() {
     // The member and registry addresses follow from the state, and an RPC node that has not seen the
     // node before this one yet gives an old state. The program refuses the wrong addresses, so read
     // again and repeat. A key can be registered once, so a repeat cannot register the node twice.
-    let signature;
+    const proposals = new Map();
+    let registered;
     for (let attempt = 1; ; attempt++) {
       try {
-        signature = await register(item, ownerUsdc);
+        registered = await register(item, ownerUsdc, proposals);
         break;
       } catch (error) {
         await new Promise((resolve) => setTimeout(resolve, RETRY_MS));
-        const claimed = await provider.connection.getAccountInfo(
+        const claim = await program.account.keyXClaim.fetchNullable(
           findKeyXClaimPda(programId, item.secpCompressed),
         );
-        if (claimed) {
-          signature = null; // it landed, only its confirmation was lost
+        if (claim) {
+          // An attempt landed and only its confirmation was lost: the claim says which one.
+          const proposal = proposals.get(claim.owner.toBase58());
+          if (!proposal) throw error;
+          registered = { signature: null, proposal };
           break;
         }
         if (attempt === ATTEMPTS) throw error;
@@ -360,6 +369,9 @@ async function main() {
       }
     }
 
+    const { signature, proposal } = registered;
+    nodeRecord.index = proposal.index;
+    nodeRecord.onChain = { ...nodeRecord.onChain, ...proposal.onChain };
     nodeRecord.registration = {
       signature,
       registeredAt: new Date().toISOString(),

@@ -332,7 +332,8 @@ async function upload(ctx, name, file, bytes) {
   return buffer.publicKey.toBase58();
 }
 
-async function upgrade(ctx, name, buffer, bytes) {
+/** `after` is a slot before this upgrade: an older deployment of the same bytes does not count. */
+async function upgrade(ctx, name, buffer, bytes, after) {
   const address = programDataAddress(ctx.programId);
   const deployedSlot = async () => {
     const info = await ctx.connection.getAccountInfo(address);
@@ -340,9 +341,9 @@ async function upgrade(ctx, name, buffer, bytes) {
       PROGRAM_DATA_HEADER,
       PROGRAM_DATA_HEADER + bytes.length,
     );
-    return deployed?.equals(bytes)
-      ? Number(info.data.readBigUInt64LE(4))
-      : null;
+    if (!deployed?.equals(bytes)) return null;
+    const slot = Number(info.data.readBigUInt64LE(4));
+    return slot > after ? slot : null;
   };
   // An upgrade consumes its buffer, so one that landed cannot run twice: the repeat finds it done.
   const slot = await eventually(async () => {
@@ -676,11 +677,23 @@ async function main() {
 
     step("Wipe the old state");
     down = true;
-    await upgrade(ctx, "wiper", wiperBuffer, ctx.wiper);
+    const wiperSlot = await upgrade(
+      ctx,
+      "wiper",
+      wiperBuffer,
+      ctx.wiper,
+      await ctx.connection.getSlot("confirmed"),
+    );
     const wiped = await wipe({ ...ctx, authority: ctx.wallet, log });
 
     step("Deploy the new build");
-    const slot = await upgrade(ctx, "program", programBuffer, ctx.program);
+    const slot = await upgrade(
+      ctx,
+      "program",
+      programBuffer,
+      ctx.program,
+      wiperSlot,
+    );
 
     step("Set up");
     await setUp(ctx);
