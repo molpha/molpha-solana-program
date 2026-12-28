@@ -31,6 +31,7 @@
  * dev/state-wiper/target/deploy/molpha_state_wiper.so and cli/dist.
  */
 
+require("./retry-fetch.cjs"); // before @solana/web3.js
 const { execFileSync } = require("node:child_process");
 const fs = require("node:fs");
 const os = require("node:os");
@@ -66,6 +67,7 @@ const BUILD = {
   wiper: path.join(ROOT, "dev/state-wiper/target/deploy/molpha_state_wiper.so"),
   cli: path.join(ROOT, "cli/dist/index.js"),
 };
+const RETRY_FETCH = path.join(__dirname, "retry-fetch.cjs");
 const DEV_PROGRAM_ID = "dzemhcTeUnUEhDcyUssWP8GfcMCYwKezVg4U1hvdEJe";
 const DEVNET_GENESIS = "EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG";
 // Loader headers in front of the program bytes.
@@ -252,6 +254,10 @@ function run(command, args) {
     return execFileSync(command, args, {
       cwd: ROOT,
       encoding: "utf8",
+      env: {
+        ...process.env,
+        NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ""} --require ${JSON.stringify(RETRY_FETCH)}`,
+      },
       maxBuffer: 1 << 26,
       stdio: ["ignore", "pipe", "pipe"],
     });
@@ -300,43 +306,74 @@ async function upload(ctx, name, file, bytes) {
     mode: 0o600,
   });
   ctx.openBuffers.add(buffer.publicKey.toBase58());
-  solana(
-    ctx,
-    "program",
-    "write-buffer",
-    file,
-    "--buffer",
-    keyFile,
-    ...(ctx.options["use-rpc"] ? ["--use-rpc"] : []),
+  // Repeating the command continues the same buffer.
+  await eventually(() =>
+    solana(
+      ctx,
+      "program",
+      "write-buffer",
+      file,
+      "--buffer",
+      keyFile,
+      ...(ctx.options["use-rpc"] ? ["--use-rpc"] : []),
+    ),
   );
-  const info = await ctx.connection.getAccountInfo(buffer.publicKey);
-  const uploaded = info?.data.subarray(
-    BUFFER_HEADER,
-    BUFFER_HEADER + bytes.length,
-  );
-  if (!uploaded?.equals(bytes)) {
-    throw new Error(`The uploaded ${name} differs from the build`);
-  }
+  await eventually(async () => {
+    const info = await ctx.connection.getAccountInfo(buffer.publicKey);
+    const uploaded = info?.data.subarray(
+      BUFFER_HEADER,
+      BUFFER_HEADER + bytes.length,
+    );
+    if (!uploaded?.equals(bytes)) {
+      throw new Error(`The uploaded ${name} differs from the build`);
+    }
+  });
   log(`${name}: ${bytes.length} bytes in ${buffer.publicKey.toBase58()}`);
   return buffer.publicKey.toBase58();
 }
 
-async function upgrade(ctx, name, buffer, bytes) {
-  solana(ctx, "program", "upgrade", buffer, DEV_PROGRAM_ID);
-  ctx.openBuffers.delete(buffer);
+/** `after` is a slot before this upgrade: an older deployment of the same bytes does not count. */
+async function upgrade(ctx, name, buffer, bytes, after) {
   const address = programDataAddress(ctx.programId);
-  const info = await ctx.connection.getAccountInfo(address);
-  const deployed = info.data.subarray(
-    PROGRAM_DATA_HEADER,
-    PROGRAM_DATA_HEADER + bytes.length,
-  );
-  if (!deployed.equals(bytes)) {
-    throw new Error(`The deployed program is not the ${name}`);
-  }
-  const slot = Number(info.data.readBigUInt64LE(4));
+  const deployedSlot = async () => {
+    const info = await ctx.connection.getAccountInfo(address);
+    const deployed = info?.data.subarray(
+      PROGRAM_DATA_HEADER,
+      PROGRAM_DATA_HEADER + bytes.length,
+    );
+    if (!deployed?.equals(bytes)) return null;
+    const slot = Number(info.data.readBigUInt64LE(4));
+    return slot > after ? slot : null;
+  };
+  // An upgrade consumes its buffer, so one that landed cannot run twice: the repeat finds it done.
+  const slot = await eventually(async () => {
+    const done = await deployedSlot();
+    if (done !== null) return done;
+    if (ctx.openBuffers.has(buffer)) {
+      solana(ctx, "program", "upgrade", buffer, DEV_PROGRAM_ID);
+      ctx.openBuffers.delete(buffer);
+    }
+    const now = await deployedSlot();
+    if (now === null) {
+      throw new Error(`The deployed program is not the ${name}`);
+    }
+    return now;
+  });
   await waitPast(ctx, slot);
   log(`${name} deployed in slot ${slot}`);
   return slot;
+}
+
+/** Repeats a check of what was just written: an RPC node can lag behind the one that confirmed it. */
+async function eventually(check) {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await check();
+    } catch (error) {
+      if (attempt === 8) throw error;
+      await sleep(2_000);
+    }
+  }
 }
 
 /** A program can neither run nor change again in the slot it was changed in. */
@@ -369,12 +406,16 @@ async function publishIdl(ctx) {
   log("IDL published");
 }
 
+/** Each setup step reads what the one before it wrote, from an RPC node that may lag. */
+const settle = () => sleep(2_000);
+
 async function setUp(ctx) {
   const { config, manifest } = ctx;
   const initFile = path.join(ctx.tmp, "init.json");
   fs.writeFileSync(initFile, JSON.stringify(config.init));
   molpha(ctx, "init", "--config", initFile);
   log("protocol initialized");
+  await settle();
 
   for (const plan of config.plans) {
     molpha(
@@ -394,11 +435,13 @@ async function setUp(ctx) {
       ...(plan.privateApiEnabled ? ["--private-api-enabled"] : []),
     );
     log(`plan ${plan.planType}`);
+    await settle();
   }
 
   await topUpOwners(ctx, manifest);
   registerMolphaSigner(ctx, manifest.molphaSigner);
   log("Molpha signer registered");
+  await settle();
 
   const manifestFile = path.join(ctx.tmp, "nodes.json");
   fs.writeFileSync(
@@ -422,6 +465,7 @@ async function setUp(ctx) {
     ctx.options.wallet,
   ]);
   log(`${manifest.nodes.length} nodes registered`);
+  await settle();
 
   for (const gateway of config.gateways) {
     molpha(
@@ -633,18 +677,30 @@ async function main() {
 
     step("Wipe the old state");
     down = true;
-    await upgrade(ctx, "wiper", wiperBuffer, ctx.wiper);
+    const wiperSlot = await upgrade(
+      ctx,
+      "wiper",
+      wiperBuffer,
+      ctx.wiper,
+      await ctx.connection.getSlot("confirmed"),
+    );
     const wiped = await wipe({ ...ctx, authority: ctx.wallet, log });
 
     step("Deploy the new build");
-    const slot = await upgrade(ctx, "program", programBuffer, ctx.program);
+    const slot = await upgrade(
+      ctx,
+      "program",
+      programBuffer,
+      ctx.program,
+      wiperSlot,
+    );
 
     step("Set up");
     await setUp(ctx);
     if (options.fund) await fund(ctx, options.fund);
 
     step("Verify");
-    const record = await verify(ctx, slot, wiped);
+    const record = await eventually(() => verify(ctx, slot, wiped));
     down = false;
     // Last: it is the one step whose failure leaves a working deployment.
     await publishIdl(ctx);
