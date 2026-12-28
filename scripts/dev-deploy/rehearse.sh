@@ -4,6 +4,9 @@
 # that breaks the setup would otherwise take dev down on merge.
 #
 # Needs what redeploy.cjs needs (see its header), `solana-test-validator`, and port 8899.
+#
+# EVM_VERIFIER_SOURCE=<checkout of molpha/evm-verifier> also runs mirror.cjs against a local anvil on
+# port 8545. Not in CI.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
@@ -16,7 +19,9 @@ fi
 
 dir="$(mktemp -d)"
 validator=""
+anvil=""
 cleanup() {
+  if [ -n "$anvil" ]; then kill "$anvil" 2> /dev/null || true; fi
   if [ -n "$validator" ]; then
     kill "$validator" 2> /dev/null || true
     wait "$validator" 2> /dev/null || true
@@ -119,3 +124,28 @@ echo
 echo "######## keeper"
 node cli/dist/index.js --rpc "$url" --program-id "$program_id" --idl target/idl/molpha.json \
   --wallet "$dir/admin.json" keeper --once --state-file "$dir/keeper.json"
+
+if [ -n "${EVM_VERIFIER_SOURCE:-}" ]; then
+  echo
+  echo "######## mirror"
+  if cast chain-id --rpc-url http://127.0.0.1:8545 > /dev/null 2>&1; then
+    echo "Something already serves port 8545" >&2
+    exit 1
+  fi
+  anvil --silent --port 8545 &
+  anvil=$!
+  for _ in $(seq 40); do
+    cast chain-id --rpc-url http://127.0.0.1:8545 > /dev/null 2>&1 && break
+    sleep 0.25
+  done
+  # The first account of anvil's public test mnemonic.
+  key="$(cast wallet private-key "test test test test test test test test test test test junk")"
+  for run in 1 2; do
+    SOLANA_RPC_URL="$url" EVM_RPC_URL=http://127.0.0.1:8545 EVM_CHAIN_ID=31337 EVM_DEPLOYER_KEY="$key" \
+      node scripts/dev-deploy/mirror.cjs evm --source "$EVM_VERIFIER_SOURCE" \
+      --record "$dir/record.json" --previous "$dir/evm-record.json" --out "$dir/evm.json" \
+      | tee "$dir/mirror.log"
+    jq '{evm: .}' "$dir/evm.json" > "$dir/evm-record.json"
+  done
+  grep -q '^evm: kept ' "$dir/mirror.log" || { echo "The rerun did not keep the verifier" >&2; exit 1; }
+fi

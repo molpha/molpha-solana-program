@@ -34,5 +34,90 @@
       "ip": "157.245.157.235",
       "port": 8080
     }
-  ]
+  ],
+  "mirror": {
+    "syncMaxAgeSeconds": 3600,
+    "registrySource": {
+      "id": "0xf2818f7f35bd473539f71ee8e9d1a2826389523c09630da1843500d67cd2abb3",
+      "document": {
+        "v": "1",
+        "inputs": {
+          "registry": {
+            "kind": "svm",
+            "chain": "solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1",
+            "commitment": "finalized",
+            "maxAgeMs": "60000",
+            "read": {
+              "method": "account",
+              "address": "9yzzbXkUdw3AN8cbkmQAhhc5dmjALhggXqk6kG8S2FBw",
+              "dataSlice": {
+                "offset": "12",
+                "length": "32"
+              }
+            },
+            "decode": {
+              "format": "layout",
+              "discriminator": null,
+              "fields": {
+                "root": {
+                  "offset": "12",
+                  "type": "bytes[32]"
+                }
+              }
+            }
+          }
+        },
+        "transform": {
+          "ref": "registry.root"
+        },
+        "assert": [],
+        "output": {
+          "type": "bytes32",
+          "decimals": null
+        },
+        "aggregation": null
+      }
+    },
+    "providerLogSource": {
+      "id": "0x980c41c439fdc898da417ce7304440cdb8dc3559f2bf36752e43171e3cf86388",
+      "document": {
+        "v": "1",
+        "inputs": {
+          "registry": {
+            "kind": "svm",
+            "chain": "solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1",
+            "commitment": "finalized",
+            "maxAgeMs": "60000",
+            "read": {
+              "method": "account",
+              "address": "9yzzbXkUdw3AN8cbkmQAhhc5dmjALhggXqk6kG8S2FBw",
+              "dataSlice": {
+                "offset": "44",
+                "length": "32"
+              }
+            },
+            "decode": {
+              "format": "layout",
+              "discriminator": null,
+              "fields": {
+                "root": {
+                  "offset": "44",
+                  "type": "bytes[32]"
+                }
+              }
+            }
+          }
+        },
+        "transform": {
+          "ref": "registry.root"
+        },
+        "assert": [],
+        "output": {
+          "type": "bytes32",
+          "decimals": null
+        },
+        "aggregation": null
+      }
+    }
+  }
 }

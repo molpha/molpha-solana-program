@@ -2,35 +2,42 @@
 "use strict";
 
 /**
- * Brings a mirror verifier in line with the Solana dev registry that redeploy.cjs just set up:
- * deploys a fresh Verifier and registers the same nodes in the same order, so both chains hold the
- * same registry version with every node at the same index.
+ * Deploys a verifier that mirrors the Solana dev registry which redeploy.cjs just set up. The verifier
+ * starts as a copy of the finalized registry and provider log, and must show both of Solana's roots.
  *
- * It keeps the verifier of the previous record when that one was built from the same commit for this
- * very registry, by its root, and still answers with it: a rerun for the same Solana deployment. Every
- * redeploy of the registry has another root, also with the same nodes, because the root covers when
- * each version was published. A verifier of an earlier one could not follow the new root chain.
+ * It keeps the verifier of the previous record when that one was built from the same commit and still
+ * holds this very registry: a rerun for the same Solana deployment. Every redeploy of the registry has
+ * another root, also with the same nodes, because the root covers when each version was published. A
+ * verifier of an earlier one could not follow the new root chain.
  *
  *   node scripts/dev-deploy/mirror.cjs evm|starknet --source <verifier checkout> \
- *     --manifest <json> --record <json> [--previous <json>] --out <json>
+ *     --record <json> [--previous <json>] [--config <json>] --out <json>
  *
  *   --record    what redeploy.cjs wrote; read only
  *   --previous  the last published deployment record, if there is one
+ *   --config    default dev.json; `mirror` holds what the verifier pins for its life
  *   --out       gets this chain's entry of the record
  *
  * Environment:
- *   evm       EVM_RPC_URL, EVM_DEPLOYER_KEY (becomes the admin), EVM_CHAIN_ID (default 84532)
- *   starknet  STARKNET_RPC_URL, STARKNET_ACCOUNT_ADDRESS (becomes the admin), STARKNET_PRIVATE_KEY,
+ *   both      SOLANA_RPC_URL
+ *   evm       EVM_RPC_URL, EVM_DEPLOYER_KEY, EVM_CHAIN_ID (default 84532)
+ *   starknet  STARKNET_RPC_URL, STARKNET_ACCOUNT_ADDRESS, STARKNET_PRIVATE_KEY,
  *             STARKNET_ACCOUNT_TYPE (default oz)
  *
- * Needs forge and cast, or scarb 2.18 and sncast, on PATH.
+ * The deploying accounts only pay: a verifier has no owner. Needs forge and cast, or scarb 2.18 and
+ * sncast, on PATH.
  */
 
 const { execFileSync } = require("node:child_process");
-const { createHash } = require("node:crypto");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
+const { isDeepStrictEqual } = require("node:util");
+
+// The longest command, a build or a deploy that waits for its transaction, takes a few minutes.
+const COMMAND_TIMEOUT_MS = 10 * 60_000;
+const READ_ATTEMPTS = 12;
+const READ_PAUSE_MS = 10_000;
 
 const secrets = [];
 
@@ -55,12 +62,16 @@ function run(command, args, options = {}) {
       encoding: "utf8",
       maxBuffer: 1 << 26,
       stdio: ["ignore", "pipe", "pipe"],
+      timeout: COMMAND_TIMEOUT_MS,
       ...options,
       env: { ...process.env, ...options.env },
     });
   } catch (error) {
     const output = `${error.stdout ?? ""}\n${error.stderr ?? ""}`.trim();
-    throw new Error(`${command} ${args[0]} failed:\n${output.slice(-3_000)}`);
+    const reason = error.code === "ETIMEDOUT" ? "timed out" : "failed";
+    throw new Error(
+      `${command} ${args[0]} ${reason}:\n${output.slice(-3_000)}`,
+    );
   }
 }
 
@@ -81,6 +92,23 @@ function field(output, name) {
   throw new Error(`No ${name} in the output:\n${output.slice(-2_000)}`);
 }
 
+/** Public RPCs answer from nodes that lag behind each other, so a read is repeated until it fits. */
+function eventually(read) {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return read();
+    } catch (error) {
+      if (attempt === READ_ATTEMPTS) throw error;
+      Atomics.wait(
+        new Int32Array(new SharedArrayBuffer(4)),
+        0,
+        0,
+        READ_PAUSE_MS,
+      );
+    }
+  }
+}
+
 const withPrefix = (hex) => (hex.startsWith("0x") ? hex : `0x${hex}`);
 
 function evm(ctx) {
@@ -93,70 +121,42 @@ function evm(ctx) {
   if (actual !== chainId) {
     throw new Error(`The RPC serves chain ${actual}, expected ${chainId}`);
   }
-  // `cast` appends a rounded form to large numbers: "5 [5e0]".
-  const read = (address, call) =>
-    Number(cast("call", address, call).split(" ")[0]);
+  const call = (address, ...args) =>
+    cast("call", address, ...args).split(/\s+/);
 
   return {
     network: { chainId },
-    state: (address) => ({
-      version: read(address, "getRegistryVersion()(uint256)"),
-      nodes: read(address, "getTotalNodes()(uint256)"),
+    roots: (address, { registry }) => ({
+      registryRoot: call(
+        address,
+        "getRegistryRoot(uint256)(bytes32)",
+        String(registry.version),
+      )[0],
+      providerLogRoot: call(address, "getProviderLog()(uint32,bytes32)")[1],
     }),
-    deploy() {
-      const admin = run("cast", ["wallet", "address", "--private-key", key]);
-      return field(
-        run(
-          "forge",
-          [
-            "create",
-            "src/Verifier.sol:Verifier",
-            "--broadcast",
-            "--json",
-            "--rpc-url",
-            rpc,
-            "--private-key",
-            key,
-            "--constructor-args",
-            admin.trim(),
-          ],
-          { cwd },
-        ),
-        "deployedTo",
-      );
-    },
-    addNodes(address, nodes) {
+    deploy(file) {
       // The script may only read files inside its own checkout.
-      const file = path.join(cwd, ".dev-deploy-nodes.json");
+      const local = path.join(cwd, ".dev-deploy-mirror.json");
       try {
-        fs.writeFileSync(
-          file,
-          JSON.stringify({
-            nodes: nodes.map((privateKey) => ({ evm: { privateKey } })),
-          }),
-          { mode: 0o600 },
-        );
-        run(
+        fs.copyFileSync(file, local);
+        const output = run(
           "forge",
           [
             "script",
-            "script/AddNode.s.sol",
+            "script/Deploy.s.sol:Deploy",
             "--broadcast",
-            "--slow",
+            "--json",
             "--rpc-url",
             rpc,
           ],
           {
             cwd,
-            env: {
-              VERIFIER: address,
-              PRIVATE_KEY: key,
-              NODES_FILE: path.basename(file),
-            },
+            env: { PRIVATE_KEY: key, MIRROR_STATE: path.basename(local) },
           },
         );
+        return field(output, "returns").verifier.value;
       } finally {
-        fs.rmSync(file, { force: true });
+        fs.rmSync(local, { force: true });
       }
     },
   };
@@ -165,55 +165,65 @@ function evm(ctx) {
 function starknet(ctx) {
   const rpc = secret("STARKNET_RPC_URL");
   const key = secret("STARKNET_PRIVATE_KEY");
-  const admin = env("STARKNET_ACCOUNT_ADDRESS");
+  const account = env("STARKNET_ACCOUNT_ADDRESS");
   const cwd = ctx.source;
   const accounts = path.join(ctx.tmp, "accounts.json");
   const sncast = (globals, ...args) =>
     run("sncast", ["--json", ...globals, ...args, "--url", rpc], { cwd });
   const signed = ["--accounts-file", accounts, "--account", "dev"];
 
-  let imported = false;
-  const importAccount = () => {
-    if (imported) return;
-    const keyFile = path.join(ctx.tmp, "key");
-    fs.writeFileSync(keyFile, key, { mode: 0o600 });
-    sncast(
-      ["--accounts-file", accounts],
-      "account",
-      "import",
-      "--name",
-      "dev",
-      "--address",
-      admin,
-      "--type",
-      env("STARKNET_ACCOUNT_TYPE", "oz"),
-      "--private-key-file",
-      keyFile,
-      "--silent",
-    );
-    imported = true;
-  };
-  const read = (address, name) => {
-    const response = field(
-      sncast([], "call", "--contract-address", address, "--function", name),
+  const call = (address, name, ...calldata) =>
+    field(
+      sncast(
+        [],
+        "call",
+        "--contract-address",
+        address,
+        "--function",
+        name,
+        ...(calldata.length > 0 ? ["--calldata", ...calldata] : []),
+      ),
       "response_raw",
     );
-    // Either one felt, or the low half of a u256.
-    return Number(BigInt(response[0]));
-  };
+  // A u256 is two felts, the low half first.
+  const u256 = ([low, high]) =>
+    `0x${((BigInt(high) << 128n) | BigInt(low)).toString(16).padStart(64, "0")}`;
 
   return {
     network: { chainId: "SN_SEPOLIA" },
-    state: (address) => ({
-      version: read(address, "get_registry_version"),
-      nodes: read(address, "get_total_nodes"),
+    roots: (address, { registry }) => ({
+      registryRoot: u256(
+        call(address, "get_registry_root", String(registry.version)),
+      ),
+      // The entry count, then the root.
+      providerLogRoot: u256(call(address, "get_provider_log").slice(1)),
     }),
-    deploy() {
+    deploy(file) {
       // Sepolia fails fee estimation for newer Sierra; see the repository's deploy_testnet.sh.
       if (!/^sierra: 1\.8\.0/m.test(run("scarb", ["--version"], { cwd }))) {
         throw new Error("The deploy needs Scarb 2.18 (Sierra 1.8.0) on PATH");
       }
-      importAccount();
+      const calldata = run(
+        process.execPath,
+        ["scripts/constructor-calldata.mjs", file],
+        { cwd },
+      );
+      const keyFile = path.join(ctx.tmp, "key");
+      fs.writeFileSync(keyFile, key, { mode: 0o600 });
+      sncast(
+        ["--accounts-file", accounts],
+        "account",
+        "import",
+        "--name",
+        "dev",
+        "--address",
+        account,
+        "--type",
+        env("STARKNET_ACCOUNT_TYPE", "oz"),
+        "--private-key-file",
+        keyFile,
+        "--silent",
+      );
       run("scarb", ["--profile", "release", "build", "--package", "verifier"], {
         cwd,
       });
@@ -226,50 +236,62 @@ function starknet(ctx) {
           "--contract-name",
           "Verifier",
           "--constructor-calldata",
-          admin,
+          ...calldata.trim().split("\n"),
           "--unique",
         ),
         "contract_address",
       );
     },
-    addNodes(address, nodes) {
-      importAccount();
-      for (const privateKey of nodes) {
-        const { calldata } = JSON.parse(
-          run(
-            process.execPath,
-            [
-              "scripts/add_node.mjs",
-              "--verifier",
-              address,
-              "--private-key",
-              withPrefix(privateKey),
-              "--json",
-            ],
-            { cwd },
-          ),
-        );
-        sncast(
-          [...signed, "--wait"],
-          "invoke",
-          "--contract-address",
-          address,
-          "--function",
-          "add_node",
-          "--calldata",
-          ...calldata,
-        );
-      }
-    },
   };
+}
+
+/** Writes the state the verifier starts at to `file`, once finalized Solana shows this deployment. */
+function readMirrorState(ctx, config, solana, file) {
+  const rpc = secret("SOLANA_RPC_URL");
+  const { registrySource, providerLogSource, syncMaxAgeSeconds } =
+    config.mirror;
+  return eventually(() => {
+    run(
+      process.execPath,
+      [
+        "scripts/mirror-state.mjs",
+        "--program",
+        solana.programId,
+        "--registry-source",
+        registrySource.id,
+        "--provider-log-source",
+        providerLogSource.id,
+        "--max-age",
+        String(syncMaxAgeSeconds),
+        "--out",
+        file,
+      ],
+      { cwd: ctx.source, env: { SOLANA_RPC_URL: rpc }, timeout: 60_000 },
+    );
+    const state = readJson(file);
+    const { version } = state.registry;
+    // Before the slot of this deployment, the old registry is still there. It may have been changed
+    // by hand since, but not lose a version.
+    if (
+      state.solana.slot <= solana.slot ||
+      version < solana.registryVersion ||
+      (version === solana.registryVersion &&
+        state.solana.root !== withPrefix(solana.registryRoot))
+    ) {
+      throw new Error(
+        `Finalized Solana at slot ${state.solana.slot} shows registry version ${version} with root ${state.solana.root}, not the version ${solana.registryVersion} just deployed`,
+      );
+    }
+    return state;
+  });
 }
 
 function parseArgs([chain, ...argv]) {
   if (chain !== "evm" && chain !== "starknet") {
     throw new Error("The first argument is evm or starknet");
   }
-  const options = { chain };
-  const names = ["source", "manifest", "record", "previous", "out"];
+  const options = { chain, config: path.join(__dirname, "dev.json") };
+  const names = ["source", "record", "previous", "config", "out"];
   for (let i = 0; i < argv.length; i += 2) {
     const name = argv[i].replace(/^--/, "");
     if (!names.includes(name) || !argv[i + 1]) {
@@ -277,7 +299,7 @@ function parseArgs([chain, ...argv]) {
     }
     options[name] = path.resolve(argv[i + 1]);
   }
-  for (const name of ["source", "manifest", "record", "out"]) {
+  for (const name of ["source", "record", "out"]) {
     if (!options[name]) throw new Error(`Missing --${name}`);
   }
   return options;
@@ -287,29 +309,36 @@ const readJson = (file) => JSON.parse(fs.readFileSync(file, "utf8"));
 
 function main() {
   const options = parseArgs(process.argv.slice(2));
-  const { nodes } = readJson(options.manifest);
-  const keys = nodes.map((node) => node.evm.privateKey.replace(/^0x/, ""));
-  secrets.push(...keys);
-  const { registryVersion, registryRoot } = readJson(options.record).solana;
-  if (!/^[0-9a-f]{64}$/.test(registryRoot ?? "")) {
+  const config = readJson(options.config);
+  const { solana } = readJson(options.record);
+  if (!/^[0-9a-f]{64}$/.test(solana.registryRoot ?? "")) {
     throw new Error("The Solana record has no registryRoot");
+  }
+  // The two sources read accounts of this program only.
+  if (solana.programId !== config.programId) {
+    throw new Error("The record and the configuration name different programs");
   }
   const commit = run("git", ["rev-parse", "HEAD"], {
     cwd: options.source,
   }).trim();
-  const nodeSet = createHash("sha256")
-    .update(nodes.map((node) => node.evm.publicKeyCompressed).join(","))
-    .digest("hex");
 
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "molpha-mirror-"));
   try {
-    const chain = { evm, starknet }[options.chain]({
-      source: options.source,
-      tmp,
-    });
-    const matches = (address) => {
-      const state = chain.state(address);
-      return state.version === registryVersion && state.nodes === nodes.length;
+    const ctx = { source: options.source, tmp };
+    const chain = { evm, starknet }[options.chain](ctx);
+    const file = path.join(tmp, "mirror-state.json");
+    const state = readMirrorState(ctx, config, solana, file);
+    const { root, providerLogRoot } = state.solana;
+    const checkRoots = (address) => {
+      const found = chain.roots(address, state);
+      if (
+        found.registryRoot !== root ||
+        found.providerLogRoot !== providerLogRoot
+      ) {
+        throw new Error(
+          `The verifier ${address} has the roots ${found.registryRoot} and ${found.providerLogRoot}; Solana has ${root} and ${providerLogRoot}`,
+        );
+      }
     };
 
     const previous =
@@ -320,33 +349,34 @@ function main() {
     let reused = false;
     if (
       previous?.commit === commit &&
-      previous.registryRoot === registryRoot &&
-      previous.nodeSet === nodeSet &&
-      previous.chainId === chain.network.chainId
+      previous.chainId === chain.network.chainId &&
+      previous.registryRoot === root.slice(2) &&
+      isDeepStrictEqual(previous.config, state.config)
     ) {
       try {
-        reused = matches(address);
+        checkRoots(address);
+        reused = true;
       } catch {
-        // Gone or unreadable: deploy a new one.
+        // Gone, unreadable or behind: deploy a new one.
       }
     }
     if (!reused) {
-      address = chain.deploy();
+      address = chain.deploy(file);
       console.log(`${options.chain}: deployed ${address}`);
-      chain.addNodes(address, keys);
-      if (!matches(address)) {
-        const state = chain.state(address);
-        throw new Error(
-          `The verifier is at registry version ${state.version} with ${state.nodes} nodes; Solana is at ${registryVersion} with ${nodes.length}`,
-        );
-      }
+      eventually(() => checkRoots(address));
     }
-    fs.writeFileSync(
-      options.out,
-      `${JSON.stringify({ ...chain.network, verifier: address, registryVersion, registryRoot, commit, nodeSet }, null, 2)}\n`,
-    );
+    const entry = {
+      ...chain.network,
+      verifier: address,
+      registryVersion: state.registry.version,
+      registryRoot: root.slice(2),
+      providerLogRoot: providerLogRoot.slice(2),
+      config: state.config,
+      commit,
+    };
+    fs.writeFileSync(options.out, `${JSON.stringify(entry, null, 2)}\n`);
     console.log(
-      `${options.chain}: ${reused ? "kept" : "ready"} ${address}, registry version ${registryVersion}, ${nodes.length} nodes`,
+      `${options.chain}: ${reused ? "kept" : "ready"} ${address}, registry version ${entry.registryVersion}, ${state.providerLog.length} provider log entries`,
     );
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });

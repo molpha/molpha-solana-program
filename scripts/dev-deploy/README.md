@@ -8,7 +8,7 @@ new, so no change to an account layout ever needs a migration.
 |---|---|
 | Find the tested build | Takes the `.so` files and the IDL that CI built and tested for that commit |
 | Solana program | `redeploy.cjs`: wipe, deploy, initialize, register plan, Molpha signer, nodes, gateway |
-| Base Sepolia / Starknet Sepolia verifier | `mirror.cjs`: a verifier with the same nodes and registry version |
+| Base Sepolia / Starknet Sepolia verifier | `mirror.cjs`: a verifier that starts as a copy of the finalized registry and provider keys |
 | Nodes, gateway, indexer | Runs their deploy workflows with their old state reset |
 | Publish the addresses | Writes `dev.json` to the `dev-deployments` branch |
 
@@ -30,6 +30,20 @@ Every redeploy also deploys new verifiers: the registry's root covers when each 
 so a new registry has a new root chain, which a verifier of the earlier one could not follow. Read their
 addresses from `dev.json` on the `dev-deployments` branch. Only a rerun for the same Solana deployment
 keeps a verifier that is already in place.
+
+## The verifiers
+
+A verifier has no owner. It checks at deployment that its data gives Solana's own registry root and
+provider log root, and `mirror.cjs` reads both back. From then on it changes only through `syncNodes`
+and `syncProviders`, which need Molpha attestations of the two roots.
+
+What it pins for its life is `mirror` in [`dev.json`](dev.json): the ids and documents of the two
+sources that read those roots, and the greatest age of an attestation in a sync. The documents name the
+`RegistryState` account of the dev program, so they stay the same over redeploys.
+`cli/tests/dev-mirror.cjs` checks that ids, documents and program fit together.
+
+**Nothing syncs them yet.** Nodes refuse to read accounts of the Molpha program, and there is no
+relayer. A node or provider change made on dev by hand reaches the verifiers only with a redeploy.
 
 ## Setup
 
@@ -62,10 +76,10 @@ keeps a verifier that is already in place.
    |---|---|---|
    | secret | `DEV_DEPLOYER_KEYPAIR` | contents of `~/dev-deployer.json` |
    | secret | `DEV_DEPLOY_MANIFEST` | contents of `~/dev-manifest.json` |
-   | secret | `DEV_EVM_DEPLOYER_KEY` | a new key with Base Sepolia ETH; becomes the verifier's admin |
+   | secret | `DEV_EVM_DEPLOYER_KEY` | a new key with Base Sepolia ETH; it only pays |
    | secret | `DEV_STARKNET_PRIVATE_KEY` | key of a deployed Starknet Sepolia account with STRK |
    | secret | `DEV_DISPATCH_TOKEN` | fine-grained token: *Actions: read and write* on molpha/gateway, molpha/molpha-node-client and molpha/molpha-solana-indexer |
-   | variable | `DEV_STARKNET_ACCOUNT_ADDRESS` | that account; becomes the verifier's admin |
+   | variable | `DEV_STARKNET_ACCOUNT_ADDRESS` | that account; it only pays |
    | variable | `DEV_STARKNET_ACCOUNT_TYPE` | the `--type` of `sncast account import`; default `oz` |
    | variable | `DEV_SMOKE_WALLET` | public key of the smoke wallet, topped up to 25 USDC and 0.5 SOL |
    | secret, optional | `DEV_DEPLOY_RPC_URL`, `DEV_EVM_RPC_URL`, `DEV_STARKNET_RPC_URL` | private RPCs; public ones otherwise |
@@ -86,4 +100,5 @@ keeps a verifier that is already in place.
 - **A verifier or a service**: the program is live. Use *Re-run failed jobs*.
 
 `redeploy.cjs --check` runs only the checks. `rehearse.sh` runs the whole Solana part twice on a local
-validator; CI does so on every pull request.
+validator; CI does so on every pull request. With `EVM_VERIFIER_SOURCE=<checkout of molpha/evm-verifier>`
+and Foundry it also deploys a mirror of that registry to a local anvil, twice: the second run must keep it.
