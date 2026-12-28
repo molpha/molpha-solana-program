@@ -36,6 +36,7 @@ const { execFileSync } = require("node:child_process");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
+const { isDeepStrictEqual } = require("node:util");
 const {
   Connection,
   Keypair,
@@ -77,6 +78,10 @@ const PROGRAM_DATA_HEADER = 45;
 const MIN_EXTENSION = 10_240;
 // What register-nodes.js tops node owners up to (`OWNER_SOL_LAMPORTS`).
 const OWNER_LAMPORTS = LAMPORTS_PER_SOL;
+// The longest command, the upload of the program, takes well under a minute on devnet.
+const COMMAND_TIMEOUT_MS = 5 * 60_000;
+const IDL_TIMEOUT_MS = 90_000;
+const PUBLIC_DEVNET_RPC = "https://api.devnet.solana.com";
 const FUND_USDC = 25_000_000n;
 const FUND_LAMPORTS = LAMPORTS_PER_SOL / 2;
 
@@ -249,7 +254,7 @@ function extensionFor(program, programData) {
 // The RPC URL may carry an API key, and the tools quote it in their errors.
 let secretUrl = "\0";
 
-function run(command, args) {
+function run(command, args, timeout = COMMAND_TIMEOUT_MS) {
   try {
     return execFileSync(command, args, {
       cwd: ROOT,
@@ -259,6 +264,8 @@ function run(command, args) {
         NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ""} --require ${JSON.stringify(RETRY_FETCH)}`,
       },
       maxBuffer: 1 << 26,
+      timeout,
+      killSignal: "SIGKILL",
       stdio: ["ignore", "pipe", "pipe"],
     });
   } catch (error) {
@@ -268,6 +275,11 @@ function run(command, args) {
     const what = path.basename(
       command === process.execPath ? args[0] : command,
     );
+    if (error.code === "ETIMEDOUT") {
+      throw new Error(
+        `${what} did not return within ${timeout / 60_000} minutes:\n${output.slice(-3_000)}`,
+      );
+    }
     throw new Error(`${what} failed:\n${output.slice(-3_000)}`);
   }
 }
@@ -391,18 +403,55 @@ async function publishIdl(ctx) {
     log("no metadata program on this validator: IDL not published");
     return;
   }
-  run(path.join(ROOT, "node_modules/.bin/program-metadata"), [
-    "--keypair",
-    path.resolve(ctx.options.wallet),
-    "--rpc",
-    ctx.options.rpc,
-    "write",
-    "idl",
-    DEV_PROGRAM_ID,
-    BUILD.idl,
-    "--format",
-    "json",
-  ]);
+  // The tool waits on a websocket that some RPC nodes end badly: it can fail, or hang, although the
+  // write landed. So what counts is the IDL on chain, and the public RPC is the last resort.
+  const rpcs = [ctx.options.rpc, ctx.options.rpc];
+  if (!ctx.local) rpcs.push(PUBLIC_DEVNET_RPC);
+  const file = path.join(ctx.tmp, "idl.json");
+  let failure;
+  for (const rpc of rpcs) {
+    failure = null;
+    try {
+      run(
+        path.join(ROOT, "node_modules/.bin/program-metadata"),
+        [
+          "--keypair",
+          path.resolve(ctx.options.wallet),
+          "--rpc",
+          rpc,
+          "write",
+          "idl",
+          DEV_PROGRAM_ID,
+          BUILD.idl,
+          "--format",
+          "json",
+        ],
+        IDL_TIMEOUT_MS,
+      );
+    } catch (error) {
+      failure = error;
+    }
+    await settle();
+    try {
+      run(process.execPath, [
+        path.join(ROOT, "scripts/keeper/fetch-onchain-idl.cjs"),
+        "--rpc",
+        rpc,
+        "--program",
+        DEV_PROGRAM_ID,
+        "--out",
+        file,
+      ]);
+      if (isDeepStrictEqual(readJson(file), readJson(BUILD.idl))) {
+        failure = null;
+        break;
+      }
+      failure ??= new Error("The IDL on chain is not the one of this build");
+    } catch (error) {
+      failure ??= error;
+    }
+  }
+  if (failure) throw failure;
   log("IDL published");
 }
 
@@ -731,7 +780,10 @@ async function main() {
   }
 }
 
-main().catch((error) => {
-  console.error(`\nerror: ${error.message.replaceAll(secretUrl, "<rpc>")}`);
-  process.exit(1);
-});
+main()
+  // Explicitly: a websocket that web3.js keeps opening again would hold the finished process.
+  .then(() => process.stdout.write("", () => process.exit()))
+  .catch((error) => {
+    console.error(`\nerror: ${error.message.replaceAll(secretUrl, "<rpc>")}`);
+    process.exit(1);
+  });

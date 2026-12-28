@@ -50,6 +50,10 @@ async function main() {
   registerAccountCommands(program);
 
   await program.parseAsync(process.argv);
+
+  // Exit explicitly: when an RPC node ends the websocket without a normal close, web3.js connects
+  // again and again, and a finished command would never return.
+  process.stdout.write("", () => process.exit());
 }
 
 main().catch((error) => {

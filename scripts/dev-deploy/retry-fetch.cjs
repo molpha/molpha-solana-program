@@ -1,7 +1,7 @@
 "use strict";
 
 /**
- * Preload: repeats an RPC request that the node or the network failed to serve.
+ * Preload: repeats an RPC request that the node or the network failed to serve, or left unanswered.
  *
  * One 500 from the RPC node must not stop a redeploy, least of all between the wipe and the end of
  * the setup, when dev is down. redeploy.cjs loads this first and passes it on to every Node process
@@ -11,6 +11,7 @@
  * It has to be loaded before @solana/web3.js, which keeps the `fetch` it finds.
  */
 
+const REQUEST_TIMEOUT_MS = 30_000;
 const WAITS_MS = [500, 1_500, 4_000];
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -31,7 +32,11 @@ globalThis.fetch = async function retryingFetch(input, init) {
     const last = attempt === WAITS_MS.length;
     let failure;
     try {
-      const response = await original(input, init);
+      const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
+      const signal = init?.signal
+        ? AbortSignal.any([init.signal, timeout])
+        : timeout;
+      const response = await original(input, { ...init, signal });
       if (response.status < 500) return response;
       failure = `answered ${response.status}`;
       if (last) {
