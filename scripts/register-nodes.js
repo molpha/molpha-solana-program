@@ -25,7 +25,11 @@
 
 const path = require("path");
 const anchor = require("@coral-xyz/anchor");
-const { SystemProgram, ComputeBudgetProgram } = require("@solana/web3.js");
+const {
+  Connection,
+  SystemProgram,
+  ComputeBudgetProgram,
+} = require("@solana/web3.js");
 const {
   TOKEN_PROGRAM_ID,
   getAssociatedTokenAddressSync,
@@ -52,6 +56,10 @@ const {
   writeOutput,
   printUsage,
 } = require("./lib/node-manifest");
+
+// How often to try one node, and the wait between tries.
+const ATTEMPTS = 8;
+const RETRY_MS = 2_000;
 
 const DEFAULT_INPUT = path.resolve(process.cwd(), "generated-nodes.json");
 
@@ -122,7 +130,13 @@ async function main() {
     wallet: opts.wallet ?? manifest.wallet ?? null,
   });
 
-  const provider = anchor.AnchorProvider.env();
+  // The default provider reads at "processed", which another RPC backend may not have seen.
+  const commitment = "confirmed";
+  const provider = new anchor.AnchorProvider(
+    new Connection(process.env.ANCHOR_PROVIDER_URL, commitment),
+    anchor.Wallet.local(),
+    { commitment, preflightCommitment: commitment },
+  );
   anchor.setProvider(provider);
   if (
     manifest.programId &&
@@ -238,8 +252,8 @@ async function main() {
     );
   }
 
-  let registeredThisRun = 0;
-  for (const item of pending) {
+  /** Registers and activates one node with the state it reads now. */
+  const register = async (item, ownerUsdc) => {
     const nodeRecord = item.record;
     const registryState =
       await program.account.registryState.fetch(registryStatePda);
@@ -270,14 +284,6 @@ async function main() {
       nodeOwner: item.solanaOwner.publicKey.toBase58(),
     };
 
-    const ownerUsdc = await ensureOwnerFunded(
-      provider.connection,
-      admin,
-      item.solanaOwner,
-      usdcMint,
-      depositPerNode,
-    );
-
     const pop = signNodePop({
       programId,
       nodeId: item.nodeId,
@@ -299,7 +305,7 @@ async function main() {
         systemProgram: SystemProgram.programId,
       })
       .instruction();
-    const signature = await program.methods
+    return program.methods
       .registerNode(buildRegisterNodeArgs(item))
       .accountsPartial({
         authority: admin.publicKey,
@@ -319,13 +325,49 @@ async function main() {
       .postInstructions([activate])
       .signers([item.solanaOwner])
       .rpc();
+  };
+
+  let registeredThisRun = 0;
+  for (const item of pending) {
+    const nodeRecord = item.record;
+    const ownerUsdc = await ensureOwnerFunded(
+      provider.connection,
+      admin,
+      item.solanaOwner,
+      usdcMint,
+      depositPerNode,
+    );
+
+    // The member and registry addresses follow from the state, and an RPC node that has not seen the
+    // node before this one yet gives an old state. The program refuses the wrong addresses, so read
+    // again and repeat. A key can be registered once, so a repeat cannot register the node twice.
+    let signature;
+    for (let attempt = 1; ; attempt++) {
+      try {
+        signature = await register(item, ownerUsdc);
+        break;
+      } catch (error) {
+        await new Promise((resolve) => setTimeout(resolve, RETRY_MS));
+        const claimed = await provider.connection.getAccountInfo(
+          findKeyXClaimPda(programId, item.secpCompressed),
+        );
+        if (claimed) {
+          signature = null; // it landed, only its confirmation was lost
+          break;
+        }
+        if (attempt === ATTEMPTS) throw error;
+        console.log(`   Attempt ${attempt} failed, trying again`);
+      }
+    }
 
     nodeRecord.registration = {
       signature,
       registeredAt: new Date().toISOString(),
     };
     registeredThisRun += 1;
-    console.log(`   Registered at index ${chainIndex}: ${signature}`);
+    console.log(
+      `   Registered at index ${nodeRecord.index}: ${signature ?? "confirmed late"}`,
+    );
   }
 
   manifest.cluster = connection.cluster;
