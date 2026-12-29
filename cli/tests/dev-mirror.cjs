@@ -35,6 +35,8 @@ for (const [name, offset] of [
     assert.equal(read.address, address.toBase58());
     assert.deepEqual(read.dataSlice, { offset, length: "32" });
     assert.deepEqual(decode.fields, { root: { offset, type: "bytes[32]" } });
+    // Provider 0 is the Molpha signer, without which no mirror accepts a sync.
+    assert.deepEqual(document.provenance, { provider: "0" });
     assert.deepEqual(document.transform, { ref: "registry.root" });
     assert.equal(document.output.type, "bytes32");
     assert.equal(

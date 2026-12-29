@@ -1,0 +1,89 @@
+name: Relay the dev registry
+
+# Brings the dev verifiers on Base Sepolia and Starknet Sepolia up to date with the registry on Solana,
+# with the relayer of molpha/sdk. A pass with nothing to do reads the chains and spends nothing.
+#
+# Off until the repository variable RELAYER_ENABLED is `true`. Setup, and the secrets of the
+# environment `relayer-dev`: scripts/dev-deploy/README.md. Runs from the default branch (`dev`).
+#
+# GitHub may delay or skip a scheduled run, and a verifier refuses attestations of a new registry version
+# until it has that version. Good enough for dev; elsewhere run the relayer as a service (`--watch`).
+
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+    inputs:
+      check:
+        description: Only compare, change nothing
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: relay-dev
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  relay:
+    name: Relay
+    if: ${{ vars.RELAYER_ENABLED == 'true' }}
+    runs-on: ubuntu-latest
+    environment: relayer-dev
+    timeout-minutes: 15
+    steps:
+      - name: Checkout the relayer
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: molpha/sdk
+          ref: dev
+          persist-credentials: false
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - name: Setup Node
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: "22"
+          cache: pnpm
+
+      # No secret before or in this step: install scripts run here.
+      - name: Install
+        run: pnpm install --frozen-lockfile
+
+      - name: Read the deployment
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/contents/dev.json?ref=dev-deployments" \
+            -H 'Accept: application/vnd.github.raw+json' > "$RUNNER_TEMP/dev.json"
+          jq -e '{
+            programId: .solana.programId,
+            chain: "solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1",
+            gateway: "https://dev-gateway.molpha.io",
+            mirrors: [.evm, .starknet | select(.verifier) | {chainId, address: .verifier}]
+          }' "$RUNNER_TEMP/dev.json" | tee "$RUNNER_TEMP/relayer.json"
+
+      - name: Relay
+        env:
+          CHECK: ${{ inputs.check }}
+          SOLANA_RPC_URL: ${{ secrets.SOLANA_RPC_URL || 'https://api.devnet.solana.com' }}
+          RPC_URL_84532: ${{ secrets.EVM_RPC_URL || 'https://sepolia.base.org' }}
+          RPC_URL_SN_SEPOLIA: ${{ secrets.STARKNET_RPC_URL || 'https://starknet-sepolia-rpc.publicnode.com' }}
+          RELAYER_KEYPAIR: ${{ secrets.RELAYER_KEYPAIR }}
+          RELAYER_SUBSCRIPTION_OWNER: ${{ vars.RELAYER_SUBSCRIPTION_OWNER }}
+          EVM_PRIVATE_KEY: ${{ secrets.EVM_PRIVATE_KEY }}
+          STARKNET_ACCOUNT_ADDRESS: ${{ vars.STARKNET_ACCOUNT_ADDRESS }}
+          STARKNET_PRIVATE_KEY: ${{ secrets.STARKNET_PRIVATE_KEY }}
+        run: |
+          options=()
+          if [ "$CHECK" = true ]; then options=(--check); fi
+          pnpm --silent relay --config "$RUNNER_TEMP/relayer.json" "${options[@]}" \
+            | tee "$RUNNER_TEMP/relayer.log"

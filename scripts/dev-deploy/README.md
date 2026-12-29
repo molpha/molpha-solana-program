@@ -39,11 +39,13 @@ and `syncProviders`, which need Molpha attestations of the two roots.
 
 What it pins for its life is `mirror` in [`dev.json`](dev.json): the ids and documents of the two
 sources that read those roots, and the greatest age of an attestation in a sync. The documents name the
-`RegistryState` account of the dev program, so they stay the same over redeploys.
+`RegistryState` account of the dev program, so they stay the same over redeploys, and provider 0, the
+Molpha signer, whose signature every sync needs.
 `cli/tests/dev-mirror.cjs` checks that ids, documents and program fit together.
 
-**Nothing syncs them yet.** Nodes refuse to read accounts of the Molpha program, and there is no
-relayer. A node or provider change made on dev by hand reaches the verifiers only with a redeploy.
+[`relay-dev.yml`](../../.github/workflows/relay-dev.yml) runs the relayer of molpha/sdk (`relayer/`) every
+five minutes, which brings the verifiers up to date after a node or provider key changes. **It is off**
+until [step 7](#setup) is done. Until then such a change reaches the verifiers only with a redeploy.
 
 ## Setup
 
@@ -92,6 +94,20 @@ relayer. A node or provider change made on dev by hand reaches the verifiers onl
 6. **Turn on automatic deploys**: repository variable `DEV_DEPLOY_ENABLED` = `true`. Do this only when
    the `dev` branches of the nodes, gateway, indexer and both verifiers match this program's formats.
    A program change that breaks a format merges after them, or with the variable off.
+
+7. **Keep the verifiers in sync.** Needs a Molpha signer (`role: molpha-signer` of
+   molpha/molpha-node-client) with the keys of the manifest's `molphaSigner`, connected to the dev gateway
+   with `signer_ingress` on. Then the environment `relayer-dev`, deployable from `dev` only:
+
+   | Kind | Name | Value |
+   |---|---|---|
+   | secret | `RELAYER_KEYPAIR` | a wallet with a dev subscription, or a delegate of one. A redeploy ends subscriptions |
+   | variable | `RELAYER_SUBSCRIPTION_OWNER` | the subscription's owner, if `RELAYER_KEYPAIR` is a delegate |
+   | secret | `EVM_PRIVATE_KEY`, `STARKNET_PRIVATE_KEY` | funded accounts that only pay; the deployers' will do |
+   | variable | `STARKNET_ACCOUNT_ADDRESS` | the Starknet account |
+   | secret, optional | `SOLANA_RPC_URL`, `EVM_RPC_URL`, `STARKNET_RPC_URL` | private RPCs; public ones otherwise |
+
+   and the repository variable `RELAYER_ENABLED` = `true`.
 
 ## When it fails
 

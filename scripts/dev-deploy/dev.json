@@ -38,9 +38,12 @@
   "mirror": {
     "syncMaxAgeSeconds": 3600,
     "registrySource": {
-      "id": "0xf2818f7f35bd473539f71ee8e9d1a2826389523c09630da1843500d67cd2abb3",
+      "id": "0xe8cb72a14643751b08de98f06a557216a718f6dc6a761958054b15f82d6d64a1",
       "document": {
         "v": "1",
+        "provenance": {
+          "provider": "0"
+        },
         "inputs": {
           "registry": {
             "kind": "svm",
@@ -79,9 +82,12 @@
       }
     },
     "providerLogSource": {
-      "id": "0x980c41c439fdc898da417ce7304440cdb8dc3559f2bf36752e43171e3cf86388",
+      "id": "0x2355e333140d4afa11da1418a875c54f0b038628a597e5f623e89ac153478b16",
       "document": {
         "v": "1",
+        "provenance": {
+          "provider": "0"
+        },
         "inputs": {
           "registry": {
             "kind": "svm",
