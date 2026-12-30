@@ -24,7 +24,7 @@
  *   starknet  STARKNET_RPC_URL, STARKNET_ACCOUNT_ADDRESS, STARKNET_PRIVATE_KEY,
  *             STARKNET_ACCOUNT_TYPE (default oz)
  *
- * The deploying accounts only pay: a verifier has no owner. Needs forge and cast, or scarb 2.18 and
+ * The deploying accounts only pay: a verifier has no owner. Needs forge and cast, or scarb 2.22 and
  * sncast, on PATH.
  */
 
@@ -199,9 +199,9 @@ function starknet(ctx) {
       providerLogRoot: u256(call(address, "get_provider_log").slice(1)),
     }),
     deploy(file) {
-      // Sepolia fails fee estimation for newer Sierra; see the repository's deploy_testnet.sh.
-      if (!/^sierra: 1\.8\.0/m.test(run("scarb", ["--version"], { cwd }))) {
-        throw new Error("The deploy needs Scarb 2.18 (Sierra 1.8.0) on PATH");
+      // The sequencer refuses a declare with any other Sierra version as "Invalid contract class".
+      if (!/^sierra: 1\.10\./m.test(run("scarb", ["--version"], { cwd }))) {
+        throw new Error("The deploy needs Scarb 2.22 (Sierra 1.10) on PATH");
       }
       const calldata = run(
         process.execPath,
