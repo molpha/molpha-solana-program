@@ -135,6 +135,13 @@ fn export_provider_account_bytes() {
             })
         })
         .collect();
+    let signer_pda = pda::member(0);
+    let signer = p.env.account_data(&signer_pda);
+    assert_eq!(
+        (u32_at(&signer, 8), signer[12], signer[13]),
+        (0, 2, 0),
+        "member 0 is the active Molpha signer"
+    );
     let provider_keys: Vec<_> = (1..7u32)
         .map(|key_id| {
             let address = pda::provider_key(key_id);
@@ -185,6 +192,12 @@ fn export_provider_account_bytes() {
         },
         "registries": registries,
         "nodes": nodes,
+        "molpha_signer": {
+            "address": signer_pda.to_string(),
+            "id": 0,
+            "p2p_key": hex(&signer[118..150]),
+            "data": hex(&signer),
+        },
         "providers": providers,
         "provider_keys": provider_keys,
     });

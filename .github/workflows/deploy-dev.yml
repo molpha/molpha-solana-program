@@ -3,7 +3,7 @@ name: Deploy dev
 # Replaces the whole dev deployment after every merge to `dev`, keeping the program ID:
 #
 #   CI passes on dev -> wipe and redeploy the Solana program, initialize it and register everything
-#                    -> matching verifiers on Base Sepolia and Starknet Sepolia
+#                    -> verifiers on Base Sepolia and Starknet Sepolia that mirror its registry
 #                    -> nodes, gateway and indexer restarted without their old state
 #                    -> the new addresses published on the `dev-deployments` branch (dev.json)
 #
@@ -227,7 +227,6 @@ jobs:
             forge build src script
           else
             scarb --profile release build --package verifier
-            npm ci --prefix scripts --ignore-scripts --no-audit --no-fund
           fi
 
       - name: Fetch the Solana record
@@ -244,10 +243,10 @@ jobs:
             -H 'Accept: application/vnd.github.raw+json' > "$RUNNER_TEMP/previous.json" \
             || { rm -f "$RUNNER_TEMP/previous.json"; echo "No previous deployment"; }
 
-      - name: Deploy the verifier and register the nodes
+      - name: Deploy the verifier from the registry on Solana
         env:
           CHAIN: ${{ matrix.chain }}
-          DEV_DEPLOY_MANIFEST: ${{ secrets.DEV_DEPLOY_MANIFEST }}
+          SOLANA_RPC_URL: ${{ secrets.DEV_DEPLOY_RPC_URL || 'https://api.devnet.solana.com' }}
           EVM_RPC_URL: ${{ matrix.chain == 'evm' && (secrets.DEV_EVM_RPC_URL || 'https://sepolia.base.org') || '' }}
           EVM_DEPLOYER_KEY: ${{ matrix.chain == 'evm' && secrets.DEV_EVM_DEPLOYER_KEY || '' }}
           STARKNET_RPC_URL: ${{ matrix.chain == 'starknet' && (secrets.DEV_STARKNET_RPC_URL || 'https://starknet-sepolia-rpc.publicnode.com') || '' }}
@@ -255,18 +254,11 @@ jobs:
           STARKNET_ACCOUNT_TYPE: ${{ vars.DEV_STARKNET_ACCOUNT_TYPE || 'oz' }}
           STARKNET_PRIVATE_KEY: ${{ matrix.chain == 'starknet' && secrets.DEV_STARKNET_PRIVATE_KEY || '' }}
         run: |
-          umask 077
-          printf '%s' "$DEV_DEPLOY_MANIFEST" > "$RUNNER_TEMP/manifest.json"
-          env -u DEV_DEPLOY_MANIFEST node scripts/dev-deploy/mirror.cjs "$CHAIN" \
+          node scripts/dev-deploy/mirror.cjs "$CHAIN" \
             --source verifier \
-            --manifest "$RUNNER_TEMP/manifest.json" \
             --record "$RUNNER_TEMP/record/solana.json" \
             --previous "$RUNNER_TEMP/previous.json" \
             --out "$RUNNER_TEMP/$CHAIN.json"
-
-      - name: Remove the keys
-        if: always()
-        run: rm -f "$RUNNER_TEMP/manifest.json"
 
       - name: Keep the record
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
