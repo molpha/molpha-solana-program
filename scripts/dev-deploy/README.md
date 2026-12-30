@@ -45,7 +45,7 @@ Molpha signer, whose signature every sync needs.
 
 [`relay-dev.yml`](../../.github/workflows/relay-dev.yml) runs the relayer of molpha/sdk (`relayer/`) every
 five minutes, which brings the verifiers up to date after a node or provider key changes. **It is off**
-until [step 7](#setup) is done. Until then such a change reaches the verifiers only with a redeploy.
+until [steps 7 and 8](#setup) are done. Until then such a change reaches the verifiers only with a redeploy.
 
 ## Setup
 
@@ -95,19 +95,59 @@ until [step 7](#setup) is done. Until then such a change reaches the verifiers o
    the `dev` branches of the nodes, gateway, indexer and both verifiers match this program's formats.
    A program change that breaks a format merges after them, or with the variable off.
 
-7. **Keep the verifiers in sync.** Needs a Molpha signer (`role: molpha-signer` of
-   molpha/molpha-node-client) with the keys of the manifest's `molphaSigner`, connected to the dev gateway
-   with `signer_ingress` on. Then the environment `relayer-dev`, deployable from `dev` only:
+7. **Run the Molpha signer.** The verifiers accept a change only if it co-signed. Its workflow, *Deploy
+   Molpha Signer on Dev* in molpha/molpha-node-client, reads an environment of its own there. Create it,
+   deployable from `dev` only:
+
+   ```bash
+   gh api -X PUT repos/molpha/molpha-node-client/environments/dev-molpha-signer -F 'deployment_branch_policy[protected_branches]=false' -F 'deployment_branch_policy[custom_branch_policies]=true'
+   ```
+
+   ```bash
+   gh api -X POST repos/molpha/molpha-node-client/environments/dev-molpha-signer/deployment-branch-policies -f name=dev
+   ```
+
+   Set the two keys from the manifest that is in `DEV_DEPLOY_MANIFEST`. Neither command prints them:
+
+   ```bash
+   jq -j .molphaSigner.evm.privateKey ~/dev-manifest.json | gh secret set SIGNER_SIGNING_KEY --env dev-molpha-signer --repo molpha/molpha-node-client
+   ```
+
+   ```bash
+   node -p "Buffer.from(require(os.homedir() + '/dev-manifest.json').molphaSigner.solana.secretKey).toString('hex')" | gh secret set SIGNER_P2P_KEY --env dev-molpha-signer --repo molpha/molpha-node-client
+   ```
+
+   If the manifest's signer has a `p2pKey`, `SIGNER_P2P_KEY` is the private key of that one instead.
+
+   Then the server, an Ubuntu or Debian host with SSH access. Best is one that runs no node:
+
+   ```bash
+   gh secret set SIGNER_SSH_PRIVATE_KEY --env dev-molpha-signer --repo molpha/molpha-node-client < <path of the SSH key>
+   ```
+
+   ```bash
+   gh variable set MOLPHA_SIGNER_HOST --env dev-molpha-signer --repo molpha/molpha-node-client --body <IP address>
+   ```
+
+   ```bash
+   gh workflow run deploy-molpha-signer-dev.yml --repo molpha/molpha-node-client --ref dev
+   ```
+
+   The run is green once the gateway keeps the signer's connection. A redeploy of dev needs nothing here:
+   the signer gets the same key number and connects again by itself.
+
+8. **Keep the verifiers in sync.** Environment `relayer-dev` of this repository, deployable from `dev` only:
 
    | Kind | Name | Value |
    |---|---|---|
-   | secret | `RELAYER_KEYPAIR` | a wallet with a dev subscription, or a delegate of one. A redeploy ends subscriptions |
+   | secret | `RELAYER_KEYPAIR` | a wallet with a dev subscription, or a delegate of one |
    | variable | `RELAYER_SUBSCRIPTION_OWNER` | the subscription's owner, if `RELAYER_KEYPAIR` is a delegate |
    | secret | `EVM_PRIVATE_KEY`, `STARKNET_PRIVATE_KEY` | funded accounts that only pay; the deployers' will do |
    | variable | `STARKNET_ACCOUNT_ADDRESS` | the Starknet account |
    | secret, optional | `SOLANA_RPC_URL`, `EVM_RPC_URL`, `STARKNET_RPC_URL` | private RPCs; public ones otherwise |
 
-   and the repository variable `RELAYER_ENABLED` = `true`.
+   and the repository variable `RELAYER_ENABLED` = `true`. A redeploy ends subscriptions: subscribe again
+   before the next change of a node or provider key. It costs 20 devnet USDC.
 
 ## When it fails
 
