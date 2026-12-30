@@ -207,8 +207,8 @@ jobs:
         if: matrix.chain == 'starknet'
         uses: software-mansion/setup-scarb@2a96b748888e3329ee44ac9ac073d930e692b3cd # v1.6.2
         with:
-          # Sepolia rejects the Sierra version of newer releases.
-          scarb-version: "2.18.0"
+          # The network takes one Sierra version, 1.10; mirror.cjs checks it.
+          scarb-version: "2.22.0"
           scarb-lock: verifier/Scarb.lock
 
       - name: Install Starknet Foundry
@@ -221,9 +221,9 @@ jobs:
       - name: Build the verifier
         working-directory: verifier
         env:
-          CHAIN: ${{ matrix.chain }}
+          MIRROR: ${{ matrix.chain }}
         run: |
-          if [ "$CHAIN" = evm ]; then
+          if [ "$MIRROR" = evm ]; then
             forge build src script
           else
             scarb --profile release build --package verifier
@@ -245,7 +245,8 @@ jobs:
 
       - name: Deploy the verifier from the registry on Solana
         env:
-          CHAIN: ${{ matrix.chain }}
+          # Not CHAIN: cast reads that one as its --chain.
+          MIRROR: ${{ matrix.chain }}
           SOLANA_RPC_URL: ${{ secrets.DEV_DEPLOY_RPC_URL || 'https://api.devnet.solana.com' }}
           EVM_RPC_URL: ${{ matrix.chain == 'evm' && (secrets.DEV_EVM_RPC_URL || 'https://sepolia.base.org') || '' }}
           EVM_DEPLOYER_KEY: ${{ matrix.chain == 'evm' && secrets.DEV_EVM_DEPLOYER_KEY || '' }}
@@ -254,11 +255,11 @@ jobs:
           STARKNET_ACCOUNT_TYPE: ${{ vars.DEV_STARKNET_ACCOUNT_TYPE || 'oz' }}
           STARKNET_PRIVATE_KEY: ${{ matrix.chain == 'starknet' && secrets.DEV_STARKNET_PRIVATE_KEY || '' }}
         run: |
-          node scripts/dev-deploy/mirror.cjs "$CHAIN" \
+          node scripts/dev-deploy/mirror.cjs "$MIRROR" \
             --source verifier \
             --record "$RUNNER_TEMP/record/solana.json" \
             --previous "$RUNNER_TEMP/previous.json" \
-            --out "$RUNNER_TEMP/$CHAIN.json"
+            --out "$RUNNER_TEMP/$MIRROR.json"
 
       - name: Keep the record
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
