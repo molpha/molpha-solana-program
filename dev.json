@@ -1,16 +1,44 @@
 {
-  "commit": "73d6d81d1e7c6b735423bacd45591f3b43d22f66",
-  "deployedAt": "2026-12-30T10:52:06.182Z",
+  "commit": "ed215affd368d8f4abc3ced09ea2000aa82d0652",
+  "deployedAt": "2026-12-30T12:21:13.182Z",
   "solana": {
     "cluster": "devnet",
     "programId": "dzemhcTeUnUEhDcyUssWP8GfcMCYwKezVg4U1hvdEJe",
-    "slot": 538724251,
+    "slot": 538746584,
     "registryVersion": 5,
-    "registryRoot": "712cb624a164418c949cfcdb15be332a59ebc1d10bfdff27932be79e6caa085c",
+    "registryRoot": "f6f66467413a3cb62f6742de7210d5d38017b90a27ddc41e8f7b5fafc86704f8",
     "nodeCount": 5,
     "wiped": {
-      "closedAccounts": 27,
-      "sweptUsdc": "50100000"
+      "closedAccounts": 25,
+      "sweptUsdc": "50000000"
     }
+  },
+  "evm": {
+    "chainId": 84532,
+    "verifier": "0xC4825705592554960E0A9d66Ef957Fb68159BB58",
+    "registryVersion": 5,
+    "registryRoot": "f6f66467413a3cb62f6742de7210d5d38017b90a27ddc41e8f7b5fafc86704f8",
+    "providerLogRoot": "c279652b695c4ce18e3d7da9169b4fa2cbd13a6fc33f56665bf117c7dbb9719a",
+    "config": {
+      "programId": "0x097a18771f67a6c7196acf4c3ec391d90a27d91456daaecd253d44aea442ee43",
+      "registrySourceId": "0xe8cb72a14643751b08de98f06a557216a718f6dc6a761958054b15f82d6d64a1",
+      "providerLogSourceId": "0x2355e333140d4afa11da1418a875c54f0b038628a597e5f623e89ac153478b16",
+      "maxAge": 3600
+    },
+    "commit": "d493f536aa6062efb82ba315de8fe85ad24b1605"
+  },
+  "starknet": {
+    "chainId": "SN_SEPOLIA",
+    "verifier": "0x04373bafa5f5641bb14b8f087c919fd38e313e18ad027191b75a300d9fa722b6",
+    "registryVersion": 5,
+    "registryRoot": "f6f66467413a3cb62f6742de7210d5d38017b90a27ddc41e8f7b5fafc86704f8",
+    "providerLogRoot": "c279652b695c4ce18e3d7da9169b4fa2cbd13a6fc33f56665bf117c7dbb9719a",
+    "config": {
+      "programId": "0x097a18771f67a6c7196acf4c3ec391d90a27d91456daaecd253d44aea442ee43",
+      "registrySourceId": "0xe8cb72a14643751b08de98f06a557216a718f6dc6a761958054b15f82d6d64a1",
+      "providerLogSourceId": "0x2355e333140d4afa11da1418a875c54f0b038628a597e5f623e89ac153478b16",
+      "maxAge": 3600
+    },
+    "commit": "a4b2d8fc37756992e4212ca8d4bcfd92bd5b87ab"
   }
 }
